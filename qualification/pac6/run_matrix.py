@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
 import os
 import platform
 import shutil
@@ -29,6 +30,7 @@ BUFFER_BYTES = 8 * 1024 * 1024
 LOG_TAIL_BYTES = 8 * 1024
 CONSUMER_COMMIT = "92690c0137f520b6ee4d6c20b6f5abe8a3ce5738"
 EXPECTED_FIREWALL_RULE = "NSCB-PAC6-Python-Egress-Block"
+EXPECTED_LAUNCHER_FIREWALL_RULE = "NSCB-PAC6-Python-Venv-Launcher-Block"
 EXPECTED_AUDIT_SUBCATEGORY = "{0CCE9226-69AE-11D9-BED3-505054503030}"
 KEY_DATA_NAMES = {"keys_template.txt", "title.keys", "prod.keys", "dev.keys", "keys.txt"}
 TOKEN_ENV_NAMES = {
@@ -40,6 +42,37 @@ TOKEN_ENV_NAMES = {
     "GIT_ASKPASS",
     "SSH_AUTH_SOCK",
 }
+
+
+def _normalized_windows_path(value: object) -> str | None:
+    """Normalize an absolute drive-rooted Windows path for comparison."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = ntpath.normcase(ntpath.normpath(value.strip()))
+    drive, tail = ntpath.splitdrive(path)
+    if (
+        not ntpath.isabs(path)
+        or len(drive) != 2
+        or drive[1] != ":"
+        or not drive[0].isascii()
+        or not drive[0].isalpha()
+        or not tail.startswith("\\")
+    ):
+        return None
+    return path
+
+
+def verify_firewall_program_environment(
+    expected_program: str,
+    process_image_path: object,
+) -> None:
+    """Match the workflow's firewall path to the OS-reported process image."""
+    expected = _normalized_windows_path(expected_program)
+    actual = _normalized_windows_path(process_image_path)
+    if expected is None or actual != expected:
+        raise RuntimeError(
+            "the verified firewall process image differs from isolation evidence"
+        )
 
 
 def digest_file(path: Path) -> str:
@@ -201,7 +234,7 @@ def verify_isolation_evidence(
     python_path: Path | str,
     firewall_rule_name: str,
 ) -> dict[str, Any]:
-    """Require the preflight's rule-specific WFP event before the matrix runs."""
+    """Require block evidence for the process image and the venv launcher."""
     try:
         evidence = json.loads(evidence_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -209,10 +242,14 @@ def verify_isolation_evidence(
     if not isinstance(evidence, dict):
         raise RuntimeError("the Windows isolation evidence is malformed")
 
-    expected_program = os.path.normcase(os.path.normpath(str(python_path)))
-    actual_program = os.path.normcase(os.path.normpath(str(evidence.get("program", ""))))
-    if actual_program != expected_program:
-        raise RuntimeError("the isolation evidence interpreter differs from the consumer")
+    expected_launcher = _normalized_windows_path(str(python_path))
+    launcher_program = _normalized_windows_path(evidence.get("launcher_program"))
+    actual_program = _normalized_windows_path(evidence.get("program"))
+    process_image_path = _normalized_windows_path(evidence.get("process_image_path"))
+    if expected_launcher is None or launcher_program != expected_launcher:
+        raise RuntimeError("the isolation evidence venv launcher differs from the consumer")
+    if actual_program is None or actual_program != process_image_path:
+        raise RuntimeError("the isolation evidence process image differs from the reported Windows image")
     if firewall_rule_name != EXPECTED_FIREWALL_RULE or evidence.get("rule_name") != EXPECTED_FIREWALL_RULE:
         raise RuntimeError("the isolation evidence does not identify the PAC-6 firewall rule")
     if (
@@ -227,7 +264,24 @@ def verify_isolation_evidence(
     event = evidence.get("wfp_block_event")
     python_nt_path = normalized_nt_path(evidence.get("program_nt_path"))
     if python_nt_path is None:
-        raise RuntimeError("the isolation evidence lacks the resolved NT device path")
+        raise RuntimeError("the isolation evidence lacks the process image NT device path")
+    launcher_nt_path = normalized_nt_path(evidence.get("launcher_program_nt_path"))
+    if launcher_nt_path is None:
+        raise RuntimeError("the isolation evidence lacks the venv launcher NT device path")
+    launcher_firewall_rule = evidence.get("launcher_firewall_rule")
+    if actual_program == expected_launcher:
+        if launcher_nt_path != python_nt_path or launcher_firewall_rule is not None:
+            raise RuntimeError("the shared process image and launcher firewall evidence is inconsistent")
+    elif (
+        not isinstance(launcher_firewall_rule, dict)
+        or launcher_firewall_rule.get("name") != EXPECTED_LAUNCHER_FIREWALL_RULE
+        or _normalized_windows_path(launcher_firewall_rule.get("program")) != expected_launcher
+        or normalized_nt_path(launcher_firewall_rule.get("program_nt_path")) != launcher_nt_path
+        or launcher_firewall_rule.get("direction") != "Outbound"
+        or launcher_firewall_rule.get("action") != "Block"
+        or launcher_firewall_rule.get("enabled") is not True
+    ):
+        raise RuntimeError("the isolation evidence lacks a matching launcher firewall rule")
     try:
         process_id = int(evidence["probe_process_id"])
         destination_port = int(evidence["probe_port"])
@@ -541,10 +595,15 @@ def main() -> int:
             raise RuntimeError("credential variables are present in the consumer runner process")
         firewall_rule_name = os.environ.get("PAC6_EGRESS_RULE", "")
         expected_program = os.environ.get("PAC6_EGRESS_PROGRAM", "")
-        if os.path.normcase(os.path.normpath(expected_program)) != os.path.normcase(
-            os.path.normpath(str(args.python.resolve()))
-        ):
-            raise RuntimeError("the verified firewall program differs from the consumer")
+        isolation_evidence = verify_isolation_evidence(
+            args.isolation_evidence,
+            python_path=args.python.resolve(),
+            firewall_rule_name=firewall_rule_name,
+        )
+        verify_firewall_program_environment(
+            expected_program,
+            isolation_evidence["program"],
+        )
 
         manifest = verify_bundle(args.bundle.resolve())
         expected_revision = os.environ.get("PAC6_HEAD_SHA")
@@ -553,11 +612,6 @@ def main() -> int:
         report["tested_revision"] = manifest["tested_revision"]
         report["consumer_source"] = manifest["consumer_source"]
         report["dependencies"] = manifest["dependencies"]
-        isolation_evidence = verify_isolation_evidence(
-            args.isolation_evidence,
-            python_path=args.python.resolve(),
-            firewall_rule_name=firewall_rule_name,
-        )
         report["isolation"] = {
             "repository_checkout": False,
             "repository_token_permissions": "none",

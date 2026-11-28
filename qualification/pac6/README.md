@@ -46,18 +46,22 @@ using any bundled script or wheel, it checks the task revision, pinned source
 identity, bundle file list, and every file hash. Before importing or running
 the consumer, it checks for Git metadata, removes credential variables from
 the consumer environment, and confirms that a direct-IP connection works. It
-then installs an outbound Windows Firewall block for the isolated Python
-executable and enables failure auditing for the Windows Filtering Platform
-Connection subcategory. The second Python probe must produce event 5157,
-which records a blocked connection. Its process ID, executable, destination,
-TCP port, and filter origin must match the probe and the PAC-6 firewall rule.
-The executable comparison uses the full NT device path resolved from its file
-handle, rather than the `python.exe` basename. The workflow restores the
-previous audit setting after the check. Missing audit privileges, an
-unavailable event log, or a mismatched event stops the run before the byte
-matrix.
+queries Windows for the process image and PID because the image can differ
+from the virtual-environment launcher. The primary outbound block targets the
+OS-reported image. When its path differs from the launcher, a second block
+targets the launcher. The preflight verifies the primary target and, when the
+paths differ, the launcher target. It enables failure auditing for the
+Windows Filtering Platform Connection subcategory. The post-rule network
+probe must produce event 5157, which records a blocked connection. Its process
+ID, executable image, destination, TCP port, and
+filter origin must match the probe and primary rule. The validator compares
+full NT device paths resolved from file handles; basename equality is
+insufficient. The workflow restores the previous audit setting after the
+check. Missing audit privileges, an unavailable event log, or a mismatched
+event stops the run before the byte matrix.
 
-The firewall rule applies to the Python executable used by `--joinfile`. The
+The primary firewall rule applies to the OS-reported executable used by
+`--joinfile`; a second rule covers the launcher when its path differs. The
 qualification invokes only that pinned command path; other NSC_BUILDER modes
 are outside this workflow.
 

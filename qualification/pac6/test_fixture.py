@@ -16,12 +16,14 @@ from fixture import (
 )
 from run_matrix import (
     EXPECTED_FIREWALL_RULE,
+    EXPECTED_LAUNCHER_FIREWALL_RULE,
     TOKEN_ENV_NAMES,
     clean_consumer_environment,
     fail_without_execution,
     hash_member_set,
     inspect_output_files,
     verify_isolation_evidence,
+    verify_firewall_program_environment,
 )
 from wfp_audit import has_matching_wfp_block
 
@@ -179,6 +181,86 @@ class FixtureTests(unittest.TestCase):
         self.assertLess(verification_gate, failure_throw)
         self.assertLess(failure_throw, verified_marker)
 
+    def test_firewall_preflight_targets_the_process_image_and_venv_launcher(self):
+        script = Path(__file__).with_name("block-python-egress.ps1").read_text(
+            encoding="utf-8"
+        )
+        image_probe = script.index("QueryFullProcessImageNameW")
+        first_rule = script.index("New-NetFirewallRule")
+        self.assertLess(image_probe, first_rule)
+        self.assertIn("$pythonPath = [IO.Path]::GetFullPath($Python)", script)
+        self.assertIn(
+            "$actualPythonPath = [IO.Path]::GetFullPath([string]$processImageReport.process_image_path)",
+            script,
+        )
+        self.assertIn("-Program $actualPythonPath", script)
+        self.assertIn("-Program $pythonPath", script)
+        self.assertIn("launcher_program = $pythonPath", script)
+        self.assertIn("launcher_firewall_rule", script)
+        self.assertIn("--python-nt-path $actualPythonNtPath", script)
+        self.assertIn(
+            "$processImageCode.TrimEnd() + [Environment]::NewLine",
+            script,
+        )
+        self.assertIn(
+            "Get-NetFirewallRule -PolicyStore ActiveStore -Name $ruleName -ErrorAction SilentlyContinue",
+            script,
+        )
+        self.assertIn(
+            "Get-NetFirewallRule -PolicyStore ActiveStore -Name $launcherRuleName -ErrorAction SilentlyContinue",
+            script,
+        )
+        self.assertNotIn(
+            "Get-NetFirewallRule -Name @($ruleName, $launcherRuleName)",
+            script,
+        )
+
+    def test_matrix_runner_rejects_the_launcher_as_the_wfp_process_image(self):
+        launcher_program = r"D:\a\_temp\pac6-venv\Scripts\python.exe"
+        actual_program = (
+            r"C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+        )
+        actual_nt_path = (
+            r"\device\harddiskvolume3\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+        )
+        event = {
+            "event_id": 5157,
+            "process_id": "4242",
+            "application": actual_nt_path,
+            "destination_address": "1.1.1.1",
+            "destination_port": "443",
+            "protocol": "6",
+            "filter_origin": EXPECTED_FIREWALL_RULE,
+        }
+        evidence = {
+            "rule_name": EXPECTED_FIREWALL_RULE,
+            "program": launcher_program,
+            "program_nt_path": actual_nt_path,
+            "process_image_path": actual_program,
+            "launcher_program": launcher_program,
+            "launcher_program_nt_path": r"\device\harddiskvolume4\a\_temp\pac6-venv\Scripts\python.exe",
+            "direction": "Outbound",
+            "action": "Block",
+            "enabled": True,
+            "audit_subcategory": "{0CCE9226-69AE-11D9-BED3-505054503030}",
+            "probe_process_id": 4242,
+            "probe_address": "1.1.1.1",
+            "probe_port": 443,
+            "network_probe_exit_status": 1,
+            "network_probe_result": "blocked-by-matching-wfp-event",
+            "wfp_block_event": event,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            evidence_path = Path(temporary) / "isolation.json"
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "process image differs"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+
     def test_successful_probe_emits_wfp_diagnostics_before_failing_closed(self):
         script = Path(__file__).with_name("block-python-egress.ps1").read_text(
             encoding="utf-8"
@@ -246,21 +328,64 @@ class FixtureTests(unittest.TestCase):
         workflow = Path(__file__).parents[2] / ".github" / "workflows" / "pac6-legacy-consumer.yml"
         self.assertIn("--isolation-evidence", workflow.read_text(encoding="utf-8"))
 
-    def test_matrix_runner_rejects_unmatched_or_wrong_program_evidence(self):
+    def test_matrix_runner_compares_firewall_environment_to_verified_image(self):
+        source = Path(__file__).with_name("run_matrix.py").read_text(
+            encoding="utf-8"
+        )
+        guard_start = source.index('expected_program = os.environ.get("PAC6_EGRESS_PROGRAM", "")')
+        guard_end = source.index("manifest = verify_bundle(args.bundle.resolve())", guard_start)
+        guard = source[guard_start:guard_end]
+        self.assertIn("verify_firewall_program_environment(", guard)
+        self.assertIn('isolation_evidence["program"]', guard)
+        evidence_check = guard.index(
+            "isolation_evidence = verify_isolation_evidence("
+        )
+        environment_check = guard.index(
+            "verify_firewall_program_environment("
+        )
+        self.assertLess(evidence_check, environment_check)
+        self.assertIn("python_path=args.python.resolve()", guard)
+        self.assertNotIn(
+            "os.path.normcase(os.path.normpath(expected_program))",
+            guard,
+        )
+
+    def test_firewall_environment_must_match_the_os_process_image(self):
+        actual_program = (
+            r"C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+        )
+        launcher_program = r"D:\a\_temp\pac6-venv\Scripts\python.exe"
+        verify_firewall_program_environment(actual_program, actual_program)
+        with self.assertRaisesRegex(RuntimeError, "process image differs"):
+            verify_firewall_program_environment(launcher_program, actual_program)
+
+    def test_matrix_runner_requires_process_image_and_launcher_rule_evidence(self):
+        actual_program = (
+            r"C:\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+        )
+        actual_nt_path = (
+            r"\device\harddiskvolume3\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+        )
+        launcher_program = r"D:\a\_temp\pac6-venv\Scripts\python.exe"
+        launcher_nt_path = (
+            r"\device\harddiskvolume4\a\_temp\pac6-venv\Scripts\python.exe"
+        )
         event = {
             "event_id": 5157,
             "process_id": "4242",
-            "application": r"\device\harddiskvolume4\hostedtoolcache\Python\3.12.10\x64\python.exe",
+            "application": actual_nt_path,
             "destination_address": "1.1.1.1",
             "destination_port": "443",
             "protocol": "6",
             "filter_origin": EXPECTED_FIREWALL_RULE,
         }
-        python_path = r"C:\hostedtoolcache\Python\3.12.10\x64\python.exe"
         evidence = {
             "rule_name": EXPECTED_FIREWALL_RULE,
-            "program": python_path,
-            "program_nt_path": r"\device\harddiskvolume4\hostedtoolcache\Python\3.12.10\x64\python.exe",
+            "program": actual_program,
+            "program_nt_path": actual_nt_path,
+            "process_image_path": actual_program,
+            "launcher_program": launcher_program,
+            "launcher_program_nt_path": launcher_nt_path,
             "direction": "Outbound",
             "action": "Block",
             "enabled": True,
@@ -271,48 +396,115 @@ class FixtureTests(unittest.TestCase):
             "network_probe_exit_status": 1,
             "network_probe_result": "blocked-by-matching-wfp-event",
             "wfp_block_event": event,
+            "launcher_firewall_rule": {
+                "name": EXPECTED_LAUNCHER_FIREWALL_RULE,
+                "program": launcher_program,
+                "program_nt_path": launcher_nt_path,
+                "direction": "Outbound",
+                "action": "Block",
+                "enabled": True,
+            },
         }
         with tempfile.TemporaryDirectory() as temporary:
             evidence_path = Path(temporary) / "isolation.json"
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
             accepted = verify_isolation_evidence(
                 evidence_path,
-                python_path=python_path,
+                python_path=launcher_program,
                 firewall_rule_name=EXPECTED_FIREWALL_RULE,
             )
             self.assertEqual(accepted["wfp_block_event"], event)
+
+            device_path = (
+                r"\\Device\HarddiskVolume3\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
+            )
+            device_path_evidence = evidence | {
+                "program": device_path,
+                "process_image_path": device_path,
+            }
+            evidence_path.write_text(
+                json.dumps(device_path_evidence), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "process image differs"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            shared_path = evidence | {
+                "program": launcher_program,
+                "program_nt_path": launcher_nt_path,
+                "process_image_path": launcher_program,
+                "launcher_program_nt_path": launcher_nt_path,
+                "launcher_firewall_rule": None,
+                "wfp_block_event": event | {"application": launcher_nt_path},
+            }
+            evidence_path.write_text(json.dumps(shared_path), encoding="utf-8")
+            verify_isolation_evidence(
+                evidence_path,
+                python_path=launcher_program,
+                firewall_rule_name=EXPECTED_FIREWALL_RULE,
+            )
 
             evidence["wfp_block_event"] = event | {"filter_origin": "Other-Rule"}
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "matching WFP block event"):
                 verify_isolation_evidence(
                     evidence_path,
-                    python_path=python_path,
+                    python_path=launcher_program,
                     firewall_rule_name=EXPECTED_FIREWALL_RULE,
                 )
 
             evidence["wfp_block_event"] = event
             evidence["program_nt_path"] = (
-                r"\device\harddiskvolume4\hostedtoolcache\Python\3.12.10\x64\other\python.exe"
+                r"\device\harddiskvolume3\hostedtoolcache\windows\Python\3.12.10\x64\other\python.exe"
             )
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "matching WFP block event"):
                 verify_isolation_evidence(
                     evidence_path,
-                    python_path=python_path,
+                    python_path=launcher_program,
                     firewall_rule_name=EXPECTED_FIREWALL_RULE,
                 )
 
-            evidence["program_nt_path"] = (
-                r"\device\harddiskvolume4\hostedtoolcache\Python\3.12.10\x64\python.exe"
-            )
             evidence["wfp_block_event"] = event
-            evidence["program"] = r"C:\other\python.exe"
+            evidence["program_nt_path"] = actual_nt_path
+            evidence["launcher_firewall_rule"] = None
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "interpreter differs"):
+            with self.assertRaisesRegex(RuntimeError, "launcher firewall rule"):
                 verify_isolation_evidence(
                     evidence_path,
-                    python_path=python_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            evidence["launcher_firewall_rule"] = {
+                "name": EXPECTED_LAUNCHER_FIREWALL_RULE,
+                "program": launcher_program,
+                "program_nt_path": launcher_nt_path,
+                "direction": "Outbound",
+                "action": "Block",
+                "enabled": True,
+            }
+            evidence["wfp_block_event"] = event | {
+                "application": launcher_nt_path
+            }
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "matching WFP block event"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            evidence["wfp_block_event"] = event
+            evidence["launcher_program"] = r"D:\a\other-venv\Scripts\python.exe"
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "venv launcher differs"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
                     firewall_rule_name=EXPECTED_FIREWALL_RULE,
                 )
 
