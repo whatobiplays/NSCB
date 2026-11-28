@@ -53,6 +53,34 @@ The accepted [evidence architecture](../adr/0028-evidence-backed-split-set-quali
 
 The trust boundary is intentional. A hash proves that the checked bytes match a recorded value; the receipt establishes that this host recorded the value after its own qualified producer operation. This protects against accidental loss and corruption. It does not claim adversarial source authenticity, signature verification, installability, or full Nintendo content verification.
 
+## Proof-policy alternatives
+
+Three general approaches clarify why the accepted boundary is useful:
+
+1. **Layout-native terminal evidence.** A format can supply an independently verifiable end address, but only for a profile whose field version, units, signature policy, padding rules, ordered-member grammar, and integrity coverage are defined. The XCI end-address field remains a research lead for such a narrow profile. It cannot be generalized to PFS0, `.xcN`, `.nsN`, compressed data, or arbitrary numbered directories.
+2. **Trusted manifest evidence.** A producer that observes a complete source can record its exact length and digest, verify all output members and their reconstructed stream, and publish the manifest only after those checks. The host-local receipt binds the exact manifest bytes to that completed operation. A manifest synthesized from the currently visible members would merely describe a possibly truncated prefix and is not independent proof.
+3. **Fail-closed handling.** If neither a qualified layout-native rule nor trusted source evidence establishes the terminal member and logical bytes, reject the candidate. Numbering, part size, hashes computed from visible members, parsed prefixes, and filesystem attributes cannot fill that gap.
+
+The manifest is separate from `nscb.input_list`, which remains path-selection data. It does not select an operation, authorize writes, override policy, or act as an executable plan. Any new manifest version or trust source needs its own schema, required-feature behavior, duplicate-key policy, resource limits, typed failures, and compatibility review.
+
+## Streaming-reader constraints
+
+A bounded `Read + Seek` adapter over already-qualified open files lets existing parsers read a logical stream without making a full temporary concatenation. The current implementation adds real file handles and regression coverage, but these requirements still define its safety boundary:
+
+1. Compute prefix offsets and total length with checked arithmetic; enforce the resolver's segment-count and cumulative-resource limits.
+2. Cover reads across boundaries, short reads, zero-length requests, exact-boundary seeks, EOF, `Start`/`Current`/`End`, negative offsets, and overflow.
+3. Open only regular files under the selected directory policy. Reject symlinks, aliases, and identity changes; revalidate opened members and the directory while consuming bytes.
+4. Aggregate parser metadata, entry, name, read, and work budgets across the logical stream rather than resetting them for every member.
+5. Treat stable handles as protection against path retargeting, not as immutable content. Detect same-size replacement or in-place mutation through the qualified evidence and revalidation path.
+
+## Public-contract and operation boundaries
+
+The resolver preserves ordered physical segments and selection provenance. Non-Split input behavior remains intact, while Split qualification is explicit in the Rust and JSON result and uses stable typed failures. The JSON input list remains a list of selected paths; it is not extended to carry integrity or execution authority.
+
+Legacy eligibility belongs to the operation that consumes the bytes. `legacy-xc` requires established XCI structure and examines every partition member for NCZ evidence. A malformed NCZ structure or NCZ representation is rejected; an unsupported nested NCA filesystem profile alone is not compression evidence. This targeted policy does not change global content recognition or impose a conversion-profile requirement on byte-preserving splitting. `legacy-ns` requires recognized PFS0 structure without established NCZ compression. Both legacy layouts still require a schema-v2 manifest and active local receipt for resolution.
+
+Canonical Split journal writes remain version 1. The reader rejects canonical version-2 records because the repository has no writer, fixture, or demonstrated compatibility requirement for that shape. This journal decision is separate from schema-v2 manifests used by legacy layouts.
+
 ## Current implementation and regression evidence
 
 Production supports the canonical layout and trusted schema-version-2 `.xcN` and `.nsN` layouts. Legacy member stems must match the inner split-directory basename. The canonical version-1 names retain their directory-rename behavior; legacy resolution continues when the outer bundle is relocated intact. The producer accepts up to ten legacy members, numbered 0 through 9; the trusted resolver supports indexes through 99. Virtual readers return the concatenated source bytes across member boundaries.

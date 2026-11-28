@@ -1,19 +1,23 @@
-# Split set completeness evidence
+# Split-set completeness evidence matrix
 
-## Experiment model
+This matrix separates structural observations from evidence that can establish the expected end of a logical byte stream. Filesystem observations and format references are not interchangeable with regression coverage; the last column states the evidence boundary for each case.
 
-Disposable fixtures compared complete and truncated byte streams with identical visible directory entries. Fixture ground truth was stored outside the files. The resolver could not see those labels. The experiment also modeled an equal concatenation marker, but did not set or measure that marker on a host filesystem.
+| Case | Available observation | What it establishes | Evidence boundary |
+| --- | --- | --- | --- |
+| Complete set and truncated prefix with identical visible members | Same names, types, lengths, and bytes can represent a complete set or a prefix missing a later member | Nothing in the visible set distinguishes those histories | An independent expected count, length, and digest is required; fixture ground truth is unavailable to the resolver |
+| Missing first or middle member | A required zero index is absent or a numeric gap is visible | The selected grammar is inconsistent | Reject the set; detecting a gap does not prove that a contiguous sequence has its true terminal member |
+| Missing final member | Visible indexes remain contiguous through the last observed member | No gap is observable | A resolver cannot infer the missing suffix from numbering alone |
+| Full-sized or short final-looking member | Name, length, and digest of the visible member | Describes the member that exists | A size rule is useful only after it is qualified for the producer, format, and representation |
+| Extra trailing member | One or more later numeric names are present | A competing member may exist | Require a declared member inventory; do not silently select or discard ambiguous entries |
+| Duplicate ordinal, case collision, or Unicode alias | Filesystem entries may compare equal under host normalization or case rules | A path or normalized-name ambiguity | Reject collisions and duplicate identities; filesystem equality differs by platform |
+| Hard-link or symlink alias | Entries may share an inode or resolve outside the selected directory | Duplicate identity or traversal risk | Enforce the resolver's identity and confinement rules; a name alone is not a distinct file |
+| Archive attribute absent, present, or lost during transfer | A host or target filesystem reports an attribute on the directory | At most, a representation or host-specific metadata fact | The marker is not a part count or completion record; cross-host preservation and Horizon behavior need physical qualification |
+| PFS0 spans with trailing bytes | Declared member ranges fit inside the observed payload, which may contain additional bytes | Structural bounds for declared entries | Valid spans do not prove that the physical stream ends at the last declared range |
+| XCI signed end-address field | Format references place `ValidDataEndAddress` in a signed header; signature verification is a separate operation | A candidate endpoint for a narrowly defined authenticated profile | Field version, units, endpoint semantics, padding, ordered-member grammar, and payload integrity must all be specified; the current recognizer does not use it as a general terminal proof |
+| Compressed or trimmed representation | Encoded physical size and logical content size may differ | Format-specific geometry and parser bounds | No generic part-size or EOF rule applies across representations |
+| Same-size in-place source mutation | The path and size remain stable while content changes | Path and size are insufficient for byte stability | Revalidate identities and consumed bytes, or use an immutable trusted snapshot |
+| Source-backed manifest and local receipt | Expected source length and digest, ordered members, member digests, exact manifest bytes, and local receipt | Terminal expectation and accidental-corruption evidence under the local trust policy | A receipt is host-local evidence, not adversarial authenticity or Nintendo content verification |
+| Virtual reads across members | Ordered opened segments implement one bounded `Read + Seek` stream | Parser integration can avoid a full concatenation copy | Check offset overflow, aggregate parser budgets, EOF, short reads, member identity, and content revalidation |
+| Resource limits and arithmetic overflow | Segment counts, cumulative lengths, seek offsets, and parser work can grow | A valid-looking set can still exceed safe bounds | Use checked arithmetic and bounded discovery/read budgets; fail with a typed limit error |
 
-| Observed files | Complete and truncated cases | Result |
-| --- | --- | --- |
-| One four-byte member named `00` | Both cases had the same name, type, length, and SHA-256. | The visible member cannot show whether a second member was expected. |
-| Two four-byte members named `00` and `01` | Both cases had the same ordered files and hashes. | Contiguous numbering through `01` cannot show whether `02` was expected. |
-| A four-byte `00` and two-byte `01` | Both cases had the same sizes and hashes. | A short final visible member does not prove the sequence is complete. |
-
-The paired fixtures were byte-for-byte identical. Directory names, observed lengths, file types, hashes computed from the observed prefix, and an unverified marker model could not distinguish the complete and truncated cases.
-
-## Conclusion
-
-Visible sequence rules can reject gaps, invalid names, bad lengths, or competing members. They cannot prove that the last visible member is the true end of a source. Qualification needs expected source length and digest retained independently of the split files, with a trust decision that does not come from the adjacent unsigned manifest alone.
-
-These experiments used synthetic files and a disposable in-memory reader prototype. They did not exercise a production resolver, real segment handles, Nintendo container parsing, transfer between operating systems, FAT32 attributes, or physical-device consumption.
+Current production resolves canonical and trusted schema-v2 legacy layouts using manifest and local-receipt evidence. It retains layout-specific naming, count, and journal rules. Those implementation tests establish local behavior only; they do not establish external consumer, direct FAT32, archive-attribute transfer, or physical-device compatibility. See [the acceptance scenarios](../testing/split-set-contract-acceptance.md) and [the qualification rationale](split-set-completeness-qualification.md).
