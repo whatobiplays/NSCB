@@ -7,6 +7,7 @@ name: PAC-6 pinned legacy consumer
     types:
       - synchronize
     paths:
+      - .github/workflows/pac6-legacy-consumer.yml
       - qualification/pac6/trigger.txt
 
 permissions: {}
@@ -28,6 +29,7 @@ jobs:
     permissions: {}
     outputs:
       should_run: ${{ steps.fetch.outputs.should_run }}
+      diagnostic_only: ${{ steps.fetch.outputs.diagnostic_only }}
     steps:
       - name: Fetch the exact task revision without repository credentials
         id: fetch
@@ -71,9 +73,13 @@ jobs:
           $changedFiles = @(git -C $workspace diff --name-only $firstParent HEAD)
           if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect the latest task commit.' }
           $shouldRun = $changedFiles -contains 'qualification/pac6/trigger.txt'
+          $diagnosticOnly = ($changedFiles -contains '.github/workflows/pac6-legacy-consumer.yml') -and -not $shouldRun
           $shouldRunText = $shouldRun.ToString().ToLowerInvariant()
+          $diagnosticOnlyText = $diagnosticOnly.ToString().ToLowerInvariant()
           "should_run=$shouldRunText" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
-          if (-not $shouldRun) { Write-Output 'Skipping PAC-6 because the latest commit did not update the qualification trigger.' }
+          "diagnostic_only=$diagnosticOnlyText" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          if ($diagnosticOnly) { Write-Output 'Running only the Windows process-image diagnostic; the qualification trigger is unchanged.' }
+          elseif (-not $shouldRun) { Write-Output 'Skipping PAC-6 because the latest commit did not update the qualification trigger.' }
 
       - name: Select the pinned CPython runtime
         if: steps.fetch.outputs.should_run == 'true'
@@ -99,6 +105,132 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
+
+  process-image-diagnostic:
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.diagnostic_only == 'true' &&
+      github.event.pull_request.number == 93 &&
+      github.event.pull_request.head.repo.full_name == 'whatobiplays/NSCB' &&
+      github.event.pull_request.head.ref == 'codex/issue-14-legacy-split-layouts' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.action == 'synchronize'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Select the pinned CPython runtime
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.10
+          architecture: x64
+
+      - name: Report the Windows process image for venv Scripts python.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $credentialVariables = @('GITHUB_TOKEN', 'GH_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'GIT_ASKPASS', 'SSH_AUTH_SOCK')
+          $present = @($credentialVariables | Where-Object { Test-Path "Env:$_" })
+          if ($present.Count -gt 0) { throw "Credential variables are present in the diagnostic job: $($present -join ', ')" }
+
+          $basePython = (Get-Command python).Source
+          $venv = Join-Path $env:RUNNER_TEMP 'pac6-venv'
+          & $basePython -m venv --without-pip $venv
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to create the disposable diagnostic virtual environment.' }
+          $python = Join-Path $venv 'Scripts\python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw 'The diagnostic virtual-environment launcher is missing.' }
+
+          $probe = @'
+          import ctypes
+          import json
+          import ntpath
+          import os
+          import sys
+          from ctypes import wintypes
+
+          kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+          kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+          kernel32.GetCurrentProcessId.argtypes = []
+          kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+          kernel32.QueryFullProcessImageNameW.argtypes = [
+              wintypes.HANDLE,
+              wintypes.DWORD,
+              wintypes.LPWSTR,
+              ctypes.POINTER(wintypes.DWORD),
+          ]
+          kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+          kernel32.GetModuleFileNameW.argtypes = [
+              wintypes.HANDLE,
+              wintypes.LPWSTR,
+              wintypes.DWORD,
+          ]
+          kernel32.GetModuleFileNameW.restype = wintypes.DWORD
+
+          def process_image(flags):
+              capacity = 32768
+              path = ctypes.create_unicode_buffer(capacity)
+              length = wintypes.DWORD(capacity)
+              if not kernel32.QueryFullProcessImageNameW(
+                  kernel32.GetCurrentProcess(), flags, path, ctypes.byref(length)
+              ):
+                  raise ctypes.WinError(ctypes.get_last_error())
+              return path.value
+
+          module_path = ctypes.create_unicode_buffer(32768)
+          module_length = kernel32.GetModuleFileNameW(None, module_path, len(module_path))
+          if module_length == 0 or module_length >= len(module_path):
+              raise ctypes.WinError(ctypes.get_last_error())
+
+          pid = int(kernel32.GetCurrentProcessId())
+          win32_image = process_image(0)
+          native_image = process_image(1)
+          module_image = module_path.value
+          if pid != os.getpid():
+              raise RuntimeError("Win32 process ID differs from os.getpid().")
+
+          report = {
+              "process_id": pid,
+              "sys_executable": sys.executable,
+              "venv_launcher": os.environ["PAC6_VENV_LAUNCHER"],
+              "current_firewall_rule_target": os.environ["PAC6_VENV_LAUNCHER"],
+              "query_full_process_image_win32": win32_image,
+              "query_full_process_image_native": native_image,
+              "get_module_file_name": module_image,
+              "win32_image_apis_agree": (
+                  ntpath.normcase(ntpath.normpath(win32_image))
+                  == ntpath.normcase(ntpath.normpath(module_image))
+              ),
+              "actual_win32_image_matches_rule_target": (
+                  ntpath.normcase(ntpath.normpath(win32_image))
+                  == ntpath.normcase(ntpath.normpath(os.environ["PAC6_VENV_LAUNCHER"]))
+              ),
+          }
+          print(json.dumps(report, sort_keys=True))
+          '@
+
+          $env:PAC6_VENV_LAUNCHER = $python
+          $probeOutput = @(& $python -E -s -c $probe)
+          $probeExit = $LASTEXITCODE
+          if ($probeExit -ne 0) { throw "The harmless process-image probe failed with exit code $probeExit." }
+          $probeJson = $probeOutput -join [Environment]::NewLine
+          $probeReport = $probeJson | ConvertFrom-Json -ErrorAction Stop
+          if ([int]$probeReport.process_id -le 0 -or -not $probeReport.query_full_process_image_native) {
+            throw 'The process-image probe returned incomplete OS identity evidence.'
+          }
+
+          $reportPath = Join-Path $env:RUNNER_TEMP 'pac6-process-image.json'
+          [IO.File]::WriteAllText($reportPath, $probeJson, [Text.UTF8Encoding]::new($false))
+          Write-Output "PAC6_PROCESS_IMAGE=$probeJson"
+
+      - name: Upload the process-image diagnostic
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pac6-process-image-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pac6-process-image.json
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 6
 
   consume:
     needs: prepare
