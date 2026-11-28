@@ -241,6 +241,11 @@ def verify_isolation_evidence(
         raise RuntimeError("the Windows isolation evidence is unreadable") from exc
     if not isinstance(evidence, dict):
         raise RuntimeError("the Windows isolation evidence is malformed")
+    if (
+        evidence.get("isolation_status") != "verified"
+        or evidence.get("audit_restore_status") not in ("restored", "not-required")
+    ):
+        raise RuntimeError("the Windows isolation preflight did not complete successfully")
 
     expected_launcher = _normalized_windows_path(str(python_path))
     launcher_program = _normalized_windows_path(evidence.get("launcher_program"))
@@ -252,6 +257,16 @@ def verify_isolation_evidence(
         raise RuntimeError("the isolation evidence process image differs from the reported Windows image")
     if firewall_rule_name != EXPECTED_FIREWALL_RULE or evidence.get("rule_name") != EXPECTED_FIREWALL_RULE:
         raise RuntimeError("the isolation evidence does not identify the PAC-6 firewall rule")
+    primary_rule = evidence.get("primary_firewall_rule")
+    if (
+        not isinstance(primary_rule, dict)
+        or primary_rule.get("name") != EXPECTED_FIREWALL_RULE
+        or _normalized_windows_path(primary_rule.get("program")) != actual_program
+        or primary_rule.get("direction") != "Outbound"
+        or primary_rule.get("action") != "Block"
+        or primary_rule.get("enabled") is not True
+    ):
+        raise RuntimeError("the primary firewall rule evidence does not match the process image")
     if (
         evidence.get("direction") != "Outbound"
         or evidence.get("action") != "Block"
@@ -260,6 +275,126 @@ def verify_isolation_evidence(
         or evidence.get("network_probe_result") != "blocked-by-matching-wfp-event"
     ):
         raise RuntimeError("the Windows isolation evidence does not show an active outbound block")
+    wfp_query = evidence.get("wfp_query")
+    if (
+        not isinstance(wfp_query, dict)
+        or wfp_query.get("status") != "matched"
+        or not isinstance(wfp_query.get("successful_query_count"), int)
+        or wfp_query["successful_query_count"] < 1
+        or not isinstance(wfp_query.get("query_errors"), list)
+    ):
+        raise RuntimeError("the WFP query did not confirm the isolation probe")
+    candidate_events = wfp_query.get("candidate_events")
+    query_results = wfp_query.get("query_results")
+    counters = (
+        wfp_query.get("attempt_count"),
+        wfp_query.get("successful_query_count"),
+        wfp_query.get("observed_event_count"),
+        wfp_query.get("omitted_query_result_count"),
+        wfp_query.get("omitted_query_error_count"),
+    )
+    if (
+        any(not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in counters)
+        or not isinstance(candidate_events, list)
+        or len(candidate_events) > 256
+        or any(not isinstance(event_row, dict) for event_row in candidate_events)
+        or len(wfp_query["query_errors"]) > 16
+        or not isinstance(query_results, list)
+        or not query_results
+        or len(query_results) > 32
+        or counters[0] < counters[1]
+        or counters[1] < 1
+        or counters[0] != len(query_results) + counters[3]
+    ):
+        raise RuntimeError("the WFP query records are incomplete or inconsistent")
+    successful_attempts = 0
+    reported_error_count = 0
+    for expected_attempt, result in enumerate(query_results, start=1):
+        if not isinstance(result, dict):
+            raise RuntimeError("the WFP query attempt records are malformed")
+        attempt = result.get("attempt")
+        status = result.get("status")
+        query_succeeded = result.get("query_succeeded")
+        query_error_count = result.get("query_error_count")
+        event_count = result.get("event_count")
+        candidate_count = result.get("candidate_event_count")
+        if (
+            not isinstance(attempt, int)
+            or isinstance(attempt, bool)
+            or attempt != expected_attempt
+            or status not in ("matched", "empty", "unmatched", "query_error")
+            or not isinstance(query_succeeded, bool)
+            or not isinstance(query_error_count, int)
+            or isinstance(query_error_count, bool)
+            or query_error_count < 0
+            or not isinstance(candidate_count, int)
+            or isinstance(candidate_count, bool)
+            or not 0 <= candidate_count <= 256
+        ):
+            raise RuntimeError("the WFP query attempt records are inconsistent")
+        reported_error_count += query_error_count
+        if not query_succeeded:
+            if (
+                status != "query_error"
+                or event_count is not None
+                or candidate_count != 0
+                or query_error_count == 0
+            ):
+                raise RuntimeError("a failed WFP query attempt contains event results")
+            continue
+        successful_attempts += 1
+        if (
+            not isinstance(event_count, int)
+            or isinstance(event_count, bool)
+            or not 0 <= event_count <= 256
+            or candidate_count > event_count
+        ):
+            raise RuntimeError("a successful WFP query attempt has invalid event counts")
+        if status == "empty" and (event_count != 0 or candidate_count != 0):
+            raise RuntimeError("an empty WFP query attempt contains events")
+        if status == "unmatched" and (event_count == 0 or candidate_count != 0):
+            raise RuntimeError("an unmatched WFP query attempt has inconsistent event counts")
+        if status == "matched" and candidate_count == 0:
+            raise RuntimeError("a matched WFP query attempt has no candidate event")
+        if status == "query_error" and query_error_count == 0:
+            raise RuntimeError("a WFP query-error attempt has no recorded error")
+    if successful_attempts != counters[1]:
+        raise RuntimeError("the WFP successful-query count does not match its attempt records")
+    recorded_errors_by_attempt: dict[int, int] = {}
+    for query_error in wfp_query["query_errors"]:
+        if not isinstance(query_error, dict) or any(
+            not isinstance(query_error.get(key), str)
+            for key in ("stage", "error_type", "error_id", "category")
+        ):
+            raise RuntimeError("the WFP query error records are malformed")
+        error_attempt = query_error.get("attempt")
+        if (
+            not isinstance(error_attempt, int)
+            or isinstance(error_attempt, bool)
+            or not 1 <= error_attempt <= counters[0]
+        ):
+            raise RuntimeError("the WFP query error is not linked to an attempt")
+        recorded_errors_by_attempt[error_attempt] = (
+            recorded_errors_by_attempt.get(error_attempt, 0) + 1
+        )
+    for result in query_results:
+        attempt = result["attempt"]
+        if recorded_errors_by_attempt.get(attempt, 0) > result["query_error_count"]:
+            raise RuntimeError("the WFP query error count is smaller than its retained records")
+    if reported_error_count != len(wfp_query["query_errors"]) + counters[4]:
+        raise RuntimeError("the WFP query error count does not match retained and omitted errors")
+    latest_query = query_results[-1]
+    if (
+        not isinstance(latest_query, dict)
+        or latest_query.get("attempt") != counters[0]
+        or latest_query.get("status") != "matched"
+        or latest_query.get("query_succeeded") is not True
+        or latest_query.get("event_count") != counters[2]
+        or latest_query.get("candidate_event_count") != len(candidate_events)
+        or not isinstance(latest_query.get("candidate_event_count"), int)
+        or latest_query["candidate_event_count"] < 1
+    ):
+        raise RuntimeError("the latest WFP query record does not match the confirmed event")
 
     event = evidence.get("wfp_block_event")
     python_nt_path = normalized_nt_path(evidence.get("program_nt_path"))
@@ -300,6 +435,15 @@ def verify_isolation_evidence(
         firewall_rule_name=EXPECTED_FIREWALL_RULE,
     ):
         raise RuntimeError("the isolation evidence lacks a matching WFP block event")
+    if not has_matching_wfp_block(
+        candidate_events,
+        process_id=process_id,
+        python_nt_path=python_nt_path,
+        destination_address=destination_address,
+        destination_port=destination_port,
+        firewall_rule_name=EXPECTED_FIREWALL_RULE,
+    ):
+        raise RuntimeError("the WFP query rows do not contain the confirmed block event")
     return evidence
 
 

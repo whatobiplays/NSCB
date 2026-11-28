@@ -83,10 +83,47 @@ def has_matching_wfp_block(
     return False
 
 
+def classify_wfp_events(
+    events: Iterable[Mapping[str, object]],
+    *,
+    observed_event_count: int,
+    process_id: int,
+    python_nt_path: str,
+    destination_address: str,
+    destination_port: int,
+    firewall_rule_name: str,
+) -> tuple[str, Mapping[str, object] | None]:
+    """Classify a successful WFP query without treating missing rows as proof."""
+    event_rows = list(events)
+    if observed_event_count < len(event_rows):
+        raise ValueError("Observed WFP event count is smaller than its candidate rows.")
+    matching_event = next(
+        (
+            event
+            for event in event_rows
+            if has_matching_wfp_block(
+                [event],
+                process_id=process_id,
+                python_nt_path=python_nt_path,
+                destination_address=destination_address,
+                destination_port=destination_port,
+                firewall_rule_name=firewall_rule_name,
+            )
+        ),
+        None,
+    )
+    if matching_event is not None:
+        return "matched", matching_event
+    if observed_event_count == 0:
+        return "empty", None
+    return "unmatched", None
+
+
 def main() -> int:
-    """Validate a captured event set and print its matching block record."""
+    """Classify captured event evidence and print its bounded result."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--events", required=True, type=Path)
+    parser.add_argument("--observed-event-count", required=True, type=int)
     parser.add_argument("--process-id", required=True, type=int)
     parser.add_argument("--python-nt-path", required=True)
     parser.add_argument("--destination-address", required=True)
@@ -103,28 +140,28 @@ def main() -> int:
         print("WFP event evidence must be a JSON array.", file=sys.stderr)
         return 2
 
-    matching_event = next(
-        (
-            event
-            for event in events
-            if isinstance(event, Mapping)
-            and has_matching_wfp_block(
-                [event],
-                process_id=args.process_id,
-                python_nt_path=args.python_nt_path,
-                destination_address=args.destination_address,
-                destination_port=args.destination_port,
-                firewall_rule_name=args.firewall_rule_name,
-            )
-        ),
-        None,
-    )
-    if matching_event is None:
-        print("No WFP block event matched the probe process and endpoint.", file=sys.stderr)
-        return 1
+    if args.observed_event_count < 0:
+        print("Observed WFP event count cannot be negative.", file=sys.stderr)
+        return 2
+    if any(not isinstance(event, Mapping) for event in events):
+        print("WFP event evidence rows must be JSON objects.", file=sys.stderr)
+        return 2
 
-    print(json.dumps({"matched": True, "matching_event": matching_event}, sort_keys=True))
-    return 0
+    try:
+        status, matching_event = classify_wfp_events(
+            events,
+            observed_event_count=args.observed_event_count,
+            process_id=args.process_id,
+            python_nt_path=args.python_nt_path,
+            destination_address=args.destination_address,
+            destination_port=args.destination_port,
+            firewall_rule_name=args.firewall_rule_name,
+        )
+    except ValueError:
+        print("Observed WFP event count is inconsistent with candidate rows.", file=sys.stderr)
+        return 2
+    print(json.dumps({"status": status, "matching_event": matching_event}, sort_keys=True))
+    return 0 if status == "matched" else 1
 
 
 if __name__ == "__main__":

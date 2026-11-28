@@ -60,6 +60,29 @@ insufficient. The workflow restores the previous audit setting after the
 check. Missing audit privileges, an unavailable event log, or a mismatched
 event stops the run before the byte matrix.
 
+The preflight writes `pac6-isolation.json` before returning a verification
+failure. It records the process image and launcher, firewall rule identities,
+probe exit status, and WFP query outcome. The outcome is `not-run`, `matched`,
+`empty`, `unmatched`, or `query_error`; sanitized query errors remain in a
+separate list capped at 16 entries, with an omitted-error count for overflow.
+Each query attempt records whether the event query succeeded, its classification,
+event counts, and error count in a list capped at 32 entries. Stored errors name
+their attempt; earlier query errors remain in the history if a later attempt
+confirms the block. A parse error remains attached to its successful event
+query; it does not replace the attempt's classification or erase its counts.
+Candidate event rows are limited to event 5157 records for the probe PID and
+probe endpoint. They are drawn from the query's maximum of 256 records and
+retain only a recognized process image or launcher path, or the `other`
+placeholder, plus endpoint, protocol, mapped rule identity, and timestamp.
+Event messages, other PIDs, and other endpoints are omitted; aggregate event
+counts still show when the query returned rows that did not match. Only a TCP
+event for the OS-reported process image attributed to the primary rule verifies
+the block. Launcher, `other`, and non-TCP rows remain diagnostic evidence. The workflow
+uploads this file after a failed
+step. If the primary evidence path cannot be written, the preflight tries a
+workspace fallback that the upload step also collects. If neither file can be
+written, it emits the sanitized JSON to the workflow log and fails the check.
+
 The primary firewall rule applies to the OS-reported executable used by
 `--joinfile`; a second rule covers the launcher when its path differs. The
 qualification invokes only that pinned command path; other NSC_BUILDER modes

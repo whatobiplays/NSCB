@@ -160,6 +160,30 @@ $auditChanged = $false
 $probeExit = $null
 $probeProcessId = $null
 $verification = $null
+$isolationFailure = $null
+$failureType = $null
+$failureId = $null
+$failureCategory = $null
+$auditRestoreStatus = 'not-required'
+$auditRestoreError = $null
+$primaryRuleEvidence = [ordered]@{
+    name = $ruleName
+    program = $actualPythonPath
+    direction = $null
+    action = $null
+    enabled = $false
+}
+$wfpQuery = [ordered]@{
+    status = 'not-run'
+    attempt_count = 0
+    successful_query_count = 0
+    observed_event_count = 0
+    query_results = @()
+    omitted_query_result_count = 0
+    query_errors = @()
+    omitted_query_error_count = 0
+    candidate_events = @()
+}
 
 try {
     if (-not $priorFailureAudit -or -not $priorSuccessAudit) {
@@ -195,6 +219,11 @@ try {
 
     $rule = Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore
     $application = $rule | Get-NetFirewallApplicationFilter
+    $primaryRuleEvidence.name = [string]$rule.Name
+    $primaryRuleEvidence.program = [string]$application.Program
+    $primaryRuleEvidence.direction = [string]$rule.Direction
+    $primaryRuleEvidence.action = [string]$rule.Action
+    $primaryRuleEvidence.enabled = $rule.Enabled -eq 'True'
     if ($rule.Enabled -ne 'True' -or $rule.Direction -ne 'Outbound' -or $rule.Action -ne 'Block') {
         throw 'The PAC-6 process-image block rule is not enabled with the expected action.'
     }
@@ -347,82 +376,321 @@ try {
                 # Diagnostics are best-effort; the explicit isolation failure below remains authoritative.
             }
         }
-        throw 'The Python network probe succeeded after the firewall rule was installed.'
+        $isolationFailure = 'The Python network probe succeeded after the firewall rule was installed.'
     }
 
-    $eventRows = @()
     $eventDeadline = [DateTime]::UtcNow.AddSeconds(5)
     $eventFile = Join-Path $env:RUNNER_TEMP 'pac6-wfp-events.json'
     $verifierPath = Join-Path $PSScriptRoot 'wfp_audit.py'
     do {
+        $wfpQuery.attempt_count++
+        $attemptQueryErrorCount = 0
         $verificationEnded = Get-Date
-        $eventRows = @(
-            foreach ($wfpEvent in @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5157; StartTime = $probeStarted; EndTime = $verificationEnded } -MaxEvents 256 -ErrorAction SilentlyContinue)) {
-                $eventXml = [xml]$wfpEvent.ToXml()
-                $fields = @{}
-                foreach ($field in $eventXml.Event.EventData.Data) {
-                    $fields[[string]$field.Name] = [string]$field.InnerText
+        $rawEvents = @()
+        $querySucceeded = $false
+        try {
+            $rawEvents = @(
+                Get-WinEvent `
+                    -FilterHashtable @{ LogName = 'Security'; Id = 5157; StartTime = $probeStarted; EndTime = $verificationEnded } `
+                    -MaxEvents 256 `
+                    -ErrorAction Stop
+            )
+            $querySucceeded = $true
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') {
+                $querySucceeded = $true
+                $rawEvents = @()
+            } else {
+                $attemptQueryErrorCount++
+                $wfpQuery.status = 'query_error'
+                $queryErrorType = $_.Exception.GetType().FullName
+                if ($queryErrorType -notmatch '^[A-Za-z0-9_.+]+$') { $queryErrorType = 'Other' }
+                $queryErrorCategory = [string]$_.CategoryInfo.Category
+                if ($queryErrorCategory -notin @('PermissionDenied', 'ObjectNotFound', 'NotSpecified', 'ReadError', 'ResourceUnavailable', 'SecurityError', 'OperationStopped')) {
+                    $queryErrorCategory = 'Other'
                 }
-                [ordered]@{
-                    event_id = $wfpEvent.Id
-                    process_id = $fields['ProcessID']
-                    application = $fields['Application']
-                    destination_address = $fields['DestAddress']
-                    destination_port = $fields['DestPort']
-                    protocol = $fields['Protocol']
-                    filter_origin = $fields['FilterOrigin']
-                    time_created_utc = $wfpEvent.TimeCreated.ToUniversalTime().ToString('o')
+                $queryErrorId = if ($_.FullyQualifiedErrorId -match '^[A-Za-z0-9_.+]+') {
+                    $Matches[0]
+                } else {
+                    'Other'
+                }
+                if (@($wfpQuery.query_errors).Count -lt 16) {
+                    $wfpQuery.query_errors = @($wfpQuery.query_errors) + [ordered]@{
+                        attempt = $wfpQuery.attempt_count
+                        stage = 'Get-WinEvent'
+                        error_type = $queryErrorType
+                        error_id = $queryErrorId
+                        category = $queryErrorCategory
+                    }
+                } else {
+                    $wfpQuery.omitted_query_error_count++
+                }
+                if (@($wfpQuery.query_results).Count -lt 32) {
+                    $wfpQuery.query_results = @($wfpQuery.query_results) + [ordered]@{
+                        attempt = $wfpQuery.attempt_count
+                        status = 'query_error'
+                        query_succeeded = $false
+                        query_error_count = $attemptQueryErrorCount
+                        event_count = $null
+                        candidate_event_count = 0
+                    }
+                } else {
+                    $wfpQuery.omitted_query_result_count++
                 }
             }
-        )
-        $eventsJson = ConvertTo-Json -InputObject $eventRows -AsArray -Compress -Depth 4
-        [IO.File]::WriteAllText($eventFile, $eventsJson, [Text.UTF8Encoding]::new($false))
-        $verificationOutput = & $pythonPath -E -s $verifierPath `
-            --events $eventFile `
-            --process-id $probeProcessId `
-            --python-nt-path $actualPythonNtPath `
-            --destination-address $probeHost `
-            --destination-port $probePort `
-            --firewall-rule-name $ruleName 2>$null
-        $verificationExit = $LASTEXITCODE
-        if ($verificationExit -eq 0) {
-            $verification = ($verificationOutput -join [Environment]::NewLine) | ConvertFrom-Json
-            break
         }
-        Start-Sleep -Milliseconds 250
+
+        if ($querySucceeded) {
+            $wfpQuery.successful_query_count++
+            $wfpQuery.observed_event_count = $rawEvents.Count
+            $candidateEvents = @()
+            $expectedProbeAddress = [Net.IPAddress]::Parse($probeHost)
+            if ($expectedProbeAddress.IsIPv4MappedToIPv6) {
+                $expectedProbeAddress = $expectedProbeAddress.MapToIPv4()
+            }
+            foreach ($wfpEvent in $rawEvents) {
+                try {
+                    $eventXml = [xml]$wfpEvent.ToXml()
+                    $fields = @{}
+                    foreach ($field in $eventXml.Event.EventData.Data) {
+                        $fields[[string]$field.Name] = [string]$field.InnerText
+                    }
+                    $eventProcessId = 0
+                    $rawProcessId = [string]$fields['ProcessID']
+                    $processIdParsed = [int]::TryParse($rawProcessId, [ref]$eventProcessId)
+                    if (-not $processIdParsed -and $rawProcessId -match '^0[xX]([0-9a-fA-F]+)$') {
+                        $hexProcessId = $Matches[1]
+                        $processIdParsed = [int]::TryParse(
+                            $hexProcessId,
+                            [Globalization.NumberStyles]::HexNumber,
+                            [Globalization.CultureInfo]::InvariantCulture,
+                            [ref]$eventProcessId
+                        )
+                    }
+                    if (-not $processIdParsed -or $eventProcessId -ne $probeProcessId) {
+                        continue
+                    }
+
+                    $applicationIdentity = 'other'
+                    $eventApplication = [string]$fields['Application']
+                    $safeApplication = 'other'
+                    if ($eventApplication -ieq $actualPythonNtPath) {
+                        $applicationIdentity = 'process-image'
+                        $safeApplication = $actualPythonNtPath
+                    } elseif ($eventApplication -ieq $launcherNtPath) {
+                        $applicationIdentity = 'launcher'
+                        $safeApplication = $launcherNtPath
+                    }
+
+                    $parsedAddress = $null
+                    $safeAddress = 'invalid'
+                    if ([Net.IPAddress]::TryParse([string]$fields['DestAddress'], [ref]$parsedAddress)) {
+                        if ($parsedAddress.IsIPv4MappedToIPv6) {
+                            $parsedAddress = $parsedAddress.MapToIPv4()
+                        }
+                        $safeAddress = $parsedAddress.ToString()
+                    }
+                    $parsedPort = 0
+                    $safePort = $null
+                    if ([int]::TryParse([string]$fields['DestPort'], [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) {
+                        $safePort = $parsedPort
+                    }
+                    $parsedProtocol = 0
+                    $safeProtocol = if ([int]::TryParse([string]$fields['Protocol'], [ref]$parsedProtocol)) { $parsedProtocol } else { $null }
+            if (
+                $safeAddress -ne $expectedProbeAddress.ToString() -or
+                $safePort -ne [int]$probePort
+            ) {
+                continue
+            }
+                    $safeFilterOrigin = if ([string]$fields['FilterOrigin'] -ieq $ruleName) {
+                        $ruleName
+                    } elseif ([string]$fields['FilterOrigin'] -ieq $launcherRuleName) {
+                        $launcherRuleName
+                    } else {
+                        'other'
+                    }
+                    $candidateEvents += [ordered]@{
+                        event_id = 5157
+                        process_id = $eventProcessId
+                        application = $safeApplication
+                        application_identity = $applicationIdentity
+                        destination_address = $safeAddress
+                        destination_port = $safePort
+                        protocol = $safeProtocol
+                        filter_origin = $safeFilterOrigin
+                        time_created_utc = $wfpEvent.TimeCreated.ToUniversalTime().ToString('o')
+                    }
+                } catch {
+                    $attemptQueryErrorCount++
+                    if (@($wfpQuery.query_errors).Count -lt 16) {
+                        $parseErrorType = $_.Exception.GetType().FullName
+                        if ($parseErrorType -notmatch '^[A-Za-z0-9_.+]+$') { $parseErrorType = 'Other' }
+                        $wfpQuery.query_errors = @($wfpQuery.query_errors) + [ordered]@{
+                            attempt = $wfpQuery.attempt_count
+                            stage = 'event-parse'
+                            error_type = $parseErrorType
+                            error_id = 'InvalidEventRecord'
+                            category = 'Other'
+                        }
+                    } else {
+                        $wfpQuery.omitted_query_error_count++
+                    }
+                }
+            }
+        $wfpQuery.candidate_events = @($candidateEvents)
+            $eventsJson = ConvertTo-Json -InputObject $wfpQuery.candidate_events -AsArray -Compress -Depth 4
+            [IO.File]::WriteAllText($eventFile, $eventsJson, [Text.UTF8Encoding]::new($false))
+            $observedEventCount = [string]$rawEvents.Count
+            $verificationOutput = & $pythonPath -E -s $verifierPath `
+                --events $eventFile `
+                --observed-event-count $observedEventCount `
+                --process-id $probeProcessId `
+                --python-nt-path $actualPythonNtPath `
+                --destination-address $probeHost `
+                --destination-port $probePort `
+                --firewall-rule-name $ruleName 2>$null
+            $verificationExit = $LASTEXITCODE
+            try {
+                $verification = ($verificationOutput -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                $verification = $null
+                $attemptQueryErrorCount++
+                if (@($wfpQuery.query_errors).Count -lt 16) {
+                    $wfpQuery.query_errors = @($wfpQuery.query_errors) + [ordered]@{
+                        attempt = $wfpQuery.attempt_count
+                        stage = 'wfp-verifier'
+                        error_type = 'InvalidData'
+                        error_id = 'InvalidVerifierOutput'
+                        category = 'Other'
+                    }
+                } else {
+                    $wfpQuery.omitted_query_error_count++
+                }
+            }
+            $reportedStatus = if ($null -ne $verification) { [string]$verification.status } else { 'query_error' }
+            if (
+                ($verificationExit -eq 0 -and $reportedStatus -eq 'matched') -or
+                ($verificationExit -eq 1 -and $reportedStatus -in @('empty', 'unmatched'))
+            ) {
+                $wfpQuery.status = $reportedStatus
+            } else {
+                $wfpQuery.status = 'query_error'
+                $attemptQueryErrorCount++
+                if (@($wfpQuery.query_errors).Count -lt 16) {
+                    $wfpQuery.query_errors = @($wfpQuery.query_errors) + [ordered]@{
+                        attempt = $wfpQuery.attempt_count
+                        stage = 'wfp-verifier'
+                        error_type = 'VerifierFailure'
+                        error_id = 'UnexpectedResult'
+                        category = 'Other'
+                    }
+                } else {
+                    $wfpQuery.omitted_query_error_count++
+                }
+            }
+            if (@($wfpQuery.query_results).Count -lt 32) {
+                $wfpQuery.query_results = @($wfpQuery.query_results) + [ordered]@{
+                    attempt = $wfpQuery.attempt_count
+                    status = $wfpQuery.status
+                    query_succeeded = $true
+                    query_error_count = $attemptQueryErrorCount
+                    event_count = $rawEvents.Count
+                    candidate_event_count = @($wfpQuery.candidate_events).Count
+                }
+            } else {
+                $wfpQuery.omitted_query_result_count++
+            }
+            if ($wfpQuery.status -eq 'query_error') {
+                break
+            }
+            if ($wfpQuery.status -eq 'matched') {
+                break
+            }
+        }
+        if ($wfpQuery.status -ne 'matched') { Start-Sleep -Milliseconds 250 }
     } while ([DateTime]::UtcNow -lt $eventDeadline)
 
-    if ($null -eq $verification -or -not $verification.matched) {
-        throw 'No matching Windows Filtering Platform block event confirmed the Python probe.'
+    if ($wfpQuery.status -ne 'matched') {
+        $wfpFailure = switch ($wfpQuery.status) {
+            'query_error' { 'Windows Filtering Platform events could not be queried or verified.' }
+            'empty' { 'The Windows Filtering Platform query returned no block events.' }
+            'unmatched' { 'Windows Filtering Platform events did not match the Python probe.' }
+            default { 'Windows Filtering Platform verification did not complete.' }
+        }
+        if ($null -eq $isolationFailure) {
+            $isolationFailure = $wfpFailure
+        } else {
+            $isolationFailure = "$isolationFailure $wfpFailure"
+        }
+    }
+} catch {
+    if ($null -eq $isolationFailure) {
+        $isolationFailure = 'The PAC-6 isolation check could not be completed.'
+    }
+    $failureType = $_.Exception.GetType().FullName
+    if ($failureType -notmatch '^[A-Za-z0-9_.+]+$') { $failureType = 'Other' }
+    $failureId = if ($_.FullyQualifiedErrorId -match '^[A-Za-z0-9_.+]+') { $Matches[0] } else { 'Other' }
+    $failureCategory = [string]$_.CategoryInfo.Category
+    if ($failureCategory -notin @('PermissionDenied', 'ObjectNotFound', 'NotSpecified', 'ReadError', 'ResourceUnavailable', 'SecurityError', 'OperationStopped')) {
+        $failureCategory = 'Other'
     }
 } finally {
     if ($auditChanged) {
-        $restoreFailureAudit = if ($priorFailureAudit) { 'enable' } else { 'disable' }
-        $restoreSuccessAudit = if ($priorSuccessAudit) { 'enable' } else { 'disable' }
-        & auditpol.exe /set /subcategory:$auditSubcategory "/success:$restoreSuccessAudit" "/failure:$restoreFailureAudit" | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Unable to restore the prior Filtering Platform Connection audit policy.'
-        }
-        $restoredAuditQuery = & auditpol.exe /get /subcategory:$auditSubcategory /r
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Unable to verify restoration of the Filtering Platform Connection audit policy.'
-        }
-        $restoredAuditRows = @($restoredAuditQuery | ConvertFrom-Csv)
-        $restoredAuditSetting = if ($restoredAuditRows.Count -eq 1) {
-            [string]$restoredAuditRows[0].'Inclusion Setting'
-        } else {
-            ''
-        }
-        if (
-            ($restoredAuditSetting -match '(?i)success') -ne $priorSuccessAudit -or
-            ($restoredAuditSetting -match '(?i)failure') -ne $priorFailureAudit
-        ) {
-            throw 'The Filtering Platform Connection audit policy was not restored to its prior state.'
+        try {
+            $restoreFailureAudit = if ($priorFailureAudit) { 'enable' } else { 'disable' }
+            $restoreSuccessAudit = if ($priorSuccessAudit) { 'enable' } else { 'disable' }
+            & auditpol.exe /set /subcategory:$auditSubcategory "/success:$restoreSuccessAudit" "/failure:$restoreFailureAudit" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Unable to restore the prior Filtering Platform Connection audit policy.'
+            }
+            $restoredAuditQuery = & auditpol.exe /get /subcategory:$auditSubcategory /r
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Unable to verify restoration of the Filtering Platform Connection audit policy.'
+            }
+            $restoredAuditRows = @($restoredAuditQuery | ConvertFrom-Csv)
+            $restoredAuditSetting = if ($restoredAuditRows.Count -eq 1) {
+                [string]$restoredAuditRows[0].'Inclusion Setting'
+            } else {
+                ''
+            }
+            if (
+                ($restoredAuditSetting -match '(?i)success') -ne $priorSuccessAudit -or
+                ($restoredAuditSetting -match '(?i)failure') -ne $priorFailureAudit
+            ) {
+                throw 'The Filtering Platform Connection audit policy was not restored to its prior state.'
+            }
+            $auditRestoreStatus = 'restored'
+        } catch {
+            $auditRestoreStatus = 'failed'
+            $auditRestoreFailure = 'The prior Filtering Platform Connection audit policy could not be restored.'
+            if ($null -eq $isolationFailure) {
+                $isolationFailure = $auditRestoreFailure
+            } else {
+                $isolationFailure = "$isolationFailure $auditRestoreFailure"
+            }
+            $restoreErrorType = $_.Exception.GetType().FullName
+            if ($restoreErrorType -notmatch '^[A-Za-z0-9_.+]+$') { $restoreErrorType = 'Other' }
+            $restoreErrorId = if ($_.FullyQualifiedErrorId -match '^[A-Za-z0-9_.+]+') { $Matches[0] } else { 'Other' }
+            $restoreErrorCategory = [string]$_.CategoryInfo.Category
+            if ($restoreErrorCategory -notin @('PermissionDenied', 'ObjectNotFound', 'NotSpecified', 'ReadError', 'ResourceUnavailable', 'SecurityError', 'OperationStopped')) {
+                $restoreErrorCategory = 'Other'
+            }
+            $auditRestoreError = [ordered]@{
+                error_type = $restoreErrorType
+                error_id = $restoreErrorId
+                category = $restoreErrorCategory
+            }
         }
     }
 }
 
 $evidence = [ordered]@{
+    isolation_status = if ($null -eq $isolationFailure -and $wfpQuery.status -eq 'matched') { 'verified' } else { 'failed' }
+    isolation_failure = $isolationFailure
+    failure_type = $failureType
+    failure_id = $failureId
+    failure_category = $failureCategory
     rule_name = $ruleName
     program = $actualPythonPath
     program_nt_path = $actualPythonNtPath
@@ -430,9 +698,10 @@ $evidence = [ordered]@{
     launcher_program = $pythonPath
     launcher_program_nt_path = $launcherNtPath
     launcher_firewall_rule = $launcherFirewallRuleEvidence
-    direction = 'Outbound'
-    action = 'Block'
-    enabled = $true
+    primary_firewall_rule = $primaryRuleEvidence
+    direction = $primaryRuleEvidence.direction
+    action = $primaryRuleEvidence.action
+    enabled = $primaryRuleEvidence.enabled
     active_firewall_profiles = @($profiles | ForEach-Object { $_.Name })
     interpreter_check_exit_status = $interpreterExit
     baseline_network_probe_exit_status = $baselineProbeExit
@@ -444,10 +713,50 @@ $evidence = [ordered]@{
     probe_port = $probePort
     probe_endpoint = "${probeHost}:$probePort"
     network_probe_exit_status = $probeExit
-    network_probe_result = 'blocked-by-matching-wfp-event'
-    wfp_block_event = $verification.matching_event
+    network_probe_result = if ($probeExit -eq 0) { 'probe-succeeded' } elseif ($wfpQuery.status -eq 'matched') { 'blocked-by-matching-wfp-event' } else { 'unverified' }
+    wfp_query = $wfpQuery
+    wfp_block_event = if ($null -ne $verification) { $verification.matching_event } else { $null }
+    audit_restore_status = $auditRestoreStatus
+    audit_restore_error = $auditRestoreError
 }
-$evidence | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidencePath -Encoding utf8
+$evidenceJson = $evidence | ConvertTo-Json -Depth 4
+try {
+    Set-Content -LiteralPath $EvidencePath -Value $evidenceJson -Encoding utf8 -ErrorAction Stop
+} catch {
+    $writeErrorType = $_.Exception.GetType().FullName
+    if ($writeErrorType -notmatch '^[A-Za-z0-9_.+]+$') { $writeErrorType = 'Other' }
+    $writeErrorId = if ($_.FullyQualifiedErrorId -match '^[A-Za-z0-9_.+]+') { $Matches[0] } else { 'Other' }
+    $writeErrorCategory = [string]$_.CategoryInfo.Category
+    if ($writeErrorCategory -notin @('PermissionDenied', 'ObjectNotFound', 'NotSpecified', 'ReadError', 'ResourceUnavailable', 'SecurityError', 'OperationStopped')) {
+        $writeErrorCategory = 'Other'
+    }
+    $evidenceWriteFailure = 'The PAC-6 isolation evidence could not be written to its primary artifact path.'
+    if ($null -eq $isolationFailure) {
+        $isolationFailure = $evidenceWriteFailure
+    } else {
+        $isolationFailure = "$isolationFailure $evidenceWriteFailure"
+    }
+    $evidence.isolation_status = 'failed'
+    $evidence.isolation_failure = $isolationFailure
+    $evidence.evidence_write_error = [ordered]@{
+        error_type = $writeErrorType
+        error_id = $writeErrorId
+        category = $writeErrorCategory
+    }
+    $evidenceJson = $evidence | ConvertTo-Json -Depth 4
+    $fallbackEvidencePath = Join-Path $env:GITHUB_WORKSPACE 'pac6-isolation-fallback.json'
+    try {
+        Set-Content -LiteralPath $fallbackEvidencePath -Value $evidenceJson -Encoding utf8 -ErrorAction Stop
+        Write-Output "PAC6_ISOLATION_EVIDENCE_FALLBACK=$fallbackEvidencePath"
+    } catch {
+        Write-Output 'PAC6_ISOLATION_EVIDENCE_FALLBACK_FAILED'
+        Write-Output "PAC6_ISOLATION_EVIDENCE_JSON=$($evidenceJson -replace '[\r\n]+', '')"
+        throw 'PAC-6 isolation evidence could not be written to either artifact path.'
+    }
+}
+if ($null -ne $isolationFailure) {
+    throw $isolationFailure
+}
 Add-Content -LiteralPath $env:GITHUB_ENV -Value 'PAC6_ISOLATION_VERIFIED=1'
 Add-Content -LiteralPath $env:GITHUB_ENV -Value "PAC6_EGRESS_RULE=$ruleName"
 Add-Content -LiteralPath $env:GITHUB_ENV -Value "PAC6_EGRESS_PROGRAM=$actualPythonPath"

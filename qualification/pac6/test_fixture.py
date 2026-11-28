@@ -25,7 +25,54 @@ from run_matrix import (
     verify_isolation_evidence,
     verify_firewall_program_environment,
 )
-from wfp_audit import has_matching_wfp_block
+from wfp_audit import classify_wfp_events, has_matching_wfp_block
+
+
+def matched_wfp_query(event, *, prior_query_error=False):
+    attempts = 2 if prior_query_error else 1
+    query_results = []
+    query_errors = []
+    if prior_query_error:
+        query_results.append(
+            {
+                "attempt": 1,
+                "status": "query_error",
+                "query_succeeded": False,
+                "query_error_count": 1,
+                "event_count": None,
+                "candidate_event_count": 0,
+            }
+        )
+        query_errors.append(
+            {
+                "attempt": 1,
+                "stage": "Get-WinEvent",
+                "error_type": "System.Exception",
+                "error_id": "TransientReadFailure",
+                "category": "ResourceUnavailable",
+            }
+        )
+    query_results.append(
+        {
+            "attempt": attempts,
+            "status": "matched",
+            "query_succeeded": True,
+            "query_error_count": 0,
+            "event_count": 1,
+            "candidate_event_count": 1,
+        }
+    )
+    return {
+        "status": "matched",
+        "attempt_count": attempts,
+        "successful_query_count": 1,
+        "observed_event_count": 1,
+        "omitted_query_result_count": 0,
+        "query_results": query_results,
+        "query_errors": query_errors,
+        "omitted_query_error_count": 0,
+        "candidate_events": [event],
+    }
 
 
 class FixtureTests(unittest.TestCase):
@@ -164,22 +211,119 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("$auditSubcategory = '{0CCE9226-69AE-11D9-BED3-505054503030}'", script)
         self.assertIn("Get-WinEvent -FilterHashtable", script)
         self.assertIn("wfp_audit.py", script)
-        self.assertIn("filter_origin = $fields['FilterOrigin']", script)
+        self.assertIn("[string]$fields['FilterOrigin'] -ieq $ruleName", script)
         self.assertIn("--firewall-rule-name $ruleName", script)
-        verification_query_start = script.index("$eventRows = @()")
+        verification_query_start = script.index("$eventDeadline = [DateTime]::UtcNow.AddSeconds(5)")
         verification_query_end = script.index("} while", verification_query_start)
         verification_query = script[verification_query_start:verification_query_end]
         self.assertIn("EndTime = $verificationEnded", verification_query)
         self.assertIn("-MaxEvents 256", verification_query)
-        verification_gate = script.index(
-            "if ($null -eq $verification -or -not $verification.matched)"
-        )
-        failure_throw = script.index(
-            "throw 'No matching Windows Filtering Platform block event confirmed the Python probe.'"
-        )
+        self.assertIn("-ErrorAction Stop", verification_query)
+        self.assertIn("NoMatchingEventsFound", verification_query)
+        self.assertIn("query_errors", verification_query)
+        self.assertIn("query_results", verification_query)
+        self.assertIn("omitted_query_error_count", verification_query)
+        self.assertIn("candidate_events", verification_query)
+        self.assertIn("wfp_query = $wfpQuery", script)
+        self.assertIn("query_succeeded = $false", verification_query)
+        self.assertIn("query_succeeded = $true", verification_query)
+        self.assertIn("query_error_count = $attemptQueryErrorCount", verification_query)
+        self.assertEqual(verification_query.count("$attemptQueryErrorCount++"), 4)
+        self.assertIn("attempt = $wfpQuery.attempt_count", verification_query)
+        self.assertIn("^0[xX]([0-9a-fA-F]+)$", verification_query)
+        self.assertIn("[Globalization.NumberStyles]::HexNumber", verification_query)
+        self.assertIn("$eventProcessId -ne $probeProcessId", verification_query)
+        self.assertIn("$safeAddress -ne $expectedProbeAddress.ToString()", verification_query)
+        self.assertIn("$safePort -ne [int]$probePort", verification_query)
+        self.assertIn("} elseif ($eventApplication -ieq $launcherNtPath)", verification_query)
+        self.assertIn("} elseif ([string]$fields['FilterOrigin'] -ieq $launcherRuleName)", verification_query)
+        self.assertIn("application_identity = $applicationIdentity", verification_query)
+        self.assertNotIn("$applicationIdentity -eq 'other' -or", verification_query)
+        self.assertIn("$parsedAddress.IsIPv4MappedToIPv6", verification_query)
+        self.assertIn("$parsedAddress.MapToIPv4()", verification_query)
+        self.assertIn("$wfpQuery.status = $reportedStatus", verification_query)
+        self.assertIn("$reportedStatus -in @('empty', 'unmatched')", verification_query)
+        self.assertNotIn("Select-Object -First 16", verification_query)
+        evidence_write = script.index("Set-Content -LiteralPath $EvidencePath")
+        failure_throw = script.index("throw $isolationFailure")
         verified_marker = script.index("PAC6_ISOLATION_VERIFIED=1")
-        self.assertLess(verification_gate, failure_throw)
+        self.assertIn("Id = 5157", verification_query)
+        self.assertIn("$wfpQuery.observed_event_count = $rawEvents.Count", verification_query)
+        self.assertLess(evidence_write, failure_throw)
         self.assertLess(failure_throw, verified_marker)
+        fallback_write = script.index("Set-Content -LiteralPath $fallbackEvidencePath")
+        self.assertLess(evidence_write, fallback_write)
+        self.assertLess(fallback_write, failure_throw)
+        self.assertIn("evidence_write_error = [ordered]@", script)
+        self.assertIn("$fallbackEvidencePath = Join-Path $env:GITHUB_WORKSPACE", script)
+        self.assertIn("PAC6_ISOLATION_EVIDENCE_FALLBACK_FAILED", script)
+        self.assertIn("PAC6_ISOLATION_EVIDENCE_JSON=", script)
+        self.assertNotIn("$_.Exception.Message", verification_query)
+        self.assertNotIn("$wfpEvent.Message", verification_query)
+
+    def test_wfp_event_classifier_distinguishes_empty_unmatched_and_matched(self):
+        expected = {
+            "process_id": 4242,
+            "python_nt_path": r"\device\harddiskvolume4\hostedtoolcache\Python\3.12.10\x64\python.exe",
+            "destination_address": "1.1.1.1",
+            "destination_port": 443,
+            "firewall_rule_name": EXPECTED_FIREWALL_RULE,
+        }
+        event = {
+            "event_id": 5157,
+            "process_id": "4242",
+            "application": expected["python_nt_path"],
+            "destination_address": "1.1.1.1",
+            "destination_port": "443",
+            "protocol": "6",
+            "filter_origin": EXPECTED_FIREWALL_RULE,
+        }
+
+        self.assertEqual(classify_wfp_events([], observed_event_count=0, **expected), ("empty", None))
+        self.assertEqual(
+            classify_wfp_events(
+                [event | {"filter_origin": "Other-Rule"}],
+                observed_event_count=1,
+                **expected,
+            ),
+            ("unmatched", None),
+        )
+        self.assertEqual(
+            classify_wfp_events([event], observed_event_count=1, **expected),
+            ("matched", event),
+        )
+        launcher_event = event | {
+            "application": r"\device\harddiskvolume4\a\_temp\pac6-venv\Scripts\python.exe",
+            "filter_origin": EXPECTED_LAUNCHER_FIREWALL_RULE,
+        }
+        self.assertEqual(
+            classify_wfp_events([launcher_event], observed_event_count=1, **expected),
+            ("unmatched", None),
+        )
+        non_tcp_event = event | {"protocol": "17"}
+        self.assertEqual(
+            classify_wfp_events([non_tcp_event], observed_event_count=1, **expected),
+            ("unmatched", None),
+        )
+        preceding_events = [event | {"filter_origin": "Other-Rule"}] * 16
+        self.assertEqual(
+            classify_wfp_events(
+                [*preceding_events, event], observed_event_count=17, **expected
+            ),
+            ("matched", event),
+        )
+        with self.assertRaisesRegex(ValueError, "smaller than its candidate rows"):
+            classify_wfp_events([event], observed_event_count=0, **expected)
+
+    def test_failure_artifact_upload_runs_after_failure_and_reports_missing_evidence(self):
+        workflow = Path(__file__).parents[2] / ".github/workflows/pac6-legacy-consumer.yml"
+        source = workflow.read_text(encoding="utf-8")
+        upload_start = source.index("- name: Upload compact PAC-6 evidence")
+        upload_step = source[upload_start:]
+        self.assertIn("if: always()", upload_step)
+        self.assertIn("pac6-isolation.json", upload_step)
+        self.assertIn("pac6-isolation-fallback.json", upload_step)
+        self.assertIn("if-no-files-found: warn", upload_step)
 
     def test_firewall_preflight_targets_the_process_image_and_venv_launcher(self):
         script = Path(__file__).with_name("block-python-egress.ps1").read_text(
@@ -237,6 +381,13 @@ class FixtureTests(unittest.TestCase):
             "program": launcher_program,
             "program_nt_path": actual_nt_path,
             "process_image_path": actual_program,
+            "primary_firewall_rule": {
+                "name": EXPECTED_FIREWALL_RULE,
+                "program": actual_program,
+                "direction": "Outbound",
+                "action": "Block",
+                "enabled": True,
+            },
             "launcher_program": launcher_program,
             "launcher_program_nt_path": r"\device\harddiskvolume4\a\_temp\pac6-venv\Scripts\python.exe",
             "direction": "Outbound",
@@ -247,7 +398,10 @@ class FixtureTests(unittest.TestCase):
             "probe_address": "1.1.1.1",
             "probe_port": 443,
             "network_probe_exit_status": 1,
+            "isolation_status": "verified",
+            "audit_restore_status": "not-required",
             "network_probe_result": "blocked-by-matching-wfp-event",
+            "wfp_query": matched_wfp_query(event),
             "wfp_block_event": event,
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -272,13 +426,11 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("diagnostic_collection_error_type", script)
         diagnostic = script.index("PAC6_PREFLIGHT_DIAGNOSTIC=")
         successful_probe_branch = script.index("if ($probeExit -eq 0) {")
-        failed_isolation = script.index(
-            "throw 'The Python network probe succeeded after the firewall rule was installed.'"
+        failure_record = script.index(
+            "$isolationFailure = 'The Python network probe succeeded"
         )
-        self.assertLess(diagnostic, failed_isolation)
-        diagnostic_block = script[
-            successful_probe_branch:failed_isolation
-        ]
+        self.assertLess(diagnostic, failure_record)
+        diagnostic_block = script[successful_probe_branch:failure_record]
         self.assertIn("catch {", diagnostic_block)
         self.assertIn("-ErrorAction Stop", diagnostic_block)
         self.assertIn("NoMatchingEventsFound,", diagnostic_block)
@@ -299,15 +451,18 @@ class FixtureTests(unittest.TestCase):
             diagnostic_block.count("{") - diagnostic_block.count("}"),
             1,
         )
-        verifier = script.index("$eventRows = @()", failed_isolation)
+        verifier = script.index(
+            "$eventDeadline = [DateTime]::UtcNow.AddSeconds(5)", failure_record
+        )
+        self.assertLess(failure_record, script.index("Id = 5157", failure_record))
+        evidence_write = script.index("Set-Content -LiteralPath $EvidencePath")
+        failed_isolation = script.index("throw $isolationFailure")
         verified_marker = script.index("PAC6_ISOLATION_VERIFIED=1")
-        self.assertLess(failed_isolation, verifier)
+        self.assertLess(failure_record, verifier)
+        self.assertLess(evidence_write, failed_isolation)
         self.assertLess(failed_isolation, verified_marker)
-        self.assertIn(
-            "        }\n"
-            "        throw 'The Python network probe succeeded after the firewall rule was installed.'\n"
-            "    }\n\n"
-            "    $eventRows = @()",
+        self.assertNotIn(
+            "throw 'The Python network probe succeeded after the firewall rule was installed.'",
             script,
         )
         self.assertIn("restoreSuccessAudit", script)
@@ -384,6 +539,13 @@ class FixtureTests(unittest.TestCase):
             "program": actual_program,
             "program_nt_path": actual_nt_path,
             "process_image_path": actual_program,
+            "primary_firewall_rule": {
+                "name": EXPECTED_FIREWALL_RULE,
+                "program": actual_program,
+                "direction": "Outbound",
+                "action": "Block",
+                "enabled": True,
+            },
             "launcher_program": launcher_program,
             "launcher_program_nt_path": launcher_nt_path,
             "direction": "Outbound",
@@ -394,7 +556,10 @@ class FixtureTests(unittest.TestCase):
             "probe_address": "1.1.1.1",
             "probe_port": 443,
             "network_probe_exit_status": 1,
+            "isolation_status": "verified",
+            "audit_restore_status": "not-required",
             "network_probe_result": "blocked-by-matching-wfp-event",
+            "wfp_query": matched_wfp_query(event),
             "wfp_block_event": event,
             "launcher_firewall_rule": {
                 "name": EXPECTED_LAUNCHER_FIREWALL_RULE,
@@ -414,6 +579,151 @@ class FixtureTests(unittest.TestCase):
                 firewall_rule_name=EXPECTED_FIREWALL_RULE,
             )
             self.assertEqual(accepted["wfp_block_event"], event)
+
+            for field, value in (
+                ("name", "Other-Rule"),
+                ("program", launcher_program),
+                ("direction", "Inbound"),
+                ("action", "Allow"),
+                ("enabled", False),
+            ):
+                bad_primary_rule = evidence["primary_firewall_rule"] | {field: value}
+                evidence_path.write_text(
+                    json.dumps(evidence | {"primary_firewall_rule": bad_primary_rule}),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, "primary firewall rule evidence"):
+                    verify_isolation_evidence(
+                        evidence_path,
+                        python_path=launcher_program,
+                        firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                    )
+
+            recovered_query_evidence = evidence | {
+                "wfp_query": matched_wfp_query(event, prior_query_error=True)
+            }
+            evidence_path.write_text(json.dumps(recovered_query_evidence), encoding="utf-8")
+            recovered = verify_isolation_evidence(
+                evidence_path,
+                python_path=launcher_program,
+                firewall_rule_name=EXPECTED_FIREWALL_RULE,
+            )
+            self.assertEqual(recovered["wfp_query"]["query_errors"][0]["error_id"], "TransientReadFailure")
+            self.assertEqual(
+                [result["status"] for result in recovered["wfp_query"]["query_results"]],
+                ["query_error", "matched"],
+            )
+
+            bounded_error_evidence = matched_wfp_query(event, prior_query_error=True)
+            bounded_error_evidence["query_results"][0]["query_error_count"] = 2
+            bounded_error_evidence["omitted_query_error_count"] = 1
+            evidence_path.write_text(
+                json.dumps(evidence | {"wfp_query": bounded_error_evidence}), encoding="utf-8"
+            )
+            verified_bounded_errors = verify_isolation_evidence(
+                evidence_path,
+                python_path=launcher_program,
+                firewall_rule_name=EXPECTED_FIREWALL_RULE,
+            )
+            self.assertEqual(
+                verified_bounded_errors["wfp_query"]["omitted_query_error_count"], 1
+            )
+
+            parse_error_evidence = matched_wfp_query(event)
+            parse_error_evidence["query_results"][0]["query_error_count"] = 1
+            parse_error_evidence["query_errors"] = [
+                {
+                    "attempt": 1,
+                    "stage": "event-parse",
+                    "error_type": "System.Exception",
+                    "error_id": "InvalidEventRecord",
+                    "category": "Other",
+                }
+            ]
+            evidence_path.write_text(
+                json.dumps(evidence | {"wfp_query": parse_error_evidence}),
+                encoding="utf-8",
+            )
+            accepted_with_parse_error = verify_isolation_evidence(
+                evidence_path,
+                python_path=launcher_program,
+                firewall_rule_name=EXPECTED_FIREWALL_RULE,
+            )
+            self.assertEqual(
+                accepted_with_parse_error["wfp_query"]["query_errors"][0]["stage"],
+                "event-parse",
+            )
+
+            inconsistent_query = matched_wfp_query(event)
+            inconsistent_query["query_results"][0]["query_succeeded"] = False
+            evidence_path.write_text(
+                json.dumps(evidence | {"wfp_query": inconsistent_query}), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "failed WFP query attempt"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            missing_error_record = matched_wfp_query(event, prior_query_error=True)
+            missing_error_record["query_errors"] = []
+            evidence_path.write_text(
+                json.dumps(evidence | {"wfp_query": missing_error_record}), encoding="utf-8"
+            )
+            with self.assertRaisesRegex(RuntimeError, "retained and omitted errors"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            contradictory_error_count = matched_wfp_query(event)
+            contradictory_error_count["query_errors"] = [
+                {
+                    "attempt": 1,
+                    "stage": "Get-WinEvent",
+                    "error_type": "System.Exception",
+                    "error_id": "UnreportedError",
+                    "category": "ResourceUnavailable",
+                }
+            ]
+            evidence_path.write_text(
+                json.dumps(evidence | {"wfp_query": contradictory_error_count}),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "smaller than its retained records"):
+                verify_isolation_evidence(
+                    evidence_path,
+                    python_path=launcher_program,
+                    firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                )
+
+            for field, value in (
+                ("isolation_status", "failed"),
+                ("audit_restore_status", "failed"),
+            ):
+                evidence_path.write_text(
+                    json.dumps(evidence | {field: value}), encoding="utf-8"
+                )
+                with self.assertRaisesRegex(RuntimeError, "preflight did not complete"):
+                    verify_isolation_evidence(
+                        evidence_path,
+                        python_path=launcher_program,
+                        firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                    )
+
+            for query_status in ("empty", "unmatched", "query_error"):
+                evidence_path.write_text(
+                    json.dumps(evidence | {"wfp_query": {"status": query_status}}),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, "WFP query did not confirm"):
+                    verify_isolation_evidence(
+                        evidence_path,
+                        python_path=launcher_program,
+                        firewall_rule_name=EXPECTED_FIREWALL_RULE,
+                    )
 
             device_path = (
                 r"\\Device\HarddiskVolume3\hostedtoolcache\windows\Python\3.12.10\x64\python.exe"
@@ -436,9 +746,12 @@ class FixtureTests(unittest.TestCase):
                 "program": launcher_program,
                 "program_nt_path": launcher_nt_path,
                 "process_image_path": launcher_program,
+                "primary_firewall_rule": evidence["primary_firewall_rule"]
+                | {"program": launcher_program},
                 "launcher_program_nt_path": launcher_nt_path,
                 "launcher_firewall_rule": None,
                 "wfp_block_event": event | {"application": launcher_nt_path},
+                "wfp_query": matched_wfp_query(event | {"application": launcher_nt_path}),
             }
             evidence_path.write_text(json.dumps(shared_path), encoding="utf-8")
             verify_isolation_evidence(
@@ -583,6 +896,8 @@ class FixtureTests(unittest.TestCase):
                 str(Path(__file__).with_name("wfp_audit.py")),
                 "--events",
                 str(events_path),
+                "--observed-event-count",
+                "1",
                 "--process-id",
                 "4242",
                 "--python-nt-path",
@@ -597,6 +912,15 @@ class FixtureTests(unittest.TestCase):
             events_path.write_text(json.dumps([event]), encoding="utf-8")
             matching = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(matching.returncode, 0, matching.stderr)
+            self.assertEqual(json.loads(matching.stdout)["status"], "matched")
+
+            events_path.write_text("[]", encoding="utf-8")
+            command[command.index("--observed-event-count") + 1] = "0"
+            empty = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(empty.returncode, 1, empty.stderr)
+            self.assertEqual(json.loads(empty.stdout)["status"], "empty")
+
+            command[command.index("--observed-event-count") + 1] = "1"
 
             events_path.write_text(
                 json.dumps([event | {"filter_origin": "Unrelated-Rule"}]),
@@ -604,6 +928,7 @@ class FixtureTests(unittest.TestCase):
             )
             unrelated = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(unrelated.returncode, 1, unrelated.stderr)
+            self.assertEqual(json.loads(unrelated.stdout)["status"], "unmatched")
 
 
 if __name__ == "__main__":

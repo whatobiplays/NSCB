@@ -336,6 +336,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pac6-report.json
             ${{ runner.temp }}/pac6-isolation.json
-          if-no-files-found: ignore
+            ${{ github.workspace }}/pac6-isolation-fallback.json
+          if-no-files-found: warn
           retention-days: 90
           compression-level: 6
