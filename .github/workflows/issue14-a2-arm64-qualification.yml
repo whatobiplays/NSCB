@@ -45,7 +45,6 @@ jobs:
           printf 'runner_arch=%s runner_uid=%s storage_available_kib=%s\n' \
             "$(uname -m)" "$(id -u)" "$available_kib"
           cc --version
-          mkfs.fat --version
 
       - name: Create disposable FAT fixtures
         shell: bash
