@@ -103,6 +103,18 @@ static void read_exact_file(int dirfd, const char *name,
         fail_errno("close after read-back");
 }
 
+static void expect_manifest_absent(int dirfd, const char *location)
+{
+    struct stat status;
+    errno = 0;
+    if (fstatat(dirfd, PROBE_MANIFEST, &status, AT_SYMLINK_NOFOLLOW) == 0) {
+        fprintf(stderr, "FAIL: manifest marker exists in %s\n", location);
+        exit(EXIT_FAILURE);
+    }
+    if (errno != ENOENT)
+        fail_errno("check manifest marker absence");
+}
+
 /*
  * Bind filesystem and mount identity to an already-open directory descriptor.
  * A caller must compare this snapshot with a newly opened destination path
@@ -312,14 +324,10 @@ static void reservation_protocol(const char *path)
     printf("state=segments-validated source-byte-comparison=exact "
            "manifest=absent\n");
 
-    struct stat missing;
-    errno = 0;
-    if (fstatat(innerfd, PROBE_MANIFEST, &missing, AT_SYMLINK_NOFOLLOW) == 0)
-        fail("manifest marker existed before segment validation");
-    if (errno != ENOENT)
-        fail_errno("check for absent manifest marker");
+    expect_manifest_absent(outerfd, "outer bundle before manifest installation");
+    expect_manifest_absent(innerfd, "inner Split directory before manifest installation");
 
-    int manifest_fd = openat(innerfd, PROBE_MANIFEST,
+    int manifest_fd = openat(outerfd, PROBE_MANIFEST,
                              O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
                                  O_NOFOLLOW,
                              0600);
@@ -330,15 +338,16 @@ static void reservation_protocol(const char *path)
         fail_errno("fsync manifest marker");
     if (close(manifest_fd) < 0)
         fail_errno("close manifest marker");
-    if (fsync(innerfd) < 0)
-        fail_errno("fsync inner Split directory after manifest");
+    read_exact_file(outerfd, PROBE_MANIFEST, marker, sizeof(marker) - 1);
+    expect_manifest_absent(innerfd, "inner Split directory after manifest installation");
     if (fsync(outerfd) < 0)
-        fail_errno("fsync outer bundle directory");
+        fail_errno("fsync outer bundle directory after manifest");
     if (fsync(rootfd) < 0)
         fail_errno("fsync destination directory");
     if (syncfs(rootfd) < 0)
         fail_errno("syncfs destination filesystem");
-    printf("state=manifest-installed-last marker=probe-only sync=passed "
+    printf("state=manifest-installed-last location=outer exact-readback=yes "
+           "marker=probe-only sync=passed "
            "receipt=not-issued\n");
 
     int reopened_root = open_directory(path);
