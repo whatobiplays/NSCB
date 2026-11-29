@@ -6,14 +6,17 @@
 #include <linux/magic.h>
 #include <linux/msdos_fs.h>
 #include <linux/stat.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/statfs.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -276,6 +279,9 @@ static void create_and_verify_segment(int innerfd, const char *name,
     read_exact_file(innerfd, name, source, source_length);
 }
 
+static void coordination_lock_probe(int rootfd,
+                                    const struct mount_snapshot *expected);
+
 static void reservation_protocol(const char *path)
 {
     static const unsigned char segment_zero[] = {
@@ -292,6 +298,7 @@ static void reservation_protocol(const char *path)
     if (before.blocks <= FAT16_CONSERVATIVE_CUTOFF)
         fail("reservation fixture lacks the high-cluster FAT32 evidence");
 
+    coordination_lock_probe(rootfd, &before);
     expect_collision_preserves_data(rootfd);
 
     char outer_name[80];
@@ -442,6 +449,174 @@ static void usage(const char *program)
             "  %s errors\n",
             program, program, program, program);
     exit(EXIT_FAILURE);
+}
+
+static bool wait_for_successful_child(pid_t child)
+{
+    int status;
+    pid_t waited;
+
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool run_lock_child(int rootfd, int held_lock_fd, const char *name,
+                           bool expect_block, const struct stat *expected_identity)
+{
+    pid_t child = fork();
+    if (child == -1) {
+        return false;
+    }
+    if (child == 0) {
+        int fd;
+        int saved_errno;
+        struct stat child_identity;
+
+        /* fork shares this open file description; reopen only after closing it. */
+        if (close(held_lock_fd) == -1) {
+            _exit(26);
+        }
+        fd = openat(rootfd, name, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (fd == -1) {
+            _exit(20);
+        }
+        if (fstat(fd, &child_identity) == -1 ||
+            child_identity.st_dev != expected_identity->st_dev ||
+            child_identity.st_ino != expected_identity->st_ino) {
+            close(fd);
+            _exit(25);
+        }
+        if (close(rootfd) == -1) {
+            close(fd);
+            _exit(27);
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            if (expect_block) {
+                flock(fd, LOCK_UN);
+                close(fd);
+                _exit(21);
+            }
+            if (flock(fd, LOCK_UN) == -1) {
+                close(fd);
+                _exit(22);
+            }
+            if (close(fd) == -1) {
+                _exit(24);
+            }
+            _exit(0);
+        }
+        saved_errno = errno;
+        if (close(fd) == -1) {
+            _exit(24);
+        }
+        if (expect_block && (saved_errno == EWOULDBLOCK || saved_errno == EAGAIN)) {
+            _exit(0);
+        }
+        _exit(23);
+    }
+    return wait_for_successful_child(child);
+}
+
+/*
+ * Test an exclusive flock through the validated fixture descriptor. Keeping
+ * that descriptor open avoids writing through a replacement path. The unique
+ * lock file remains in the disposable fixture for inspection.
+ */
+static void coordination_lock_probe(int rootfd,
+                                    const struct mount_snapshot *expected)
+{
+    char lock_name[128];
+    struct timespec now;
+    struct mount_snapshot before = require_fat_snapshot(rootfd,
+                                                        "coordination-root");
+    struct mount_snapshot after;
+    struct stat held_identity;
+    struct stat final_identity;
+    struct stat lock_identity;
+    struct stat lock_path_identity;
+    struct sigaction child_action;
+    int name_length;
+    int lockfd;
+
+    if (!same_directory_and_mount(expected, &before) ||
+        before.blocks <= FAT16_CONSERVATIVE_CUTOFF) {
+        fail("coordination descriptor is not the validated high-cluster fixture");
+    }
+    memset(&child_action, 0, sizeof(child_action));
+    child_action.sa_handler = SIG_DFL;
+    if (sigemptyset(&child_action.sa_mask) == -1 ||
+        sigaction(SIGCHLD, &child_action, NULL) == -1) {
+        fail_errno("prepare coordination child reaping");
+    }
+    if (clock_gettime(CLOCK_REALTIME, &now) == -1) {
+        fail_errno("clock_gettime coordination lock name");
+    }
+    name_length = snprintf(lock_name, sizeof(lock_name),
+                           "nscb-a2-coordination-%ld-%ld-%ld.lock",
+                           (long)getpid(), (long)now.tv_sec, now.tv_nsec);
+    if (name_length < 0) {
+        fail("format coordination lock name failed");
+    }
+    if (name_length >= (int)sizeof(lock_name)) {
+        fail("coordination lock name exceeds its buffer");
+    }
+    if (fstat(rootfd, &held_identity) == -1) {
+        fail_errno("identify coordination fixture descriptor");
+    }
+    lockfd = openat(rootfd, lock_name,
+                    O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lockfd == -1) {
+        fail_errno("create exclusive coordination lock file");
+    }
+    if (fstat(lockfd, &lock_identity) == -1) {
+        fail_errno("identify regular coordination lock file");
+    }
+    if (!S_ISREG(lock_identity.st_mode)) {
+        fail("coordination lock path is not a regular file");
+    }
+    if (fsync(lockfd) == -1 || fsync(rootfd) == -1) {
+        fail_errno("synchronize coordination lock file and directory");
+    }
+    if (flock(lockfd, LOCK_EX | LOCK_NB) == -1) {
+        fail_errno("acquire parent coordination lock");
+    }
+    if (!run_lock_child(rootfd, lockfd, lock_name, true, &lock_identity)) {
+        fail("independent process did not report lock contention while held");
+    }
+    if (flock(lockfd, LOCK_UN) == -1) {
+        fail_errno("release parent coordination lock");
+    }
+    if (!run_lock_child(rootfd, lockfd, lock_name, false, &lock_identity)) {
+        fail("independent process could not acquire the released coordination lock");
+    }
+    if (fsync(lockfd) == -1 || fsync(rootfd) == -1) {
+        fail_errno("synchronize coordination lock completion");
+    }
+    if (fstat(rootfd, &final_identity) == -1) {
+        fail_errno("recheck coordination fixture descriptor identity");
+    }
+    if (held_identity.st_dev != final_identity.st_dev ||
+        held_identity.st_ino != final_identity.st_ino) {
+        fail("coordination fixture descriptor identity changed during the probe");
+    }
+    after = require_fat_snapshot(rootfd, "coordination-root-after");
+    if (!same_directory_and_mount(&before, &after)) {
+        fail("coordination fixture mount identity changed during the probe");
+    }
+    if (fstatat(rootfd, lock_name, &lock_path_identity, AT_SYMLINK_NOFOLLOW) == -1) {
+        fail_errno("recheck coordination lock path");
+    }
+    if (lock_path_identity.st_dev != lock_identity.st_dev ||
+        lock_path_identity.st_ino != lock_identity.st_ino) {
+        fail("coordination lock path identity changed during the probe");
+    }
+    if (close(lockfd) == -1) {
+        fail_errno("close coordination lock file");
+    }
+    printf("coordination-lock=pass while-held=blocked after-release=acquired file=%s\n",
+           lock_name);
 }
 
 int main(int argc, char **argv)
