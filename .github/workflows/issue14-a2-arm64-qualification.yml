@@ -1,0 +1,200 @@
+name: Issue 14 A2 Linux ARM64 capability
+
+on:
+  pull_request:
+    paths:
+      - .github/scripts/issue14_a2_fat32_probe.c
+      - .github/workflows/issue14-a2-arm64-qualification.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64-fat32:
+    name: Linux ARM64 FAT32 capability
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Check out qualification source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Preflight runner and storage
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(id -u)" -ne 0
+          for command in awk cc cut df findmnt mount modprobe mkfs.fat losetup sudo truncate umount; do
+            if ! command -v "$command" >/dev/null 2>&1; then
+              if [[ "$command" == mkfs.fat ]]; then
+                sudo apt-get update
+                sudo apt-get install --yes --no-install-recommends dosfstools
+              else
+                echo "Missing runner command: $command" >&2
+                exit 1
+              fi
+            fi
+          done
+          test -c /dev/loop-control
+          sudo modprobe loop
+          sudo losetup --find >/dev/null
+          available_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')"
+          test "$available_kib" -ge 2097152
+          printf 'runner_arch=%s runner_uid=%s storage_available_kib=%s\n' \
+            "$(uname -m)" "$(id -u)" "$available_kib"
+          cc --version
+          mkfs.fat --version
+
+      - name: Create disposable FAT fixtures
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$RUNNER_TEMP/nscb-issue14-a2"
+          mkdir -p "$root"/{mount-high,mount-small-fat32,mount-fat16,mount-fat12}
+          truncate -s 8G "$root/high-fat32.img"
+          truncate -s 64M "$root/small-fat32.img"
+          truncate -s 32M "$root/fat16.img"
+          truncate -s 2M "$root/fat12.img"
+          high_loop="$(sudo losetup --find --show "$root/high-fat32.img")"
+          small_loop="$(sudo losetup --find --show "$root/small-fat32.img")"
+          fat16_loop="$(sudo losetup --find --show "$root/fat16.img")"
+          fat12_loop="$(sudo losetup --find --show "$root/fat12.img")"
+          sudo mkfs.fat -F 32 -s 8 "$high_loop"
+          sudo mkfs.fat -F 32 -s 8 "$small_loop"
+          sudo mkfs.fat -F 16 -s 4 "$fat16_loop"
+          sudo mkfs.fat -F 12 -s 1 "$fat12_loop"
+          mount_options="uid=$(id -u),gid=$(id -g),umask=077"
+          sudo mount -t vfat -o "$mount_options" "$high_loop" "$root/mount-high"
+          sudo mount -t vfat -o "$mount_options" "$small_loop" "$root/mount-small-fat32"
+          sudo mount -t vfat -o "$mount_options" "$fat16_loop" "$root/mount-fat16"
+          sudo mount -t vfat -o "$mount_options" "$fat12_loop" "$root/mount-fat12"
+          {
+            printf 'A2_FIXTURE_ROOT=%s\n' "$root"
+            printf 'A2_HIGH_LOOP=%s\n' "$high_loop"
+            printf 'A2_SMALL_LOOP=%s\n' "$small_loop"
+            printf 'A2_FAT16_LOOP=%s\n' "$fat16_loop"
+            printf 'A2_FAT12_LOOP=%s\n' "$fat12_loop"
+          } >> "$GITHUB_ENV"
+          findmnt --target "$root/mount-high" --output TARGET,SOURCE,FSTYPE,OPTIONS
+          findmnt --target "$root/mount-small-fat32" --output TARGET,SOURCE,FSTYPE,OPTIONS
+          findmnt --target "$root/mount-fat16" --output TARGET,SOURCE,FSTYPE,OPTIONS
+          findmnt --target "$root/mount-fat12" --output TARGET,SOURCE,FSTYPE,OPTIONS
+
+      - name: Compile and run as the ordinary runner user
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(id -u)" -ne 0
+          probe="$RUNNER_TEMP/issue14-a2-fat32-probe"
+          cc -std=c11 -Wall -Wextra -Werror -O2 \
+            .github/scripts/issue14_a2_fat32_probe.c -o "$probe"
+          "$probe" errors
+          "$probe" classify "$A2_FIXTURE_ROOT/mount-high" high fat32-large
+          "$probe" classify "$A2_FIXTURE_ROOT/mount-small-fat32" ambiguous fat32-small
+          "$probe" classify "$A2_FIXTURE_ROOT/mount-fat16" ambiguous fat16
+          "$probe" classify "$A2_FIXTURE_ROOT/mount-fat12" ambiguous fat12
+          "$probe" reservation "$A2_FIXTURE_ROOT/mount-high"
+          sudo umount "$A2_FIXTURE_ROOT/mount-small-fat32"
+
+          ready="$A2_FIXTURE_ROOT/replacement-ready"
+          release="$A2_FIXTURE_ROOT/replacement-release"
+          watch_log="$A2_FIXTURE_ROOT/replacement-watch.log"
+          watch_pid=
+          "$probe" replacement-watch "$A2_FIXTURE_ROOT/mount-high" "$ready" "$release" \
+            >"$watch_log" 2>&1 &
+          watch_pid=$!
+          release_watcher() {
+            touch "$release"
+            if [[ -n "$watch_pid" ]]; then
+              wait "$watch_pid" || true
+            fi
+          }
+          trap release_watcher EXIT
+          ready_attempts=0
+          while [[ ! -f "$ready" && "$ready_attempts" -lt 100 ]]; do
+            ready_attempts=$((ready_attempts + 1))
+            sleep 0.1
+          done
+          test -f "$ready"
+          sudo umount --lazy "$A2_FIXTURE_ROOT/mount-high"
+          sudo mount -t vfat \
+            -o "uid=$(id -u),gid=$(id -g),umask=077" \
+            "$A2_SMALL_LOOP" "$A2_FIXTURE_ROOT/mount-high"
+          touch "$release"
+          if wait "$watch_pid"; then
+            cat "$watch_log"
+            watch_pid=
+          else
+            cat "$watch_log"
+            exit 1
+          fi
+          trap - EXIT
+
+      - name: Remove disposable runner fixtures
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$RUNNER_TEMP/nscb-issue14-a2"
+          if [[ ! -d "$root" ]]; then
+            exit 0
+          fi
+          if [[ "$root" != "$RUNNER_TEMP/nscb-issue14-a2" ]]; then
+            echo "Refusing to clean an unexpected fixture path: $root" >&2
+            exit 1
+          fi
+          cleanup_failed=0
+          for mountpoint in mount-high mount-small-fat32 mount-fat16 mount-fat12; do
+            path="$root/$mountpoint"
+            if findmnt --mountpoint "$path" >/dev/null 2>&1; then
+              if ! sudo umount --lazy "$path"; then
+                echo "Could not unmount fixture: $path" >&2
+                cleanup_failed=1
+              fi
+            fi
+            if findmnt --mountpoint "$path" >/dev/null 2>&1; then
+              echo "Fixture mount remains attached: $path" >&2
+              cleanup_failed=1
+            fi
+          done
+          for image in high-fat32.img small-fat32.img fat16.img fat12.img; do
+            path="$root/$image"
+            if [[ ! -f "$path" ]]; then
+              continue
+            fi
+            if ! associated="$(sudo losetup --associated "$path" 2>/dev/null)"; then
+              echo "Could not query loop associations for: $path" >&2
+              cleanup_failed=1
+              continue
+            fi
+            devices="$(printf '%s\n' "$associated" | cut -d: -f1)"
+            while IFS= read -r loop_device; do
+              [[ -n "$loop_device" ]] || continue
+              if ! sudo losetup --detach "$loop_device"; then
+                echo "Could not detach loop device: $loop_device" >&2
+                cleanup_failed=1
+              fi
+            done <<< "$devices"
+            if ! associated="$(sudo losetup --associated "$path" 2>/dev/null)"; then
+              echo "Could not verify loop cleanup for: $path" >&2
+              cleanup_failed=1
+              continue
+            fi
+            if [[ -n "$associated" ]]; then
+              echo "Loop devices remain attached to: $path" >&2
+              cleanup_failed=1
+            fi
+          done
+          if [[ "$cleanup_failed" -ne 0 ]]; then
+            echo "Preserving fixture files because resource cleanup failed: $root" >&2
+            exit 1
+          fi
+          if [[ "$root" == "$RUNNER_TEMP/nscb-issue14-a2" ]]; then
+            sudo rm -rf -- "$root"
+          fi
+          if [[ -e "$root" ]]; then
+            echo "Fixture directory remains after removal: $root" >&2
+            exit 1
+          fi
