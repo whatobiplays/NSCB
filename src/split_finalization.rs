@@ -6,9 +6,11 @@
 //! completeness or Horizon consumer interoperability.
 
 use crate::file_identity::{FileIdentity, handle_identity, open_directory_handle, path_identity};
+use crate::input_resolution::InputResolutionErrorCode;
+use crate::inspection::CancellationHandle;
 use crate::split_operation::{DEFAULT_SEGMENT_SIZE_BYTES, MAX_SEGMENT_COUNT};
 use crate::split_resolution::{
-    SplitInventoryPolicy, VerifiedSplitDirectory, verify_split_directory,
+    SplitInventoryPolicy, VerifiedSplitDirectory, verify_split_directory_with_cancellation,
 };
 use std::fmt;
 use std::fs::{self, File};
@@ -20,7 +22,8 @@ const ARCHIVE_ATTRIBUTE: u32 = 0x20;
 const DIRECTORY_ATTRIBUTE: u32 = 0x10;
 
 /// Result of checking the target platform's archive-attribute capability.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SplitArchiveAttributeStatus {
     /// The native setter wrote and independently read back the archive bit.
@@ -121,6 +124,21 @@ impl fmt::Display for SplitFinalizationError {
 
 impl std::error::Error for SplitFinalizationError {}
 
+/// Carries cancellation separately from a Split-set finalization failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CancellableSplitFinalizationError {
+    /// The producer requested cancellation before receipt-commit admission.
+    Cancelled,
+    /// The selected Split directory failed validation or finalization.
+    Finalization(SplitFinalizationError),
+}
+
+impl From<SplitFinalizationError> for CancellableSplitFinalizationError {
+    fn from(error: SplitFinalizationError) -> Self {
+        Self::Finalization(error)
+    }
+}
+
 /// Verifies a transferred canonical Split set and finalizes its archive bit where supported.
 ///
 /// Validation requires an exact inventory of canonical numbered parts and the
@@ -130,14 +148,45 @@ impl std::error::Error for SplitFinalizationError {}
 pub fn finalize_split_directory(
     directory: impl AsRef<Path>,
 ) -> Result<SplitArchiveAttributeStatus, SplitFinalizationError> {
-    let binding = SelectedDirectoryBinding::open(directory.as_ref())?;
-    let verified = verify_split_directory(
+    match finalize_split_directory_inner(directory.as_ref(), None) {
+        Ok(status) => Ok(status),
+        Err(CancellableSplitFinalizationError::Finalization(error)) => Err(error),
+        Err(CancellableSplitFinalizationError::Cancelled) => {
+            unreachable!("standalone finalization has no cancellation handle")
+        }
+    }
+}
+
+/// Verifies and finalizes a Split directory while honoring producer cancellation.
+pub(crate) fn finalize_split_directory_with_cancellation(
+    directory: impl AsRef<Path>,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<SplitArchiveAttributeStatus, CancellableSplitFinalizationError> {
+    finalize_split_directory_inner(directory.as_ref(), cancellation)
+}
+
+fn finalize_split_directory_inner(
+    directory: &Path,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<SplitArchiveAttributeStatus, CancellableSplitFinalizationError> {
+    check_cancellation(cancellation)?;
+    let binding_result = SelectedDirectoryBinding::open(directory);
+    check_cancellation(cancellation)?;
+    let binding = binding_result?;
+    let verified_result = verify_split_directory_with_cancellation(
         &binding.selected_path,
         SplitInventoryPolicy::RequireExactMembers,
-    )
-    .map_err(|_| error(SplitFinalizationErrorCode::InvalidSplitSet))?;
+        cancellation,
+    );
+    let verified = match verified_result {
+        Ok(verified) => verified,
+        Err(error) if error.code() == InputResolutionErrorCode::SplitResolutionCancelled => {
+            return Err(CancellableSplitFinalizationError::Cancelled);
+        }
+        Err(_) => return Err(error(SplitFinalizationErrorCode::InvalidSplitSet).into()),
+    };
     if verified.identity != binding.identity {
-        return Err(error(SplitFinalizationErrorCode::DestinationChanged));
+        return Err(error(SplitFinalizationErrorCode::DestinationChanged).into());
     }
     ensure_canonical_layout(&verified)?;
     let sizes = verified
@@ -146,33 +195,47 @@ pub fn finalize_split_directory(
         .map(|segment| segment.size)
         .collect::<Vec<_>>();
     if !valid_segment_profile(&sizes, DEFAULT_SEGMENT_SIZE_BYTES, MAX_SEGMENT_COUNT) {
-        return Err(
-            error(SplitFinalizationErrorCode::InvalidSplitSet).with_manifest_consistency_verified()
-        );
+        return Err(error(SplitFinalizationErrorCode::InvalidSplitSet)
+            .with_manifest_consistency_verified()
+            .into());
     }
+    check_cancellation(cancellation)?;
 
     #[cfg(windows)]
     {
         let mut backend = WindowsArchiveAttributeBackend;
-        finalize_with_backend(&verified, &binding, &mut backend)
+        finalize_with_backend_cancellable(&verified, &binding, &mut backend, cancellation)
     }
 
     #[cfg(target_os = "macos")]
     {
         ensure_directory_identity(&verified, &binding)?;
+        check_cancellation(cancellation)?;
         Ok(SplitArchiveAttributeStatus::ExternalFinalizationRequired)
     }
 
     #[cfg(target_os = "linux")]
     {
         ensure_directory_identity(&verified, &binding)?;
+        check_cancellation(cancellation)?;
         Ok(SplitArchiveAttributeStatus::UnqualifiedPlatform)
     }
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         ensure_directory_identity(&verified, &binding)?;
+        check_cancellation(cancellation)?;
         Ok(SplitArchiveAttributeStatus::UnqualifiedPlatform)
+    }
+}
+
+fn check_cancellation(
+    cancellation: Option<&CancellationHandle>,
+) -> Result<(), CancellableSplitFinalizationError> {
+    if cancellation.is_some_and(CancellationHandle::is_cancelled) {
+        Err(CancellableSplitFinalizationError::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -302,28 +365,52 @@ fn finalize_with_backend(
     binding: &SelectedDirectoryBinding,
     backend: &mut impl ArchiveAttributeBackend,
 ) -> Result<SplitArchiveAttributeStatus, SplitFinalizationError> {
+    match finalize_with_backend_cancellable(verified, binding, backend, None) {
+        Ok(status) => Ok(status),
+        Err(CancellableSplitFinalizationError::Finalization(error)) => Err(error),
+        Err(CancellableSplitFinalizationError::Cancelled) => {
+            unreachable!("standalone finalization has no cancellation handle")
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn finalize_with_backend_cancellable(
+    verified: &VerifiedSplitDirectory,
+    binding: &SelectedDirectoryBinding,
+    backend: &mut impl ArchiveAttributeBackend,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<SplitArchiveAttributeStatus, CancellableSplitFinalizationError> {
     ensure_canonical_layout(verified)?;
+    check_cancellation(cancellation)?;
     ensure_directory_identity(verified, binding)?;
     let is_fat32 = backend.is_fat32(&verified.directory);
+    check_cancellation(cancellation)?;
     ensure_directory_identity(verified, binding)?;
     if !is_fat32 {
         return Ok(SplitArchiveAttributeStatus::UnsupportedFilesystem);
     }
     let before = backend.get_attributes(&verified.directory);
+    check_cancellation(cancellation)?;
     let before = complete_attribute_call(verified, binding, before)?;
     let was_set = before & ARCHIVE_ATTRIBUTE != 0;
     if !was_set {
+        check_cancellation(cancellation)?;
         ensure_directory_identity(verified, binding)?;
         // SetFileAttributesW cannot set FILE_ATTRIBUTE_DIRECTORY; the filesystem reports it.
         let settable_attributes = (before | ARCHIVE_ATTRIBUTE) & !DIRECTORY_ATTRIBUTE;
         let set = backend.set_attributes(&verified.directory, settable_attributes);
         complete_attribute_call(verified, binding, set)?;
+        check_cancellation(cancellation)?;
     }
+    check_cancellation(cancellation)?;
     let after = backend.get_attributes(&verified.directory);
+    check_cancellation(cancellation)?;
     let after = complete_attribute_call(verified, binding, after)?;
     if after & ARCHIVE_ATTRIBUTE == 0 || (before ^ after) & !ARCHIVE_ATTRIBUTE != 0 {
         return Err(error(SplitFinalizationErrorCode::AttributeReadbackFailed)
-            .with_manifest_consistency_verified());
+            .with_manifest_consistency_verified()
+            .into());
     }
     Ok(if was_set {
         SplitArchiveAttributeStatus::AlreadySet
@@ -429,6 +516,29 @@ fn error(code: SplitFinalizationErrorCode) -> SplitFinalizationError {
 }
 
 #[cfg(test)]
+mod cancellation_tests {
+    use super::{CancellableSplitFinalizationError, finalize_split_directory_with_cancellation};
+    use crate::inspection::CancellationHandle;
+    use std::path::Path;
+
+    #[test]
+    fn pre_cancelled_finalization_reports_cancellation_separately() {
+        let cancellation = CancellationHandle::new();
+        cancellation.cancel();
+
+        let result = finalize_split_directory_with_cancellation(
+            Path::new("missing-split-directory"),
+            Some(&cancellation),
+        );
+
+        assert!(matches!(
+            result,
+            Err(CancellableSplitFinalizationError::Cancelled)
+        ));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::file_identity::path_identity;
@@ -482,6 +592,7 @@ mod tests {
         replace_directory_on_set: bool,
         set_calls: usize,
         last_set_attributes: Option<u32>,
+        cancel_after_set: Option<crate::inspection::CancellationHandle>,
     }
 
     impl ArchiveAttributeBackend for FakeBackend {
@@ -530,6 +641,9 @@ mod tests {
                 old.set_extension("old");
                 fs::rename(directory, old).unwrap();
                 fs::create_dir(directory).unwrap();
+            }
+            if let Some(cancellation) = &self.cancel_after_set {
+                cancellation.cancel();
             }
             Ok(())
         }
@@ -855,5 +969,28 @@ mod tests {
                 .code(),
             SplitFinalizationErrorCode::DestinationChanged
         );
+    }
+
+    #[test]
+    fn cancellation_after_archive_attribute_write_is_reported_before_receipt_admission() {
+        let directory = TestDirectory::new();
+        let verified = directory.verified();
+        let binding = SelectedDirectoryBinding::open(&directory.0).unwrap();
+        let cancellation = crate::inspection::CancellationHandle::new();
+        let mut backend = FakeBackend {
+            supported: true,
+            cancel_after_set: Some(cancellation.clone()),
+            ..FakeBackend::default()
+        };
+
+        let result = finalize_with_backend_cancellable(
+            &verified,
+            &binding,
+            &mut backend,
+            Some(&cancellation),
+        );
+
+        assert_eq!(result, Err(CancellableSplitFinalizationError::Cancelled));
+        assert_ne!(backend.attributes & ARCHIVE_ATTRIBUTE, 0);
     }
 }

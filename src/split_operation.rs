@@ -4,54 +4,53 @@
 //! directory and its adjacent sidecar. The existing resolver receives the
 //! exact canonical-directory path; it never searches for wrapper directories.
 
-#[cfg(target_os = "macos")]
-use crate::operation::OperationOutcome;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod direct_fat32;
+
 use crate::operation::{
-    ConflictPolicy, OperationError, OperationFailureCode, OperationMilestone, OperationResult,
-    OperationSession, PlannedSource,
+    ConflictPolicy, OperationError, OperationFailureCode, OperationResult, OperationSession,
+    PlannedSource,
 };
 #[cfg(target_os = "macos")]
 use crate::operation::{OperationArtifact, OperationArtifactRole, SplitArtifactInventoryRecord};
+#[cfg(target_os = "macos")]
+use crate::operation::{OperationMilestone, OperationOutcome};
 use crate::sha256::Sha256Digest;
+#[cfg(target_os = "macos")]
+use crate::split_trust::SplitTrustCleanupLease;
 use crate::split_trust::SplitTrustWriter;
-#[cfg(target_os = "macos")]
-use crate::split_trust::{
-    SplitTrustCleanupLease, SplitTrustReceipt, SplitTrustStore, SplitTrustStoreError,
-};
-#[cfg(target_os = "macos")]
+use crate::split_trust::{SplitTrustReceipt, SplitTrustStore, SplitTrustStoreError};
 use serde::Deserialize;
 use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
-use crate::file_identity::{
-    FileIdentity, FileSnapshot, file_snapshot, handle_identity, path_identity,
-};
-#[cfg(target_os = "macos")]
+use crate::file_identity::path_identity;
+use crate::file_identity::{FileIdentity, FileSnapshot, file_snapshot, handle_identity};
 use crate::input_resolution::{InputResolutionCapabilities, InputResolutionRequest};
 use crate::inspection::CancellationHandle;
-#[cfg(any(target_os = "macos", test))]
 use crate::split_manifest::MAX_LEGACY_SPLIT_SEGMENTS;
 use crate::split_manifest::SplitLayout;
-#[cfg(target_os = "macos")]
 use crate::split_manifest::{
-    MAX_SPLIT_MANIFEST_BYTES, SplitManifestSegment, encode_legacy_manifest, encode_manifest,
-    is_safe_component_name, legacy_segment_name,
+    MAX_SPLIT_MANIFEST_BYTES, is_safe_component_name, legacy_segment_name,
 };
 #[cfg(target_os = "macos")]
-use fs2::FileExt as _;
+use crate::split_manifest::{SplitManifestSegment, encode_legacy_manifest, encode_manifest};
 #[cfg(target_os = "macos")]
+use fs2::FileExt as _;
 use sha2::{Digest as _, Sha256};
 #[cfg(target_os = "macos")]
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
 #[cfg(target_os = "macos")]
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
 #[cfg(target_os = "macos")]
-use std::fs::{self, File, OpenOptions};
-#[cfg(target_os = "macos")]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 #[cfg(target_os = "macos")]
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -66,17 +65,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(target_os = "macos")]
 static NEXT_SPLIT_TRANSACTION: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(target_os = "macos")]
 const SPLIT_IO_BUFFER_SIZE: usize = 64 * 1024;
-#[cfg(target_os = "macos")]
 const SPLIT_LOCK_DIRECTORY_NAME: &str = ".nscb-split-locks";
-#[cfg(target_os = "macos")]
 const SPLIT_RECEIPT_LOCK_DIRECTORY_NAME: &str = ".receipt-state-locks";
-#[cfg(target_os = "macos")]
 const SPLIT_RECEIPT_LOCK_NAME: &str = ".receipt-state.lock";
-#[cfg(target_os = "macos")]
 const LEGACY_SPLIT_LOCK_NAME: &str = ".nscb-operation-directory.lock";
-#[cfg(target_os = "macos")]
 const MAX_SPLIT_JOURNAL_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) const DEFAULT_SEGMENT_SIZE_BYTES: u64 = 0xFFFF_0000;
@@ -323,13 +316,15 @@ pub enum SplitReceiptCommitState {
 /// An immutable, in-memory Split plan that can be consumed by one execution.
 pub struct SplitPlan<'a> {
     snapshot: SplitPlanSnapshot,
-    #[cfg(target_os = "macos")]
     state: SplitPlanState<'a>,
-    #[cfg(not(target_os = "macos"))]
-    _trust_store: std::marker::PhantomData<&'a dyn SplitTrustWriter>,
 }
 
-#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SplitPublicationKind {
+    ApfsAtomic,
+    Fat32Provisional,
+}
+
 struct SplitPlanState<'a> {
     source_file: File,
     source_parent: File,
@@ -343,9 +338,15 @@ struct SplitPlanState<'a> {
     destination_parent_identity: FileIdentity,
     destination_name: OsString,
     destination_identity: Option<FileIdentity>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     already_up_to_date: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     skipped: bool,
     trust_store: &'a dyn SplitTrustWriter,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    publication_kind: SplitPublicationKind,
+    fat32_mount_identity: Option<direct_fat32::Fat32MountIdentity>,
+    direct_journal_name: Option<OsString>,
     #[cfg(test)]
     test_failpoint: Option<SplitTestFailpoint>,
 }
@@ -424,49 +425,27 @@ fn plan_split_with_size<'a>(
     cancellation: Option<&CancellationHandle>,
     #[cfg(test)] progress_observer: Option<&mut dyn FnMut(u64)>,
 ) -> Result<SplitPlan<'a>, OperationError> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(test)]
     {
-        let _ = (request, trust_store, segment_size);
-        let _ = cancellation;
-        #[cfg(test)]
-        let _ = (failpoint, progress_observer);
-        Err(OperationError::new(
-            OperationFailureCode::UnsupportedCapability,
-        ))
+        plan_split_native(
+            request,
+            trust_store,
+            segment_size,
+            cancellation,
+            failpoint,
+            progress_observer,
+        )
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(test))]
     {
-        #[cfg(test)]
-        {
-            plan_split_macos(
-                request,
-                trust_store,
-                segment_size,
-                cancellation,
-                failpoint,
-                progress_observer,
-            )
-        }
-        #[cfg(not(test))]
-        {
-            plan_split_macos(request, trust_store, segment_size, cancellation)
-        }
+        plan_split_native(request, trust_store, segment_size, cancellation)
     }
 }
 
 pub(crate) fn validate_split_output_parent(path: &Path) -> Result<(), OperationFailureCode> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        Err(OperationFailureCode::UnsupportedCapability)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        validate_split_output_parent_with(path, crate::operation::qualified_local_apfs_volume)
-    }
+    validate_split_output_parent_with(path, supports_split_output_volume)
 }
 
-#[cfg(target_os = "macos")]
 fn validate_split_output_parent_with(
     path: &Path,
     supports_volume: impl Fn(&File) -> bool,
@@ -483,7 +462,7 @@ fn validate_split_output_parent_with(
             Ok(metadata) if metadata.is_dir() => {
                 let canonical = fs::canonicalize(&candidate)
                     .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
-                let directory = open_directory(&canonical)
+                let directory = direct_fat32::open_plan_directory(&canonical)
                     .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
                 return if supports_volume(&directory) {
                     Ok(())
@@ -502,7 +481,17 @@ fn validate_split_output_parent_with(
     }
 }
 
-#[cfg(target_os = "macos")]
+fn supports_split_output_volume(directory: &File) -> bool {
+    #[cfg(target_os = "macos")]
+    if crate::operation::qualified_local_apfs_volume(directory) {
+        return true;
+    }
+    matches!(
+        direct_fat32::identify_mounted_filesystem(directory),
+        Ok(direct_fat32::MountedFilesystem::Fat32(_))
+    )
+}
+
 fn legacy_member_stem(source_name: &OsStr) -> Result<String, OperationError> {
     let basename = source_name
         .to_str()
@@ -524,7 +513,6 @@ fn legacy_member_stem(source_name: &OsStr) -> Result<String, OperationError> {
     Ok(stem.to_owned())
 }
 
-#[cfg(target_os = "macos")]
 fn legacy_layout_matches(
     layout: SplitLayout,
     recognition: &crate::recognition::ContentRecognitionResult,
@@ -552,7 +540,6 @@ fn legacy_layout_matches(
     }
 }
 
-#[cfg(target_os = "macos")]
 /// Supplies operation-local XCI evidence for `LegacyXc` error mapping.
 ///
 /// Keeping this probe here lets general recognition retain its permissive behavior.
@@ -586,8 +573,11 @@ fn source_has_xci_header_marker(
     Ok(marker == *b"HEAD")
 }
 
-#[cfg(target_os = "macos")]
-fn plan_split_macos<'a>(
+fn direct_fat32_layout_supported(layout: SplitLayout) -> bool {
+    layout == SplitLayout::Canonical
+}
+
+fn plan_split_native<'a>(
     request: SplitRequest,
     trust_store: &'a dyn SplitTrustWriter,
     segment_size: u64,
@@ -606,26 +596,64 @@ fn plan_split_macos<'a>(
         return Err(OperationError::new(OperationFailureCode::UnsafePath));
     }
 
-    let source_parent = open_directory(&source_parent_path)
+    let source_parent = direct_fat32::open_plan_directory(&source_parent_path)
         .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
-    let destination_parent = open_directory(&destination_parent_path)
+    let destination_parent = direct_fat32::open_plan_directory(&destination_parent_path)
         .map_err(|_| OperationError::new(OperationFailureCode::DestinationUnavailable))?;
     let source_parent_identity = required_identity(&source_parent)?;
     let destination_parent_identity = required_identity(&destination_parent)
         .map_err(|_| OperationError::new(OperationFailureCode::UnsupportedCapability))?;
-    if !crate::operation::qualified_local_apfs_volume(&destination_parent) {
+    let layout = request.layout;
+    #[cfg(target_os = "macos")]
+    let (publication_kind, fat32_mount_identity) =
+        if crate::operation::qualified_local_apfs_volume(&destination_parent) {
+            (SplitPublicationKind::ApfsAtomic, None)
+        } else if !direct_fat32_layout_supported(layout) {
+            return Err(OperationError::new(
+                OperationFailureCode::UnsupportedCapability,
+            ));
+        } else {
+            match direct_fat32::identify_mounted_filesystem(&destination_parent)
+                .map_err(OperationError::new)?
+            {
+                direct_fat32::MountedFilesystem::Fat32(identity) => {
+                    (SplitPublicationKind::Fat32Provisional, Some(identity))
+                }
+                direct_fat32::MountedFilesystem::Other => {
+                    return Err(OperationError::new(
+                        OperationFailureCode::UnsupportedCapability,
+                    ));
+                }
+            }
+        };
+    #[cfg(not(target_os = "macos"))]
+    let (publication_kind, fat32_mount_identity) = if !direct_fat32_layout_supported(layout) {
         return Err(OperationError::new(
             OperationFailureCode::UnsupportedCapability,
         ));
-    }
+    } else {
+        match direct_fat32::identify_mounted_filesystem(&destination_parent)
+            .map_err(OperationError::new)?
+        {
+            direct_fat32::MountedFilesystem::Fat32(identity) => {
+                (SplitPublicationKind::Fat32Provisional, Some(identity))
+            }
+            direct_fat32::MountedFilesystem::Other => {
+                return Err(OperationError::new(
+                    OperationFailureCode::UnsupportedCapability,
+                ));
+            }
+        }
+    };
     if is_reserved_split_namespace_name(&destination_name)
         || is_reserved_split_namespace_name(&source_name)
     {
         return Err(OperationError::new(OperationFailureCode::UnsafePath));
     }
 
-    let mut source_file = open_file_at(&source_parent, &source_name)
-        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let mut source_file =
+        direct_fat32::open_source_for_plan(&source_parent, &source_parent_path, &source_name)
+            .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
     let source_identity = required_identity(&source_file)?;
     let metadata = source_file
         .metadata()
@@ -633,7 +661,6 @@ fn plan_split_macos<'a>(
     if !metadata.file_type().is_file() {
         return Err(OperationError::new(OperationFailureCode::SourceUnavailable));
     }
-    let layout = request.layout;
     let source_size = metadata.len();
     let lengths = segment_lengths_for_layout(source_size, segment_size, layout)?;
     let source_snapshot = file_snapshot(&metadata, Some(source_identity));
@@ -782,21 +809,24 @@ fn plan_split_macos<'a>(
     let canonical_directory = destination_path.join(&source_name);
     let manifest_name = append_suffix(&source_name, ".nscb-split.json");
     let manifest_path = destination_path.join(&manifest_name);
-    let destination_identity =
-        match open_optional_directory_at(&destination_parent, &destination_name) {
-            Ok(directory) => directory
-                .map(|directory| required_identity(&directory))
-                .transpose()?,
-            Err(error)
-                if request.conflict_policy == ConflictPolicy::Replace
-                    && error.code() == OperationFailureCode::DestinationConflict =>
-            {
-                return Err(OperationError::new(
-                    OperationFailureCode::SplitReplacementUnsupported,
-                ));
-            }
-            Err(error) => return Err(error),
-        };
+    let destination_identity = match direct_fat32::open_optional_directory(
+        &destination_parent,
+        &destination_parent_path,
+        &destination_name,
+    ) {
+        Ok(directory) => directory
+            .map(|directory| required_identity(&directory))
+            .transpose()?,
+        Err(error)
+            if request.conflict_policy == ConflictPolicy::Replace
+                && error.code() == OperationFailureCode::DestinationConflict =>
+        {
+            return Err(OperationError::new(
+                OperationFailureCode::SplitReplacementUnsupported,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     if source_path_within(&source_path, &destination_path) {
         return Err(OperationError::new(OperationFailureCode::UnsafePath));
     }
@@ -824,12 +854,21 @@ fn plan_split_macos<'a>(
             },
         ),
     };
-    let already_up_to_date = destination_identity.is_some()
-        && bundle_is_up_to_date(&snapshot, &source_name, trust_store, cancellation);
+    let already_up_to_date = match publication_kind {
+        #[cfg(target_os = "macos")]
+        SplitPublicationKind::ApfsAtomic => {
+            destination_identity.is_some()
+                && bundle_is_up_to_date(&snapshot, &source_name, trust_store, cancellation)
+        }
+        #[cfg(not(target_os = "macos"))]
+        SplitPublicationKind::ApfsAtomic => false,
+        SplitPublicationKind::Fat32Provisional => false,
+    };
     if cancellation.is_some_and(CancellationHandle::is_cancelled) {
         return Err(OperationError::new(OperationFailureCode::Cancelled));
     }
-    if destination_identity.is_some()
+    if publication_kind == SplitPublicationKind::ApfsAtomic
+        && destination_identity.is_some()
         && request.conflict_policy == ConflictPolicy::Replace
         && !already_up_to_date
     {
@@ -858,6 +897,9 @@ fn plan_split_macos<'a>(
             already_up_to_date,
             skipped,
             trust_store,
+            publication_kind,
+            fat32_mount_identity,
+            direct_journal_name: None,
             #[cfg(test)]
             test_failpoint: failpoint,
         },
@@ -898,6 +940,16 @@ enum SplitTestFailpoint {
     SimulatedInterruptionAfterReceiptCommitted,
     SimulatedAcknowledgementBeforeReceiptJournalUpdate,
     SimulatedFailureAfterJournalCreateBeforeIdentityRecord,
+    DirectInterruptionAfterJournalCreate,
+    DirectInterruptionAfterOuterDirectorySync,
+    DirectInterruptionAfterSegmentsSync,
+    DirectInterruptionAfterManifestEntrySync,
+    DirectInterruptionAfterManifestVerification,
+    DirectInterruptionBeforeReceiptAdmission,
+    DirectInterruptionAfterReceiptCommitStarted,
+    DirectCancelBeforeExistingReceiptCompletion,
+    DirectCancelAfterExistingReceiptJournalCompletion,
+    DirectFailJournalAfterReceiptConfirmed,
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -928,7 +980,7 @@ fn plan_split_for_tests_with_cancellation<'a>(
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 /// Rejects Unicode case spellings that can resolve to a reserved Split namespace on APFS.
 fn is_reserved_split_namespace_name(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else {
@@ -942,7 +994,6 @@ fn is_reserved_split_namespace_name(name: &OsStr) -> bool {
         })
 }
 
-#[cfg(target_os = "macos")]
 fn resolve_parent_and_name(
     path: &Path,
 ) -> Result<(PathBuf, std::ffi::OsString), OperationFailureCode> {
@@ -970,12 +1021,10 @@ fn resolve_parent_and_name(
     Ok((parent, name))
 }
 
-#[cfg(target_os = "macos")]
 fn source_path_within(source: &Path, directory: &Path) -> bool {
     source.starts_with(directory)
 }
 
-#[cfg(target_os = "macos")]
 fn append_suffix(name: &OsStr, suffix: &str) -> std::ffi::OsString {
     let mut result = name.to_os_string();
     result.push(suffix);
@@ -1057,13 +1106,11 @@ fn open_optional_directory_at(
     }
 }
 
-#[cfg(target_os = "macos")]
 fn required_identity(file: &File) -> Result<FileIdentity, OperationError> {
     handle_identity(file)
         .ok_or_else(|| OperationError::new(OperationFailureCode::UnsupportedCapability))
 }
 
-#[cfg(target_os = "macos")]
 fn snapshot_of(file: &File) -> Result<FileSnapshot, OperationError> {
     let metadata = file
         .metadata()
@@ -1077,14 +1124,12 @@ fn c_name(name: &OsStr) -> io::Result<CString> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Debug)]
 enum HashFileFailure {
     Io,
     Operation(OperationFailureCode),
 }
 
-#[cfg(target_os = "macos")]
 fn hash_file_with_check(
     file: &mut File,
     mut check: impl FnMut() -> Result<(), OperationFailureCode>,
@@ -1127,7 +1172,6 @@ fn hash_file_with_check(
     Ok((length, Sha256Digest::from_bytes(hasher.finalize().into())))
 }
 
-#[cfg(target_os = "macos")]
 /// Rechecks source bytes and metadata against the snapshot captured for planning.
 fn confirm_source_unchanged(
     source_file: &mut File,
@@ -1169,7 +1213,6 @@ fn confirm_source_unchanged(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 /// Checks whether recognition still refers to the planned source bytes and metadata.
 fn source_confirmation_matches(
     planned_snapshot: &FileSnapshot,
@@ -1184,13 +1227,11 @@ fn source_confirmation_matches(
         && planned_snapshot == confirmed_snapshot
 }
 
-#[cfg(target_os = "macos")]
 struct PlanningSplitTrustStore<'a> {
     writer: &'a dyn SplitTrustWriter,
     cancellation: Option<&'a CancellationHandle>,
 }
 
-#[cfg(target_os = "macos")]
 impl SplitTrustStore for PlanningSplitTrustStore<'_> {
     fn lookup(
         &self,
@@ -1313,7 +1354,6 @@ fn bundle_is_up_to_date_with_store(
             == snapshot.segment_lengths
 }
 
-#[cfg(target_os = "macos")]
 fn resolve_split_bundle_at(
     bundle_directory: &Path,
     canonical_directory: &Path,
@@ -1335,7 +1375,6 @@ fn resolve_split_bundle_at(
         .ok()
 }
 
-#[cfg(target_os = "macos")]
 fn bundle_is_qualified_at(
     bundle_directory: &Path,
     canonical_directory: &Path,
@@ -1359,7 +1398,6 @@ fn bundle_is_qualified_at(
         && resolved.inputs[0].qualification.is_some()
 }
 
-#[cfg(target_os = "macos")]
 /// Confirms an occupied output contains exactly one qualified Split bundle.
 fn bundle_contains_one_qualified_split_set(
     snapshot: &SplitPlanSnapshot,
@@ -1394,7 +1432,6 @@ fn bundle_contains_one_qualified_split_set(
     )
 }
 
-#[cfg(target_os = "macos")]
 /// Returns true only when one candidate qualifies and cancellation stays clear.
 fn has_one_qualified_candidate(
     candidates: impl IntoIterator<Item = io::Result<PathBuf>>,
@@ -1430,7 +1467,6 @@ fn has_one_qualified_candidate(
     found_qualified_candidate && !cancellation.is_some_and(CancellationHandle::is_cancelled)
 }
 
-#[cfg(target_os = "macos")]
 fn bundle_has_exact_shape(bundle: &Path, canonical_name: &OsStr, manifest_name: &OsStr) -> bool {
     let Ok(entries) = fs::read_dir(bundle) else {
         return false;
@@ -1442,7 +1478,6 @@ fn bundle_has_exact_shape(bundle: &Path, canonical_name: &OsStr, manifest_name: 
     )
 }
 
-#[cfg(target_os = "macos")]
 fn entry_names_match_exact_split_shape(
     entries: impl IntoIterator<Item = io::Result<OsString>>,
     canonical_name: &OsStr,
@@ -1534,23 +1569,18 @@ pub(crate) fn execute_split(
     session: &OperationSession,
     cancellation: Option<CancellationHandle>,
 ) -> OperationResult {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let output = output_paths_from_snapshot(&plan.snapshot, None);
-        let _ = (plan, session, cancellation);
-        OperationResult::split_failure(
-            OperationFailureCode::UnsupportedCapability,
-            vec![OperationMilestone::Planned],
-            output,
-            SplitReceiptCommitState::NotAttempted,
-            false,
-            false,
-            Vec::new(),
-        )
-    }
     #[cfg(target_os = "macos")]
     {
-        execute_split_macos(plan, session, cancellation)
+        match plan.state.publication_kind {
+            SplitPublicationKind::ApfsAtomic => execute_split_macos(plan, session, cancellation),
+            SplitPublicationKind::Fat32Provisional => {
+                direct_fat32::execute(plan, session, cancellation)
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        direct_fat32::execute(plan, session, cancellation)
     }
 }
 
@@ -2989,6 +3019,16 @@ fn run_split_transaction(
             | SplitTestFailpoint::SimulatedInterruptionAfterReceiptCommitted
             | SplitTestFailpoint::SimulatedAcknowledgementBeforeReceiptJournalUpdate
             | SplitTestFailpoint::SimulatedFailureAfterJournalCreateBeforeIdentityRecord
+            | SplitTestFailpoint::DirectInterruptionAfterJournalCreate
+            | SplitTestFailpoint::DirectInterruptionAfterOuterDirectorySync
+            | SplitTestFailpoint::DirectInterruptionAfterSegmentsSync
+            | SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync
+            | SplitTestFailpoint::DirectInterruptionAfterManifestVerification
+            | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
+            | SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted
+            | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
+            | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion
+            | SplitTestFailpoint::DirectFailJournalAfterReceiptConfirmed
             | SplitTestFailpoint::MutateSourceAfterRecognition
             | SplitTestFailpoint::MutateSourceAfterRecognitionWithUnchangedSnapshot,
         )
@@ -3366,11 +3406,11 @@ fn transaction_names() -> TransactionNames {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum JournalPhase {
     Prepared,
+    ProvisionalOutputVisible,
     Staging,
     Verified,
     Publishing,
@@ -3384,7 +3424,6 @@ enum JournalPhase {
     Uncertain,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ArtifactKind {
@@ -3392,7 +3431,6 @@ enum ArtifactKind {
     RegularFile,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct ArtifactEvidence {
     identity: String,
@@ -3404,7 +3442,6 @@ struct ArtifactEvidence {
     change_nanoseconds: Option<i64>,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", content = "evidence", rename_all = "snake_case")]
 enum ArtifactState {
@@ -3413,7 +3450,6 @@ enum ArtifactState {
     Verified(ArtifactEvidence),
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct JournalArtifact {
     /// Hex-encoded single path components, starting at the transaction root.
@@ -3423,11 +3459,26 @@ struct JournalArtifact {
     state: ArtifactState,
 }
 
-#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalPublicationKind {
+    #[default]
+    Atomic,
+    DirectFat32,
+}
+
+impl JournalPublicationKind {
+    fn is_atomic(&self) -> bool {
+        *self == Self::Atomic
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct JournalRecord {
     version: u8,
     transaction_id: String,
+    #[serde(default, skip_serializing_if = "JournalPublicationKind::is_atomic")]
+    publication_kind: JournalPublicationKind,
     phase: JournalPhase,
     destination_name_hex: String,
     staging_name_hex: String,
@@ -3457,7 +3508,6 @@ struct JournalRecord {
     cleanup_parent_identity: Option<String>,
 }
 
-#[cfg(target_os = "macos")]
 impl JournalRecord {
     fn new(
         transaction_id: String,
@@ -3473,6 +3523,7 @@ impl JournalRecord {
                 2
             },
             transaction_id,
+            publication_kind: JournalPublicationKind::Atomic,
             phase: JournalPhase::Prepared,
             destination_name_hex: encode_os_name(&state.destination_name),
             staging_name_hex: encode_os_name(staging_name),
@@ -3498,9 +3549,25 @@ impl JournalRecord {
             cleanup_parent_identity: None,
         }
     }
+
+    fn new_direct_fat32(
+        transaction_id: String,
+        snapshot: &SplitPlanSnapshot,
+        state: &SplitPlanState<'_>,
+    ) -> Self {
+        let mut record = Self::new(
+            transaction_id,
+            snapshot,
+            state,
+            &state.destination_name,
+            None,
+        );
+        record.version = 3;
+        record.publication_kind = JournalPublicationKind::DirectFat32;
+        record
+    }
 }
 
-#[cfg(target_os = "macos")]
 struct JournalWriter {
     file: File,
     parent: File,
@@ -3508,7 +3575,6 @@ struct JournalWriter {
     poisoned: bool,
 }
 
-#[cfg(target_os = "macos")]
 impl JournalWriter {
     fn append(
         &mut self,
@@ -6459,12 +6525,10 @@ fn rename_exclusive_between_at(
     }
 }
 
-#[cfg(target_os = "macos")]
 fn identity_string(identity: FileIdentity) -> String {
     format!("{:016x}:{:016x}", identity.device(), identity.inode())
 }
 
-#[cfg(target_os = "macos")]
 fn parse_identity(value: &str) -> Option<FileIdentity> {
     let (device, inode) = value.split_once(':')?;
     Some(FileIdentity::from_parts(
@@ -6473,18 +6537,28 @@ fn parse_identity(value: &str) -> Option<FileIdentity> {
     ))
 }
 
-#[cfg(target_os = "macos")]
 fn encode_os_name(name: &OsStr) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(name.as_bytes().len() * 2);
-    for byte in name.as_bytes() {
+    #[cfg(unix)]
+    let bytes = {
+        use std::os::unix::ffi::OsStrExt;
+        name.as_bytes().to_vec()
+    };
+    #[cfg(windows)]
+    let bytes = {
+        use std::os::windows::ffi::OsStrExt;
+        name.encode_wide()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in &bytes {
         encoded.push(HEX[usize::from(byte >> 4)] as char);
         encoded.push(HEX[usize::from(byte & 0x0f)] as char);
     }
     encoded
 }
 
-#[cfg(target_os = "macos")]
 fn decode_os_name(value: &str) -> Option<OsString> {
     if !value.len().is_multiple_of(2) {
         return None;
@@ -6495,7 +6569,23 @@ fn decode_os_name(value: &str) -> Option<OsString> {
         let low = u8::from_str_radix(std::str::from_utf8(&pair[1..]).ok()?, 16).ok()?;
         bytes.push((high << 4) | low);
     }
-    let name = OsString::from_vec(bytes);
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(bytes)
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let wide = bytes
+            .chunks_exact(2)
+            .map(|word| u16::from_le_bytes([word[0], word[1]]))
+            .collect::<Vec<_>>();
+        OsString::from_wide(&wide)
+    };
     if Path::new(&name).components().count() == 1
         && name != OsStr::new(".")
         && name != OsStr::new("..")
@@ -7083,6 +7173,20 @@ fn recover_incomplete_for_destination(
         let record = writer.record.clone();
         if record.destination_name_hex != target_name {
             continue;
+        }
+        if record.publication_kind == JournalPublicationKind::DirectFat32 {
+            artifact_sources.push_journal(name.clone());
+            if record.phase == JournalPhase::Completed {
+                continue;
+            }
+            // An interrupted direct FAT32 transaction may leave user data in its
+            // visible destination and journal. APFS recovery must preserve both
+            // artifacts and cannot quarantine or remove them.
+            return Err(recovery_failure(
+                snapshot,
+                &record,
+                SplitReceiptCommitState::Uncertain,
+            ));
         }
         if matches!(
             record.phase,
@@ -7724,7 +7828,11 @@ fn open_journal_writer(parent: &File, name: &OsStr) -> io::Result<JournalWriter>
         return Err(io::Error::last_os_error());
     }
     // SAFETY: openat returned a new descriptor owned by this function.
-    let mut file = unsafe { File::from_raw_fd(descriptor) };
+    let file = unsafe { File::from_raw_fd(descriptor) };
+    build_journal_writer(parent, name, file)
+}
+
+fn build_journal_writer(parent: &File, name: &OsStr, mut file: File) -> io::Result<JournalWriter> {
     if !file.metadata()?.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -7770,8 +7878,8 @@ fn open_journal_writer(parent: &File, name: &OsStr) -> io::Result<JournalWriter>
         })
         || !record.journal_identity.as_deref().is_some_and(|identity| {
             parse_identity(identity) == handle_identity(&file)
-                && record.journal_mode == Some(metadata.mode() & 0o7777)
-                && metadata.nlink() == 1
+                && record.journal_mode == Some(journal_file_mode(&metadata))
+                && journal_file_has_single_link(&metadata)
         })
     {
         return Err(io::Error::new(
@@ -7788,9 +7896,36 @@ fn open_journal_writer(parent: &File, name: &OsStr) -> io::Result<JournalWriter>
     })
 }
 
-#[cfg(target_os = "macos")]
+fn journal_file_mode(metadata: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.mode() & 0o7777
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        0
+    }
+}
+
+fn journal_file_has_single_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() == 1
+    }
+    #[cfg(windows)]
+    {
+        let _ = metadata;
+        // FAT32 has no hard-link entries.
+        true
+    }
+}
+
 fn same_journal_identity(left: &JournalRecord, right: &JournalRecord) -> bool {
     left.version == right.version
+        && left.publication_kind == right.publication_kind
         && left.transaction_id == right.transaction_id
         && left.destination_name_hex == right.destination_name_hex
         && left.staging_name_hex == right.staging_name_hex
@@ -7812,7 +7947,6 @@ fn same_journal_identity(left: &JournalRecord, right: &JournalRecord) -> bool {
             || right.manifest_sha256.as_ref() == left.manifest_sha256.as_ref())
 }
 
-#[cfg(target_os = "macos")]
 /// Returns the recorded layout, treating metadata-free version 1 journals as canonical.
 fn journal_layout(record: &JournalRecord) -> Option<SplitLayout> {
     match record.version {
@@ -7820,11 +7954,17 @@ fn journal_layout(record: &JournalRecord) -> Option<SplitLayout> {
             Some(SplitLayout::Canonical)
         }
         2 => record.layout.filter(|layout| !layout.is_canonical()),
+        3 if record.publication_kind == JournalPublicationKind::DirectFat32 => {
+            match record.layout {
+                None if record.segment_names.is_empty() => Some(SplitLayout::Canonical),
+                Some(layout) if !layout.is_canonical() => Some(layout),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
-#[cfg(target_os = "macos")]
 fn journal_segment_name(record: &JournalRecord, index: usize) -> Option<String> {
     record.segment_lengths.get(index)?;
     match journal_layout(record)? {
@@ -7833,7 +7973,6 @@ fn journal_segment_name(record: &JournalRecord, index: usize) -> Option<String> 
     }
 }
 
-#[cfg(target_os = "macos")]
 fn journal_segment_index(record: &JournalRecord, encoded_name: &str) -> Option<usize> {
     record
         .segment_lengths
@@ -7846,7 +7985,6 @@ fn journal_segment_index(record: &JournalRecord, encoded_name: &str) -> Option<u
         })
 }
 
-#[cfg(target_os = "macos")]
 fn journal_segment_names_are_valid(record: &JournalRecord, source_name: &OsStr) -> bool {
     let Some(layout) = journal_layout(record) else {
         return false;
@@ -7875,9 +8013,30 @@ fn journal_segment_names_are_valid(record: &JournalRecord, source_name: &OsStr) 
         })
 }
 
-#[cfg(target_os = "macos")]
 fn journal_record_is_valid(record: &JournalRecord) -> bool {
-    if !matches!(record.version, 1 | 2) {
+    let publication_identity_is_valid = match record.publication_kind {
+        JournalPublicationKind::Atomic => {
+            matches!(record.version, 1 | 2)
+                && record.staging_name_hex
+                    == encode_os_name(OsStr::new(&format!(
+                        ".nscb-split-{}.bundle",
+                        record.transaction_id
+                    )))
+        }
+        JournalPublicationKind::DirectFat32 => {
+            record.version == 3
+                && record.staging_name_hex == record.destination_name_hex
+                && !matches!(
+                    record.phase,
+                    JournalPhase::Publishing
+                        | JournalPhase::Published
+                        | JournalPhase::RolledBack
+                        | JournalPhase::Cleaning
+                        | JournalPhase::CleanupComplete
+                )
+        }
+    };
+    if !publication_identity_is_valid {
         return false;
     }
     let Some(_staging) = decode_os_name(&record.staging_name_hex) else {
@@ -7888,11 +8047,6 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
     };
     if !journal_segment_names_are_valid(record, &canonical)
         || decode_os_name(&record.destination_name_hex).is_none()
-        || record.staging_name_hex
-            != encode_os_name(OsStr::new(&format!(
-                ".nscb-split-{}.bundle",
-                record.transaction_id
-            )))
         || record.transaction_id.is_empty()
         || record.source_size == 0
         || Sha256Digest::parse_hex(&record.source_identity).is_err()
@@ -7909,6 +8063,9 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
             .destination_parent_identity
             .as_deref()
             .is_some_and(|value| parse_identity(value).is_none())
+        || (record.publication_kind == JournalPublicationKind::DirectFat32
+            && record.phase != JournalPhase::Prepared
+            && record.journal_identity.is_none())
         || record
             .journal_identity
             .as_deref()
@@ -8079,18 +8236,28 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
             return false;
         }
     }
-    if matches!(
-        record.phase,
-        JournalPhase::Verified
-            | JournalPhase::Publishing
-            | JournalPhase::Published
-            | JournalPhase::ReceiptCommitStarted
-            | JournalPhase::ReceiptCommitted
-            | JournalPhase::Completed
-            | JournalPhase::RolledBack
-            | JournalPhase::Uncertain
-    ) && !record.artifacts.is_empty()
-    {
+    let verified_phase = match record.publication_kind {
+        JournalPublicationKind::Atomic => matches!(
+            record.phase,
+            JournalPhase::Verified
+                | JournalPhase::Publishing
+                | JournalPhase::Published
+                | JournalPhase::ReceiptCommitStarted
+                | JournalPhase::ReceiptCommitted
+                | JournalPhase::Completed
+                | JournalPhase::RolledBack
+                | JournalPhase::Uncertain
+        ),
+        JournalPublicationKind::DirectFat32 => matches!(
+            record.phase,
+            JournalPhase::Verified
+                | JournalPhase::ReceiptCommitStarted
+                | JournalPhase::ReceiptCommitted
+                | JournalPhase::Completed
+                | JournalPhase::Uncertain
+        ),
+    };
+    if verified_phase && !record.artifacts.is_empty() {
         if record.staging_identity.is_none() || record.manifest_sha256.is_none() {
             return false;
         }
@@ -8108,16 +8275,13 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
         }
     }
 
-    if !record.artifacts.is_empty() && record.destination_parent_identity.is_none() {
-        return false;
-    }
-    true
+    record.artifacts.is_empty() || record.destination_parent_identity.is_some()
 }
 
-#[cfg(target_os = "macos")]
 fn journal_transition_is_valid(previous: &JournalRecord, next: &JournalRecord) -> bool {
     if !same_journal_identity(previous, next)
-        || !journal_phase_can_advance(previous.phase, next.phase)
+        || previous.publication_kind != next.publication_kind
+        || !journal_phase_can_advance(previous, next)
         || next.artifacts.len() < previous.artifacts.len()
     {
         return false;
@@ -8135,8 +8299,12 @@ fn journal_transition_is_valid(previous: &JournalRecord, next: &JournalRecord) -
         match (&prior.state, &current.state) {
             (ArtifactState::Planned, ArtifactState::Created(_)) => {}
             (ArtifactState::Created(old), ArtifactState::Verified(new))
+                    // FAT32 may change an empty file's reported identity during allocation.
+                    // Direct publication checks that the writer descriptor, destination path,
+                    // and reopened reader all identify the same file.
                 if prior.kind == ArtifactKind::RegularFile
-                    && old.identity == new.identity
+                    && (old.identity == new.identity
+                        || previous.publication_kind == JournalPublicationKind::DirectFat32)
                     && old.mode == new.mode
                     && old.link_count == new.link_count => {}
             (ArtifactState::Created(old), ArtifactState::Created(new))
@@ -8152,7 +8320,6 @@ fn journal_transition_is_valid(previous: &JournalRecord, next: &JournalRecord) -
         .all(|artifact| matches!(artifact.state, ArtifactState::Planned))
 }
 
-#[cfg(target_os = "macos")]
 fn artifact_evidence_equal_except_change_time(
     left: &ArtifactEvidence,
     right: &ArtifactEvidence,
@@ -8164,20 +8331,51 @@ fn artifact_evidence_equal_except_change_time(
         && left.sha256 == right.sha256
 }
 
-#[cfg(target_os = "macos")]
-fn journal_phase_can_advance(previous: JournalPhase, next: JournalPhase) -> bool {
-    if previous == next {
+fn journal_phase_can_advance(previous: &JournalRecord, next: &JournalRecord) -> bool {
+    if previous.phase == next.phase {
         return true;
     }
-    match previous {
-        JournalPhase::Prepared => matches!(
+    if previous.publication_kind != next.publication_kind {
+        return false;
+    }
+    if previous.publication_kind == JournalPublicationKind::DirectFat32 {
+        return matches!(
+            (previous.phase, next.phase),
+            (
+                JournalPhase::Prepared,
+                JournalPhase::ProvisionalOutputVisible
+            ) | (JournalPhase::Prepared, JournalPhase::Uncertain)
+                | (
+                    JournalPhase::ProvisionalOutputVisible,
+                    JournalPhase::Staging
+                )
+                | (
+                    JournalPhase::ProvisionalOutputVisible,
+                    JournalPhase::Uncertain
+                )
+                | (JournalPhase::Staging, JournalPhase::Verified)
+                | (JournalPhase::Staging, JournalPhase::Uncertain)
+                | (JournalPhase::Verified, JournalPhase::ReceiptCommitStarted)
+                | (JournalPhase::Verified, JournalPhase::Completed)
+                | (JournalPhase::Verified, JournalPhase::Uncertain)
+                | (
+                    JournalPhase::ReceiptCommitStarted,
+                    JournalPhase::ReceiptCommitted
+                )
+                | (JournalPhase::ReceiptCommitStarted, JournalPhase::Uncertain)
+                | (JournalPhase::ReceiptCommitted, JournalPhase::Completed)
+                | (JournalPhase::ReceiptCommitted, JournalPhase::Uncertain)
+        );
+    }
+    match (previous.phase, next.phase) {
+        (JournalPhase::Prepared, next) => matches!(
             next,
             JournalPhase::Staging
                 | JournalPhase::Cleaning
                 | JournalPhase::CleanupComplete
                 | JournalPhase::Uncertain
         ),
-        JournalPhase::Staging => matches!(
+        (JournalPhase::Staging, next) => matches!(
             next,
             JournalPhase::Verified
                 | JournalPhase::Publishing
@@ -8185,14 +8383,14 @@ fn journal_phase_can_advance(previous: JournalPhase, next: JournalPhase) -> bool
                 | JournalPhase::CleanupComplete
                 | JournalPhase::Uncertain
         ),
-        JournalPhase::Verified => matches!(
+        (JournalPhase::Verified, next) => matches!(
             next,
             JournalPhase::Publishing
                 | JournalPhase::Cleaning
                 | JournalPhase::CleanupComplete
                 | JournalPhase::Uncertain
         ),
-        JournalPhase::Publishing => matches!(
+        (JournalPhase::Publishing, next) => matches!(
             next,
             JournalPhase::Published
                 | JournalPhase::RolledBack
@@ -8200,22 +8398,25 @@ fn journal_phase_can_advance(previous: JournalPhase, next: JournalPhase) -> bool
                 | JournalPhase::CleanupComplete
                 | JournalPhase::Uncertain
         ),
-        JournalPhase::Published => matches!(
+        (JournalPhase::Published, next) => matches!(
             next,
             JournalPhase::ReceiptCommitStarted | JournalPhase::RolledBack | JournalPhase::Uncertain
         ),
-        JournalPhase::ReceiptCommitStarted => matches!(
+        (JournalPhase::ReceiptCommitStarted, next) => matches!(
             next,
             JournalPhase::ReceiptCommitted | JournalPhase::RolledBack | JournalPhase::Uncertain
         ),
-        JournalPhase::ReceiptCommitted => {
+        (JournalPhase::ReceiptCommitted, next) => {
             matches!(next, JournalPhase::Completed | JournalPhase::Uncertain)
         }
-        JournalPhase::RolledBack => {
+        (JournalPhase::RolledBack, next) => {
             matches!(next, JournalPhase::Cleaning | JournalPhase::CleanupComplete)
         }
-        JournalPhase::Cleaning => matches!(next, JournalPhase::CleanupComplete),
-        JournalPhase::Completed | JournalPhase::CleanupComplete | JournalPhase::Uncertain => false,
+        (JournalPhase::Cleaning, next) => matches!(next, JournalPhase::CleanupComplete),
+        (JournalPhase::Completed | JournalPhase::CleanupComplete | JournalPhase::Uncertain, _) => {
+            false
+        }
+        (JournalPhase::ProvisionalOutputVisible, _) => false,
     }
 }
 
@@ -8224,7 +8425,6 @@ fn segment_lengths(source_size: u64, segment_size: u64) -> Result<Vec<u64>, Oper
     segment_lengths_with_limit(source_size, segment_size, MAX_SEGMENT_COUNT)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn segment_lengths_for_layout(
     source_size: u64,
     segment_size: u64,
@@ -8237,7 +8437,6 @@ fn segment_lengths_for_layout(
     segment_lengths_with_limit(source_size, segment_size, limit)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn segment_lengths_with_limit(
     source_size: u64,
     segment_size: u64,
@@ -8397,6 +8596,13 @@ mod producer_tests {
         assert_eq!(result, Err(OperationFailureCode::UnsupportedCapability));
         assert!(!output_directory.exists());
         assert!(!output_directory.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn direct_fat32_publication_is_limited_to_canonical_layout() {
+        assert!(super::direct_fat32_layout_supported(SplitLayout::Canonical));
+        assert!(!super::direct_fat32_layout_supported(SplitLayout::LegacyXc));
+        assert!(!super::direct_fat32_layout_supported(SplitLayout::LegacyNs));
     }
 
     #[test]
@@ -8776,6 +8982,7 @@ mod producer_tests {
             .collect::<Vec<_>>();
         let mut record = super::JournalRecord {
             version: 2,
+            publication_kind: super::JournalPublicationKind::Atomic,
             transaction_id: "legacy-limit-test".to_owned(),
             phase: JournalPhase::Prepared,
             destination_name_hex: String::new(),
@@ -8833,6 +9040,190 @@ mod producer_tests {
             &record,
             OsStr::new("game.nsp")
         ));
+    }
+
+    #[test]
+    fn journal_allows_post_allocation_identity_change_only_for_direct_fat32_files() {
+        use super::{
+            ArtifactEvidence, ArtifactKind, ArtifactState, JournalArtifact, JournalPhase,
+            JournalPublicationKind, JournalRecord, encode_os_name,
+        };
+        use crate::sha256::Sha256Digest;
+        use std::ffi::OsStr;
+
+        fn record(publication_kind: JournalPublicationKind) -> JournalRecord {
+            let transaction_id = "identity-transition-test".to_owned();
+            let destination_name_hex = encode_os_name(OsStr::new("output.bundle"));
+            let staging_name_hex = match publication_kind {
+                JournalPublicationKind::Atomic => {
+                    encode_os_name(OsStr::new(&format!(".nscb-split-{transaction_id}.bundle")))
+                }
+                JournalPublicationKind::DirectFat32 => destination_name_hex.clone(),
+            };
+            let canonical_name_hex = encode_os_name(OsStr::new("game.nsp"));
+            let parent_identity = "0000000000000001:0000000000000001".to_owned();
+            let bundle_identity = "0000000000000001:0000000000000002".to_owned();
+            let inner_identity = "0000000000000001:0000000000000003".to_owned();
+            let created_file_identity = "0000000000000001:0000000000000005".to_owned();
+            let manifest_name_hex = encode_os_name(OsStr::new("game.nsp.nscb-split.json"));
+            let segment_name_hex = encode_os_name(OsStr::new("00"));
+            let empty_sha256 = Sha256Digest::digest(&[]).to_hex();
+            let source_sha256 = Sha256Digest::digest(b"source").to_hex();
+
+            JournalRecord {
+                version: match publication_kind {
+                    JournalPublicationKind::Atomic => 1,
+                    JournalPublicationKind::DirectFat32 => 3,
+                },
+                transaction_id,
+                publication_kind,
+                phase: JournalPhase::Staging,
+                destination_name_hex,
+                staging_name_hex: staging_name_hex.clone(),
+                canonical_name_hex: canonical_name_hex.clone(),
+                source_identity: Sha256Digest::digest(b"source identity").to_hex(),
+                source_size: 1,
+                source_sha256,
+                layout: None,
+                segment_names: Vec::new(),
+                destination_parent_identity: Some(parent_identity.clone()),
+                journal_identity: Some("0000000000000001:0000000000000004".to_owned()),
+                journal_mode: Some(0o600),
+                destination_identity: None,
+                staging_identity: None,
+                manifest_sha256: Some(Sha256Digest::digest(b"manifest").to_hex()),
+                segment_lengths: vec![1],
+                artifacts: vec![
+                    JournalArtifact {
+                        relative_path_hex: vec![staging_name_hex.clone()],
+                        parent_identity: parent_identity.clone(),
+                        kind: ArtifactKind::Directory,
+                        state: ArtifactState::Created(ArtifactEvidence {
+                            identity: bundle_identity.clone(),
+                            mode: 0o700,
+                            link_count: None,
+                            length: None,
+                            sha256: None,
+                            change_seconds: None,
+                            change_nanoseconds: None,
+                        }),
+                    },
+                    JournalArtifact {
+                        relative_path_hex: vec![
+                            staging_name_hex.clone(),
+                            canonical_name_hex.clone(),
+                        ],
+                        parent_identity: bundle_identity.clone(),
+                        kind: ArtifactKind::Directory,
+                        state: ArtifactState::Created(ArtifactEvidence {
+                            identity: inner_identity.clone(),
+                            mode: 0o700,
+                            link_count: None,
+                            length: None,
+                            sha256: None,
+                            change_seconds: None,
+                            change_nanoseconds: None,
+                        }),
+                    },
+                    JournalArtifact {
+                        relative_path_hex: vec![
+                            staging_name_hex.clone(),
+                            canonical_name_hex,
+                            segment_name_hex,
+                        ],
+                        parent_identity: inner_identity,
+                        kind: ArtifactKind::RegularFile,
+                        state: ArtifactState::Created(ArtifactEvidence {
+                            identity: created_file_identity,
+                            mode: 0o600,
+                            link_count: Some(1),
+                            length: Some(0),
+                            sha256: Some(empty_sha256),
+                            change_seconds: Some(0),
+                            change_nanoseconds: Some(0),
+                        }),
+                    },
+                    JournalArtifact {
+                        relative_path_hex: vec![staging_name_hex, manifest_name_hex],
+                        parent_identity: bundle_identity,
+                        kind: ArtifactKind::RegularFile,
+                        state: ArtifactState::Planned,
+                    },
+                ],
+                cleanup_name_hex: None,
+                cleanup_parent_identity: None,
+            }
+        }
+
+        for kind in [
+            JournalPublicationKind::DirectFat32,
+            JournalPublicationKind::Atomic,
+        ] {
+            let previous = record(kind);
+            let mut partial = previous.clone();
+            let artifacts = std::mem::take(&mut partial.artifacts);
+            assert!(
+                super::journal_record_is_valid(&partial),
+                "journal header: {partial:#?}"
+            );
+            for (index, artifact) in artifacts.into_iter().enumerate() {
+                partial.artifacts.push(artifact);
+                assert!(
+                    super::journal_record_is_valid(&partial),
+                    "journal artifact prefix {index}"
+                );
+            }
+            let mut next = previous.clone();
+            let segment = next
+                .artifacts
+                .iter_mut()
+                .find(|artifact| {
+                    artifact.kind == ArtifactKind::RegularFile
+                        && artifact.relative_path_hex.len() == 3
+                })
+                .unwrap();
+            segment.state = ArtifactState::Verified(ArtifactEvidence {
+                identity: "0000000000000001:0000000000000006".to_owned(),
+                mode: 0o600,
+                link_count: Some(1),
+                length: Some(1),
+                sha256: Some(Sha256Digest::digest(b"x").to_hex()),
+                change_seconds: Some(0),
+                change_nanoseconds: Some(0),
+            });
+
+            assert!(super::journal_record_is_valid(&previous));
+            assert!(super::journal_record_is_valid(&next));
+            assert_eq!(
+                super::journal_transition_is_valid(&previous, &next),
+                kind == JournalPublicationKind::DirectFat32
+            );
+        }
+
+        let mut prepared = record(JournalPublicationKind::DirectFat32);
+        prepared.phase = JournalPhase::Prepared;
+        prepared.journal_identity = None;
+        prepared.artifacts.clear();
+        assert!(super::journal_record_is_valid(&prepared));
+
+        let mut bound_prepared = prepared.clone();
+        bound_prepared.journal_identity = Some("0000000000000001:0000000000000006".to_owned());
+        assert!(super::journal_record_is_valid(&bound_prepared));
+        assert!(super::journal_transition_is_valid(
+            &prepared,
+            &bound_prepared
+        ));
+
+        let mut visible = bound_prepared.clone();
+        visible.phase = JournalPhase::ProvisionalOutputVisible;
+        assert!(super::journal_record_is_valid(&visible));
+        assert!(super::journal_transition_is_valid(
+            &bound_prepared,
+            &visible
+        ));
+
+        visible.journal_identity = None;
+        assert!(!super::journal_record_is_valid(&visible));
     }
 
     #[test]
@@ -13391,6 +13782,7 @@ mod producer_tests {
         let staging_name = super::encode_os_name(std::ffi::OsStr::new(".nscb-split-staging"));
         let mut record = super::JournalRecord {
             version: 1,
+            publication_kind: super::JournalPublicationKind::Atomic,
             transaction_id: "inventory-test".to_owned(),
             phase: JournalPhase::Cleaning,
             destination_name_hex: super::encode_os_name(std::ffi::OsStr::new("destination")),

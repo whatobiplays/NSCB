@@ -1,0 +1,284 @@
+name: Issue 14 direct FAT32 Linux ARM64 qualification
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - examples/**
+      - scripts/generate_split_qualification_source.py
+      - .github/workflows/issue14-direct-fat32-arm64-qualification.yml
+      - docs/testing/canonical-fat32-split-qualification.md
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64-production:
+    name: Linux ARM64 direct FAT32 production
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request merge candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Preflight native runner and disposable storage
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(id -u)" -ne 0
+          root="$RUNNER_TEMP/nscb-issue14-direct-fat32"
+          test ! -e "$root"
+          mkdir -p "$root/evidence"
+          printf 'NSCB_D14_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          for command in awk cat cargo cc cut df find findmnt git head losetup mount modprobe mkfs.fat python3 rustup sha256sum stat sudo tr truncate umount; do
+            if ! command -v "$command" >/dev/null 2>&1; then
+              if [[ "$command" == mkfs.fat ]]; then
+                sudo apt-get update
+                sudo apt-get install --yes --no-install-recommends dosfstools
+              else
+                echo "Missing runner command: $command" >&2
+                exit 1
+              fi
+            fi
+          done
+          test -c /dev/loop-control
+          sudo modprobe loop
+          sudo losetup --find >/dev/null
+          printf 'runner_arch=%s\nrunner_uid=%s\n' "$(uname -m)" "$(id -u)" \
+            | tee "$root/evidence/runner.txt"
+          cc --version | head -n 1 | tee -a "$root/evidence/runner.txt"
+
+      - name: Run direct FAT32 unit qualification and build NSCB
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(id -u)" -ne 0
+          rustup toolchain install 1.98.1 --profile minimal
+          cargo test --locked --lib --no-default-features \
+            split_operation::direct_fat32::tests -- --quiet
+          cargo build --locked --bin nscb
+          sha256sum target/debug/nscb \
+            | tee "$NSCB_D14_ROOT/evidence/binary-sha256.txt"
+
+      - name: Check space for the source and FAT32 output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          available_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')"
+          printf 'available_kib_after_build=%s\n' "$available_kib" \
+            | tee "$NSCB_D14_ROOT/evidence/storage.txt"
+          test "$available_kib" -ge 9437184
+
+      - name: Create the disposable FAT32 image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_D14_ROOT"
+          image="$root/fat32.img"
+          mountpoint="$root/mount"
+          mkdir "$mountpoint"
+          truncate -s 8G "$image"
+          loop_device="$(sudo losetup --find --show "$image")"
+          printf 'NSCB_D14_LOOP=%s\n' "$loop_device" >> "$GITHUB_ENV"
+          sudo mkfs.fat -F 32 -s 8 "$loop_device"
+          sudo mount -t vfat \
+            -o "uid=$(id -u),gid=$(id -g),umask=077" \
+            "$loop_device" "$mountpoint"
+          test -w "$mountpoint"
+          touch "$mountpoint/.ordinary-user-write-check"
+          rm "$mountpoint/.ordinary-user-write-check"
+          {
+            printf 'fixture_image=%s\n' "$image"
+            printf 'loop_device=%s\n' "$loop_device"
+            printf 'mountpoint=%s\n' "$mountpoint"
+            findmnt --mountpoint "$mountpoint" --output ID,SOURCE,FSTYPE,OPTIONS
+            sudo losetup --list --noheadings --output NAME,MAJ:MIN,BACK-FILE "$loop_device"
+          } | tee "$root/evidence/fixture.txt"
+
+      - name: Generate and verify the independent 4 GiB source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          source="$NSCB_D14_ROOT/qualification-source.nsp"
+          python3 scripts/generate_split_qualification_source.py "$source" \
+            > "$NSCB_D14_ROOT/evidence/source-generator.json"
+          python3 - "$NSCB_D14_ROOT/evidence/source-generator.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              result = json.load(stream)
+          assert result["size_bytes"] == 4_294_967_296, result
+          assert result["sha256"] == "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94", result
+          PY
+
+      - name: Run the production CLI and verify source-backed output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_D14_ROOT"
+          bundle="$root/mount/nscb-issue14-arm64.bundle"
+          split_directory="$bundle/qualification-source.nsp"
+          binary="$GITHUB_WORKSPACE/target/debug/nscb"
+
+          git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA"
+          candidate_tree="$(git show -s --format=%T "$PR_HEAD_SHA")"
+          integration_sha="$(git rev-parse HEAD)"
+          test "$integration_sha" = "$GITHUB_SHA"
+          integration_tree="$(git show -s --format=%T HEAD)"
+          {
+            printf 'pr_head_sha=%s\n' "$PR_HEAD_SHA"
+            printf 'candidate_tree_sha=%s\n' "$candidate_tree"
+            printf 'integration_sha=%s\n' "$integration_sha"
+            printf 'integration_tree_sha=%s\n' "$integration_tree"
+            printf 'binary_sha256=%s\n' "$(sha256sum "$binary" | awk '{ print $1 }')"
+            printf 'kernel=%s\n' "$(uname -srvm)"
+            printf 'rustc=%s\n' "$(rustc --version --verbose | tr '\n' ';')"
+            printf 'ordinary_user=%s uid=%s\n' "$(id -un)" "$(id -u)"
+          } | tee "$root/evidence/candidate.txt"
+
+          XDG_STATE_HOME="$root/state" \
+            "$binary" split "$root/qualification-source.nsp" "$bundle" --json \
+            > "$root/evidence/split-result.json"
+          XDG_STATE_HOME="$root/state" \
+            "$binary" resolve "$split_directory" --json \
+            > "$root/evidence/resolve-result.json"
+
+          python3 - "$root" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          source = root / "qualification-source.nsp"
+          bundle = root / "mount" / "nscb-issue14-arm64.bundle"
+          split_directory = bundle / "qualification-source.nsp"
+          expected_source = "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"
+          expected_segments = {
+              "00": (4_294_901_760, "7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d"),
+              "01": (65_536, "eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed"),
+          }
+          expected_manifest = "17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3"
+
+          def digest(path):
+              value = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      value.update(block)
+              return value.hexdigest()
+
+          with (root / "evidence" / "split-result.json").open(encoding="utf-8") as stream:
+              document = json.load(stream)
+          assert document["kind"] == "job.result", document
+          result = document["result"]
+          assert result["state"] == "succeeded", result
+          assert result["outcome"] == "split_created", result
+          assert result["split_publication_state"] == "source_backed_qualified", result
+          assert result["split_receipt_commit"] == "confirmed_committed", result
+          assert result["split_receipt_attribution"] == "confirmed_after_issue_attempt", result
+          assert result["split_archive_attribute_status"] == "unqualified_platform", result
+          assert "provisional_output_visible" in result["milestones"], result
+
+          assert source.stat().st_size == 4_294_967_296
+          assert digest(source) == expected_source
+          assert sorted(entry.name for entry in bundle.iterdir()) == [
+              "qualification-source.nsp", "qualification-source.nsp.nscb-split.json"
+          ]
+          assert sorted(entry.name for entry in split_directory.iterdir()) == ["00", "01"]
+          for name, (size, expected_digest) in expected_segments.items():
+              path = split_directory / name
+              assert path.stat().st_size == size, (name, path.stat().st_size)
+              assert digest(path) == expected_digest, name
+          manifest = bundle / "qualification-source.nsp.nscb-split.json"
+          assert manifest.stat().st_size == 526
+          assert digest(manifest) == expected_manifest
+          stream_digest = hashlib.sha256()
+          for name in ("00", "01"):
+              with (split_directory / name).open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      stream_digest.update(block)
+          assert stream_digest.hexdigest() == expected_source
+          assert digest(source) == expected_source
+
+          with (root / "evidence" / "resolve-result.json").open(encoding="utf-8") as stream:
+              resolved = json.load(stream)
+          inputs = resolved["result"]["inputs"]
+          assert len(inputs) == 1, resolved
+          qualification = inputs[0]["qualification"]
+          assert qualification["kind"] == "local_split_receipt", qualification
+          assert qualification["original_size_bytes"] == 4_294_967_296, qualification
+          assert qualification["original_sha256"] == expected_source, qualification
+
+          journals = sorted((root / "mount").glob(".nscb-split-direct-*.journal"))
+          assert len(journals) == 1, [str(path) for path in journals]
+          records = [json.loads(line) for line in journals[0].read_text().splitlines()]
+          assert records[-1]["phase"] == "completed", records[-1]
+          report = {
+              "split_state": result["state"],
+              "outcome": result["outcome"],
+              "publication_state": result["split_publication_state"],
+              "receipt_state": result["split_receipt_commit"],
+              "receipt_attribution": result["split_receipt_attribution"],
+              "archive_attribute_status": result["split_archive_attribute_status"],
+              "source_size_bytes": source.stat().st_size,
+              "source_sha256": expected_source,
+              "segment_hashes": {name: value[1] for name, value in expected_segments.items()},
+              "manifest_sha256": expected_manifest,
+              "manifest_size_bytes": manifest.stat().st_size,
+              "reconstructed_sha256": stream_digest.hexdigest(),
+              "journal_phase": records[-1]["phase"],
+              "external_consumer_visibility": "not tested",
+              "power_loss_durability": "not established",
+          }
+          (root / "evidence" / "qualification-result.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+
+      - name: Upload candidate-bound evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: issue14-direct-fat32-linux-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nscb-issue14-direct-fat32/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove the exact disposable fixture after success
+        if: success()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_D14_ROOT"
+          image="$root/fat32.img"
+          mountpoint="$root/mount"
+          loop_device="$NSCB_D14_LOOP"
+          test "$root" = "$RUNNER_TEMP/nscb-issue14-direct-fat32"
+          test -d "$root"
+          mounted_source="$(findmnt --noheadings --output SOURCE --mountpoint "$mountpoint")"
+          test "$mounted_source" = "$loop_device"
+          sudo umount "$mountpoint"
+          if ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then
+            echo "Could not verify the disposable image loop association" >&2
+            exit 1
+          fi
+          associated_device="$(printf '%s\n' "$associated" | cut -d: -f1)"
+          test "$associated_device" = "$loop_device"
+          sudo losetup --detach "$loop_device"
+          if ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then
+            echo "Could not verify loop detachment" >&2
+            exit 1
+          fi
+          test -z "$associated"
+          rm -rf -- "$root"
+          test ! -e "$root"

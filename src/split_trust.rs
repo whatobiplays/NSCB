@@ -1445,16 +1445,14 @@ fn validate_store_directory(path: &Path) -> Result<bool, SplitTrustStoreError> {
 const ERROR_LOCK_VIOLATION: i32 = 33;
 
 fn is_retryable_lock_contention(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        return true;
-    }
     #[cfg(windows)]
     {
-        error.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
+        error.kind() == std::io::ErrorKind::WouldBlock
+            || error.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
     }
     #[cfg(not(windows))]
     {
-        false
+        error.kind() == std::io::ErrorKind::WouldBlock
     }
 }
 

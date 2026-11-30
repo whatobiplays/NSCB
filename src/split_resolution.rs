@@ -12,6 +12,7 @@ use crate::input_resolution::{
     InputResolutionControl, InputResolutionError, InputResolutionErrorCode, SplitQualification,
     SplitQualificationKind, looks_like_split_segment, read_directory,
 };
+use crate::inspection::CancellationHandle;
 use crate::sha256::Sha256Digest;
 use crate::split_manifest::{MAX_SPLIT_MANIFEST_BYTES, SplitLayout, SplitManifest, parse_manifest};
 use crate::split_reader::{SegmentOpenError, open_segment_file, revalidate_segment};
@@ -120,11 +121,22 @@ pub(crate) fn verify_split_directory(
     directory: &Path,
     inventory_policy: SplitInventoryPolicy,
 ) -> Result<VerifiedSplitDirectory, InputResolutionError> {
+    verify_split_directory_with_cancellation(directory, inventory_policy, None)
+}
+
+/// Verifies a Split directory and checks producer cancellation while reading members.
+pub(crate) fn verify_split_directory_with_cancellation(
+    directory: &Path,
+    inventory_policy: SplitInventoryPolicy,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<VerifiedSplitDirectory, InputResolutionError> {
     let mut visited_entries = 0;
     let mut validated_bytes = 0;
+    let control =
+        cancellation.map(|handle| InputResolutionControl::new().with_cancellation(handle.clone()));
     let mut context = SplitResolutionContext {
         trust_store: None,
-        control: None,
+        control: control.as_ref(),
         visited_entries: &mut visited_entries,
         validated_bytes: &mut validated_bytes,
         max_validated_bytes: u64::MAX,

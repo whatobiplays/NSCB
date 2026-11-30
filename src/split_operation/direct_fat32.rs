@@ -1,0 +1,5159 @@
+use crate::file_identity::{FileIdentity, handle_identity};
+use crate::inspection::CancellationHandle;
+use crate::operation::{
+    OperationArtifact, OperationArtifactRole, OperationError, OperationFailureCode,
+    OperationMilestone, OperationOutcome, OperationResult, OperationSession,
+    SplitArtifactInventoryRecord, SplitPublicationState, SplitReceiptAttribution,
+};
+use crate::sha256::Sha256Digest;
+use crate::split_manifest::{SplitManifestSegment, encode_legacy_manifest, encode_manifest};
+use crate::split_operation::{SplitOutputPaths, SplitPlan, SplitReceiptCommitState};
+use crate::split_trust::{SplitTrustReceipt, SplitTrustStoreError};
+use fs2::FileExt;
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
+use std::ffi::OsStr;
+#[cfg(windows)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::Path;
+
+#[cfg(windows)]
+mod windows_relative {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+
+    const FILE_ADD_FILE: u32 = 0x0002;
+    const FILE_ADD_SUBDIRECTORY: u32 = 0x0004;
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_DATA: u32 = 0x0001;
+    const FILE_WRITE_DATA: u32 = 0x0002;
+    const FILE_TRAVERSE: u32 = 0x0020;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_SHARE_READ: u32 = 0x0001;
+    const FILE_SHARE_WRITE: u32 = 0x0002;
+    const FILE_SHARE_DELETE: u32 = 0x0004;
+    const FILE_OPEN: u32 = 1;
+    const FILE_CREATE: u32 = 2;
+    const FILE_DIRECTORY_FILE: u32 = 0x0001;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0040;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0020;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0080;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x0040;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_CREATED: usize = 2;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: HANDLE,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_pointer: isize,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut HANDLE,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *const i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut c_void,
+            ea_length: u32,
+        ) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+
+    pub(super) fn open_parent_for_create(parent: &File, path: &Path) -> io::Result<File> {
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        // SAFETY: the path is NUL terminated and all optional pointers are null.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_ADD_FILE
+                    | FILE_ADD_SUBDIRECTORY
+                    | FILE_TRAVERSE
+                    | FILE_READ_ATTRIBUTES
+                    | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a new owned handle.
+        let reopened = unsafe { File::from_raw_handle(handle as _) };
+        if !reopened.metadata()?.is_dir()
+            || handle_identity(parent) != handle_identity(&reopened)
+            || crate::file_identity::path_identity(path) != handle_identity(&reopened)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "parent directory identity changed",
+            ));
+        }
+        Ok(reopened)
+    }
+
+    pub(super) fn open_directory_for_sync(directory: &File, path: &Path) -> io::Result<File> {
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        // SAFETY: path is NUL terminated and all optional pointers are null.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateFileW returned a new owned handle.
+        let reopened = unsafe { File::from_raw_handle(handle as _) };
+        if !reopened.metadata()?.is_dir()
+            || handle_identity(directory) != handle_identity(&reopened)
+            || crate::file_identity::path_identity(path) != handle_identity(&reopened)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory identity changed before synchronization",
+            ));
+        }
+        Ok(reopened)
+    }
+
+    pub(super) fn open_child(
+        parent: &File,
+        name: &OsStr,
+        directory: bool,
+        create: bool,
+        writable: bool,
+    ) -> io::Result<File> {
+        let mut wide = name.encode_wide().collect::<Vec<_>>();
+        if wide.is_empty() || wide.contains(&0) || wide.len() > (u16::MAX as usize / 2) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid child name",
+            ));
+        }
+        let byte_len = (wide.len() * 2) as u16;
+        let mut object_name = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut attributes = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent.as_raw_handle() as HANDLE,
+            object_name: &mut object_name,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let desired_access = if directory {
+            FILE_LIST_DIRECTORY
+                | FILE_TRAVERSE
+                | FILE_READ_ATTRIBUTES
+                | SYNCHRONIZE
+                | if create {
+                    FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_ATTRIBUTES
+                } else {
+                    0
+                }
+        } else {
+            FILE_READ_DATA
+                | FILE_READ_ATTRIBUTES
+                | SYNCHRONIZE
+                | if writable {
+                    GENERIC_WRITE | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES
+                } else {
+                    0
+                }
+        };
+        let mut handle: HANDLE = std::ptr::null_mut();
+        let mut io_status = IoStatusBlock {
+            status_or_pointer: 0,
+            information: 0,
+        };
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                desired_access,
+                &mut attributes,
+                &mut io_status,
+                std::ptr::null(),
+                if directory {
+                    FILE_ATTRIBUTE_DIRECTORY
+                } else {
+                    FILE_ATTRIBUTE_NORMAL
+                },
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                if create { FILE_CREATE } else { FILE_OPEN },
+                (if directory {
+                    FILE_DIRECTORY_FILE
+                } else {
+                    FILE_NON_DIRECTORY_FILE
+                }) | FILE_SYNCHRONOUS_IO_NONALERT
+                    | FILE_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status < 0 {
+            let dos_error = unsafe { RtlNtStatusToDosError(status) };
+            return Err(io::Error::from_raw_os_error(dos_error as i32));
+        }
+        if handle.is_null() || (create && io_status.information != FILE_CREATED) {
+            if !handle.is_null() {
+                unsafe {
+                    windows_sys::Win32::Foundation::CloseHandle(handle);
+                }
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exclusive child creation did not create a new entry",
+            ));
+        }
+        // SAFETY: NtCreateFile returned a successful new owned handle.
+        Ok(unsafe { File::from_raw_handle(handle as _) })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(any(target_os = "linux", test))]
+enum LinuxFat32Evidence {
+    Supported,
+    AmbiguousClusterCount,
+    Unsupported,
+}
+
+#[cfg(any(target_os = "linux", test))]
+const MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+#[cfg(any(target_os = "linux", test))]
+const FAT16_MAX_CLUSTERS: u64 = 65_524;
+#[cfg(any(target_os = "linux", test))]
+const MIN_FAT_CLUSTER_SIZE: u64 = 512;
+#[cfg(any(target_os = "linux", test))]
+const MAX_FAT_CLUSTER_SIZE: u64 = 65_536;
+const MAX_DIRECT_INVENTORY_ENTRIES: usize = 1_024;
+const MAX_DIRECT_JOURNAL_NAME_ATTEMPTS: u64 = 1_024;
+
+struct DirectFailure {
+    code: OperationFailureCode,
+    receipt_state: SplitReceiptCommitState,
+    publication_state: SplitPublicationState,
+    receipt_attribution: SplitReceiptAttribution,
+    archive_attribute_status: Option<crate::split_finalization::SplitArchiveAttributeStatus>,
+    journal_created: bool,
+}
+
+struct DirectSuccess {
+    outcome: OperationOutcome,
+    receipt_state: SplitReceiptCommitState,
+    publication_state: SplitPublicationState,
+    receipt_attribution: SplitReceiptAttribution,
+    archive_attribute_status: Option<crate::split_finalization::SplitArchiveAttributeStatus>,
+    journal_created: bool,
+}
+
+struct DirectJournalCreationFailure {
+    code: OperationFailureCode,
+    retained: bool,
+}
+
+struct DirectDestinationLock {
+    file: File,
+    name: std::ffi::OsString,
+    parent_identity: FileIdentity,
+    file_identity: FileIdentity,
+    directory: File,
+    directory_identity: FileIdentity,
+    receipt_directory: File,
+    receipt_directory_identity: FileIdentity,
+}
+
+impl Drop for DirectDestinationLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+struct DirectReceiptLock {
+    file: File,
+    file_identity: FileIdentity,
+    directory: File,
+    directory_identity: FileIdentity,
+    receipt_directory: File,
+    receipt_directory_identity: FileIdentity,
+}
+
+impl Drop for DirectReceiptLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+fn acquire_direct_destination_lock(
+    parent: &File,
+    parent_identity: FileIdentity,
+    parent_path: &Path,
+    destination_name: &OsStr,
+    session: &OperationSession,
+) -> Result<DirectDestinationLock, OperationFailureCode> {
+    let name = destination_name.to_os_string();
+    let parent_path_identity = crate::file_identity::path_identity(parent_path);
+    if handle_identity(parent) != Some(parent_identity)
+        || parent_path_identity != Some(parent_identity)
+        || name == OsStr::new(super::SPLIT_LOCK_DIRECTORY_NAME)
+        || name == OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME)
+    {
+        return Err(OperationFailureCode::StalePlan);
+    }
+
+    let directory_name = OsStr::new(super::SPLIT_LOCK_DIRECTORY_NAME);
+    let directory = open_or_create_directory_at(parent, parent_path, directory_name)
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let directory_identity =
+        handle_identity(&directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if crate::file_identity::path_identity(&parent_path.join(directory_name))
+        != Some(directory_identity)
+    {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+
+    let receipt_directory_name = OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME);
+    let receipt_directory = open_or_create_directory_at(
+        &directory,
+        &parent_path.join(directory_name),
+        receipt_directory_name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let receipt_directory_identity =
+        handle_identity(&receipt_directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if crate::file_identity::path_identity(
+        &parent_path
+            .join(directory_name)
+            .join(receipt_directory_name),
+    ) != Some(receipt_directory_identity)
+    {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+
+    match open_directory_at(
+        &directory,
+        &name,
+        &parent_path.join(directory_name).join(&name),
+    ) {
+        Ok(candidate) if handle_identity(&candidate) == Some(receipt_directory_identity) => {
+            return Err(OperationFailureCode::UnsafePath);
+        }
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) => {}
+        Err(_) => return Err(OperationFailureCode::UnsafePath),
+    }
+
+    let file = open_or_create_lock_file(&directory, &parent_path.join(directory_name), &name)
+        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let file_identity =
+        handle_identity(&file).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if !metadata.file_type().is_file()
+        || metadata.len() != 0
+        || file_identity == parent_identity
+        || file_identity == directory_identity
+        || file_identity == receipt_directory_identity
+        || !file_identity.same_filesystem_as(directory_identity)
+    {
+        return Err(OperationFailureCode::UnsafePath);
+    }
+    match FileExt::try_lock_exclusive(&file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            return Err(OperationFailureCode::DestinationBusy);
+        }
+        Err(_) => return Err(OperationFailureCode::DestinationUnavailable),
+    }
+
+    let lock = DirectDestinationLock {
+        file,
+        name,
+        parent_identity,
+        file_identity,
+        directory,
+        directory_identity,
+        receipt_directory,
+        receipt_directory_identity,
+    };
+    lock.validate(parent, parent_identity, parent_path)?;
+    check_cancelled(session)?;
+    Ok(lock)
+}
+
+impl DirectDestinationLock {
+    fn validate(
+        &self,
+        parent: &File,
+        parent_identity: FileIdentity,
+        parent_path: &Path,
+    ) -> Result<(), OperationFailureCode> {
+        if handle_identity(parent) != Some(parent_identity)
+            || crate::file_identity::path_identity(parent_path) != Some(parent_identity)
+            || handle_identity(&self.file) != Some(self.file_identity)
+            || handle_identity(&self.directory) != Some(self.directory_identity)
+            || handle_identity(&self.receipt_directory) != Some(self.receipt_directory_identity)
+        {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        let directory = open_directory_at(
+            parent,
+            OsStr::new(super::SPLIT_LOCK_DIRECTORY_NAME),
+            &parent_path.join(super::SPLIT_LOCK_DIRECTORY_NAME),
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if handle_identity(&directory) != Some(self.directory_identity) {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        let receipt_directory = open_directory_at(
+            &directory,
+            OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME),
+            &parent_path
+                .join(super::SPLIT_LOCK_DIRECTORY_NAME)
+                .join(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME),
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if handle_identity(&receipt_directory) != Some(self.receipt_directory_identity) {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        let file = open_file_child(
+            &directory,
+            &parent_path.join(super::SPLIT_LOCK_DIRECTORY_NAME),
+            &self.name,
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if handle_identity(&file) != Some(self.file_identity) {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        Ok(())
+    }
+}
+
+fn acquire_direct_receipt_lock(
+    parent: &File,
+    parent_path: &Path,
+    destination_lock: &DirectDestinationLock,
+    session: &OperationSession,
+) -> Result<DirectReceiptLock, OperationFailureCode> {
+    destination_lock.validate(parent, destination_lock.parent_identity, parent_path)?;
+    let directory_name = OsStr::new(super::SPLIT_LOCK_DIRECTORY_NAME);
+    let receipt_directory_name = OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME);
+    let directory = open_directory_at(parent, directory_name, &parent_path.join(directory_name))
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    if handle_identity(&directory) != Some(destination_lock.directory_identity) {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+    let receipt_directory = open_directory_at(
+        &directory,
+        receipt_directory_name,
+        &parent_path
+            .join(directory_name)
+            .join(receipt_directory_name),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let receipt_directory_identity =
+        handle_identity(&receipt_directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if receipt_directory_identity != destination_lock.receipt_directory_identity {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+    let lock_name = OsStr::new(super::SPLIT_RECEIPT_LOCK_NAME);
+    let file = open_or_create_lock_file(
+        &receipt_directory,
+        &parent_path
+            .join(directory_name)
+            .join(receipt_directory_name),
+        lock_name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let file_identity =
+        handle_identity(&file).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if !metadata.file_type().is_file()
+        || metadata.len() != 0
+        || file_identity == destination_lock.directory_identity
+        || file_identity == receipt_directory_identity
+    {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+    loop {
+        check_cancelled(session)?;
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => break,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(OperationFailureCode::PublicationUncertain),
+        }
+    }
+    sync_directory(
+        &receipt_directory,
+        &parent_path
+            .join(directory_name)
+            .join(receipt_directory_name),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let lock = DirectReceiptLock {
+        file,
+        file_identity,
+        directory,
+        directory_identity: destination_lock.directory_identity,
+        receipt_directory,
+        receipt_directory_identity,
+    };
+    lock.validate(parent, destination_lock, parent_path)?;
+    Ok(lock)
+}
+
+impl DirectReceiptLock {
+    fn validate(
+        &self,
+        parent: &File,
+        destination_lock: &DirectDestinationLock,
+        parent_path: &Path,
+    ) -> Result<(), OperationFailureCode> {
+        destination_lock.validate(parent, destination_lock.parent_identity, parent_path)?;
+        if handle_identity(&self.file) != Some(self.file_identity)
+            || handle_identity(&self.directory) != Some(self.directory_identity)
+            || handle_identity(&self.receipt_directory) != Some(self.receipt_directory_identity)
+        {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        let receipt_directory_path = parent_path
+            .join(super::SPLIT_LOCK_DIRECTORY_NAME)
+            .join(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME);
+        let receipt_directory = open_directory_at(
+            &self.directory,
+            OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME),
+            &receipt_directory_path,
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if handle_identity(&receipt_directory) != Some(self.receipt_directory_identity) {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        let file = open_file_child(
+            &receipt_directory,
+            &receipt_directory_path,
+            OsStr::new(super::SPLIT_RECEIPT_LOCK_NAME),
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if handle_identity(&file) != Some(self.file_identity) {
+            return Err(OperationFailureCode::PublicationUncertain);
+        }
+        Ok(())
+    }
+}
+
+fn open_or_create_directory_at(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<File> {
+    match open_directory_at(parent, name, &parent_path.join(name)) {
+        Ok(directory) => Ok(directory),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match create_directory_exclusive(parent, parent_path, name) {
+                Ok(directory) => Ok(directory),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    open_directory_at(parent, name, &parent_path.join(name))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn open_or_create_lock_file(parent: &File, parent_path: &Path, name: &OsStr) -> io::Result<File> {
+    match open_lock_file(parent, parent_path, name) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match create_file_exclusive(parent, parent_path, name) {
+                Ok(file) => {
+                    drop(file);
+                    sync_directory(parent, parent_path)?;
+                    open_lock_file(parent, parent_path, name)
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    open_lock_file(parent, parent_path, name)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn open_lock_file(parent: &File, parent_path: &Path, name: &OsStr) -> io::Result<File> {
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    #[cfg(unix)]
+    let file = {
+        let name_c = c_name(name)?;
+        // SAFETY: the parent descriptor is live and the name is one path component.
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                0,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new owned file descriptor.
+        unsafe { File::from_raw_fd(descriptor) }
+    };
+    #[cfg(windows)]
+    let file = match windows_relative::open_child(parent, name, false, false, true) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let create_parent = windows_relative::open_parent_for_create(parent, parent_path)?;
+            match windows_relative::open_child(&create_parent, name, false, true, true) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    windows_relative::open_child(parent, name, false, false, true)?
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.file_type().is_file()
+        || crate::file_identity::path_identity(&path) != handle_identity(&file)
+        || handle_identity(parent) != crate::file_identity::path_identity(parent_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "lock file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+fn reject_pending_journals(
+    parent: &File,
+    parent_path: &Path,
+    destination_name: &OsStr,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    let parent_identity =
+        handle_identity(parent).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    verify_parent_path(parent, parent_path)
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let target_name = super::encode_os_name(destination_name);
+    let entries =
+        fs::read_dir(parent_path).map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    for entry in entries {
+        check_cancelled(session)?;
+        let entry = entry.map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        let name = entry.file_name();
+        let name_text = name.to_string_lossy();
+        if !name_text.starts_with(".nscb-split-") || !name_text.ends_with(".journal") {
+            continue;
+        }
+        let journal = open_direct_journal_writer(parent, parent_path, &name)
+            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        if journal.record.destination_name_hex != target_name {
+            continue;
+        }
+        if matches!(
+            journal.record.phase,
+            super::JournalPhase::Completed | super::JournalPhase::CleanupComplete
+        ) {
+            continue;
+        }
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+    if handle_identity(parent) != Some(parent_identity)
+        || crate::file_identity::path_identity(parent_path) != Some(parent_identity)
+    {
+        return Err(OperationFailureCode::PublicationUncertain);
+    }
+    Ok(())
+}
+
+pub(super) fn execute(
+    mut plan: SplitPlan<'_>,
+    session: &OperationSession,
+    cancellation: Option<CancellationHandle>,
+) -> OperationResult {
+    let output = super::output_paths_from_snapshot(&plan.snapshot, None);
+    let mut admission = match session
+        .admit_with_cancellation(cancellation.as_ref(), Some(plan.snapshot.source.size()))
+    {
+        Ok(admission) => admission,
+        Err(code) => {
+            return OperationResult::split_failure(
+                code,
+                vec![OperationMilestone::Planned],
+                output,
+                SplitReceiptCommitState::NotAttempted,
+                false,
+                false,
+                Vec::new(),
+            )
+            .with_direct_split_state(
+                SplitPublicationState::NotVisible,
+                SplitReceiptAttribution::NotAttempted,
+            );
+        }
+    };
+
+    let mut milestones = vec![OperationMilestone::Planned, OperationMilestone::Executing];
+    session.record_milestone(OperationMilestone::Executing);
+    let transaction = match session.execution_cancellation_handle() {
+        Ok(cancellation) => {
+            execute_transaction(&mut plan, session, Some(&cancellation), &mut milestones)
+        }
+        Err(code) => Err(failure(code, false)),
+    };
+    let (publication_state, journal_created) = match &transaction {
+        Ok(success) => (success.publication_state, success.journal_created),
+        Err(failure) => (failure.publication_state, failure.journal_created),
+    };
+    let (artifacts, retained_storage_unknown) = if journal_created {
+        collect_direct_artifacts(&plan, publication_state)
+    } else {
+        (Vec::new(), false)
+    };
+    let result = match transaction {
+        Ok(success)
+            if retained_storage_unknown
+                && success.publication_state == SplitPublicationState::SourceBackedQualified =>
+        {
+            direct_failure_result(
+                DirectFailure {
+                    code: OperationFailureCode::PublicationUncertain,
+                    receipt_state: success.receipt_state,
+                    publication_state: SplitPublicationState::ReceiptUncertain,
+                    receipt_attribution: SplitReceiptAttribution::Uncertain,
+                    archive_attribute_status: success.archive_attribute_status,
+                    journal_created: success.journal_created,
+                },
+                milestones,
+                output,
+                artifacts,
+                true,
+            )
+        }
+        Ok(success) => OperationResult::split_success(
+            success.outcome,
+            milestones,
+            output,
+            success.receipt_state,
+            false,
+            retained_storage_unknown,
+            artifacts,
+        )
+        .with_direct_split_state(success.publication_state, success.receipt_attribution)
+        .with_split_archive_attribute_status(success.archive_attribute_status),
+        Err(failure) => direct_failure_result(
+            failure,
+            milestones,
+            output,
+            artifacts,
+            retained_storage_unknown,
+        ),
+    };
+    admission.finish(&result);
+    result
+}
+
+fn execute_transaction(
+    plan: &mut SplitPlan<'_>,
+    session: &OperationSession,
+    cancellation: Option<&CancellationHandle>,
+    milestones: &mut Vec<OperationMilestone>,
+) -> Result<DirectSuccess, DirectFailure> {
+    let snapshot = &plan.snapshot;
+    let state = &mut plan.state;
+    let parent_path = snapshot
+        .bundle_directory
+        .parent()
+        .ok_or_else(|| failure(OperationFailureCode::UnsafePath, false))?;
+    let mount = state
+        .fat32_mount_identity
+        .ok_or_else(|| failure(OperationFailureCode::UnsupportedCapability, false))?;
+
+    check_cancelled(session).map_err(|code| failure(code, false))?;
+    mount
+        .verify_parent(&state.destination_parent, parent_path)
+        .map_err(|code| failure(code, false))?;
+    verify_source(state, cancellation).map_err(|code| failure(code, false))?;
+
+    let destination_now = crate::file_identity::path_identity(&snapshot.bundle_directory);
+    if destination_now != state.destination_identity {
+        return Err(failure(OperationFailureCode::DestinationChanged, false));
+    }
+    if state.destination_identity.is_some() {
+        let matches_source = verify_existing_bundle(snapshot, state, cancellation)
+            .map_err(|code| failure(code, false))?;
+        if matches_source {
+            let outcome = classify_existing_destination(snapshot.conflict_policy, true, false)
+                .expect("an exact, qualified destination is already up to date");
+            milestones.push(OperationMilestone::Validated);
+            session.record_milestone(OperationMilestone::Validated);
+            return Ok(DirectSuccess {
+                outcome,
+                receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+                publication_state: SplitPublicationState::SourceBackedQualified,
+                receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+                archive_attribute_status: None,
+                journal_created: false,
+            });
+        }
+    }
+
+    check_cancelled(session).map_err(|code| failure(code, false))?;
+    mount
+        .verify_parent(&state.destination_parent, parent_path)
+        .map_err(|code| failure(code, false))?;
+    let bundle_name = snapshot
+        .bundle_directory
+        .file_name()
+        .ok_or_else(|| failure(OperationFailureCode::UnsafePath, false))?;
+    let destination_lock = acquire_direct_destination_lock(
+        &state.destination_parent,
+        state.destination_parent_identity,
+        parent_path,
+        bundle_name,
+        session,
+    )
+    .map_err(|code| failure(code, false))?;
+    destination_lock
+        .validate(
+            &state.destination_parent,
+            state.destination_parent_identity,
+            parent_path,
+        )
+        .map_err(|code| failure(code, false))?;
+    if crate::file_identity::path_identity(&snapshot.bundle_directory) != state.destination_identity
+    {
+        return Err(failure(OperationFailureCode::DestinationChanged, false));
+    }
+    reject_pending_journals(&state.destination_parent, parent_path, bundle_name, session)
+        .map_err(|code| failure(code, false))?;
+    if state.destination_identity.is_some() {
+        let contains_qualified_set = state.skipped
+            && super::bundle_contains_one_qualified_split_set(
+                snapshot,
+                state.trust_store,
+                cancellation,
+            );
+        check_cancelled(session).map_err(|code| failure(code, false))?;
+        let outcome =
+            classify_existing_destination(snapshot.conflict_policy, false, contains_qualified_set)
+                .map_err(|code| failure(code, false))?;
+        destination_lock
+            .validate(
+                &state.destination_parent,
+                state.destination_parent_identity,
+                parent_path,
+            )
+            .map_err(|code| failure(code, false))?;
+        mount
+            .verify_parent(&state.destination_parent, parent_path)
+            .map_err(|code| failure(code, false))?;
+        if crate::file_identity::path_identity(&snapshot.bundle_directory)
+            != state.destination_identity
+        {
+            return Err(failure(OperationFailureCode::DestinationChanged, false));
+        }
+        return if outcome == OperationOutcome::Skipped {
+            Ok(DirectSuccess {
+                outcome,
+                receipt_state: SplitReceiptCommitState::NotAttempted,
+                publication_state: SplitPublicationState::NotVisible,
+                receipt_attribution: SplitReceiptAttribution::NotAttempted,
+                archive_attribute_status: None,
+                journal_created: false,
+            })
+        } else {
+            unreachable!("only Skip can accept a non-matching occupied destination")
+        };
+    }
+    let mut journal = None;
+    for attempt in 0..MAX_DIRECT_JOURNAL_NAME_ATTEMPTS {
+        let (transaction_id, journal_name) =
+            direct_transaction_names_for_attempt(bundle_name, attempt);
+        let mut journal_record =
+            super::JournalRecord::new_direct_fat32(transaction_id, snapshot, state);
+        journal_record.artifacts.push(planned_journal_artifact(
+            vec![super::encode_os_name(bundle_name)],
+            state.destination_parent_identity,
+            super::ArtifactKind::Directory,
+        ));
+        state.direct_journal_name = Some(journal_name.clone());
+        match create_direct_journal(
+            &state.destination_parent,
+            parent_path,
+            &journal_name,
+            journal_record,
+        ) {
+            Ok(created) => {
+                journal = Some(created);
+                break;
+            }
+            Err(error)
+                if error.code == OperationFailureCode::DestinationConflict && !error.retained =>
+            {
+                // Exclusive creation leaves the existing journal untouched; try the next name.
+            }
+            Err(error) => return Err(failure(error.code, error.retained)),
+        }
+    }
+    let mut journal =
+        journal.ok_or_else(|| failure(OperationFailureCode::DestinationConflict, false))?;
+    let publication_state = Cell::new(SplitPublicationState::NotVisible);
+    let receipt_attribution = Cell::new(SplitReceiptAttribution::NotAttempted);
+    let archive_attribute_status =
+        Cell::new(None::<crate::split_finalization::SplitArchiveAttributeStatus>);
+    let mut retain_failure = |code| {
+        let mut failure = failure(code, true);
+        failure.publication_state = publication_state.get();
+        failure.receipt_attribution = receipt_attribution.get();
+        failure.archive_attribute_status = archive_attribute_status.get();
+        failure
+    };
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterJournalCreate,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+    let bundle = create_directory_exclusive(&state.destination_parent, parent_path, bundle_name)
+        .map_err(|error| {
+            retain_failure(if error.kind() == io::ErrorKind::AlreadyExists {
+                OperationFailureCode::DestinationConflict
+            } else {
+                OperationFailureCode::PublicationFailed
+            })
+        })?;
+    publication_state.set(SplitPublicationState::VisibleIncomplete);
+    milestones.push(OperationMilestone::ProvisionalOutputVisible);
+    session.record_milestone(OperationMilestone::ProvisionalOutputVisible);
+    let bundle_identity = handle_identity(&bundle)
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+    journal
+        .append(super::JournalPhase::ProvisionalOutputVisible, |record| {
+            let root_path = vec![record.staging_name_hex.clone()];
+            let root = record
+                .artifacts
+                .iter_mut()
+                .find(|artifact| artifact.relative_path_hex == root_path)
+                .expect("the reserved bundle was planned before creation");
+            root.state = super::ArtifactState::Created(directory_artifact_evidence(
+                bundle_identity,
+                &bundle,
+            ));
+            record.staging_identity = Some(super::identity_string(bundle_identity));
+        })
+        .map_err(&mut retain_failure)?;
+
+    let bundle_path = snapshot.bundle_directory.as_path();
+    sync_directory(&bundle, bundle_path)
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    sync_directory(&state.destination_parent, parent_path)
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    mount
+        .verify_child(&bundle, bundle_path)
+        .map_err(&mut retain_failure)?;
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterOuterDirectorySync,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    let canonical_name = snapshot
+        .canonical_directory
+        .file_name()
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsafePath))?;
+    let canonical_relative = vec![
+        super::encode_os_name(bundle_name),
+        super::encode_os_name(canonical_name),
+    ];
+    append_planned_journal_artifacts(
+        &mut journal,
+        vec![planned_journal_artifact(
+            canonical_relative.clone(),
+            bundle_identity,
+            super::ArtifactKind::Directory,
+        )],
+    )
+    .map_err(&mut retain_failure)?;
+    let canonical = create_directory_exclusive(&bundle, bundle_path, canonical_name)
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    let canonical_identity = handle_identity(&canonical)
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+    record_created_journal_artifact(
+        &mut journal,
+        &canonical_relative,
+        directory_artifact_evidence(canonical_identity, &canonical),
+    )
+    .map_err(&mut retain_failure)?;
+    let canonical_path = snapshot.canonical_directory.as_path();
+    mount
+        .verify_child(&canonical, canonical_path)
+        .map_err(&mut retain_failure)?;
+
+    let mut planned_files = Vec::with_capacity(snapshot.segment_lengths.len() + 1);
+    for index in 0..snapshot.segment_lengths.len() {
+        let name = planned_segment_name(snapshot, index).map_err(&mut retain_failure)?;
+        let mut relative_path = canonical_relative.clone();
+        relative_path.push(super::encode_os_name(OsStr::new(&name)));
+        planned_files.push(planned_journal_artifact(
+            relative_path,
+            canonical_identity,
+            super::ArtifactKind::RegularFile,
+        ));
+    }
+    let manifest_name = snapshot
+        .manifest_path
+        .file_name()
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsafePath))?;
+    let manifest_relative = vec![
+        super::encode_os_name(bundle_name),
+        super::encode_os_name(manifest_name),
+    ];
+    planned_files.push(planned_journal_artifact(
+        manifest_relative.clone(),
+        bundle_identity,
+        super::ArtifactKind::RegularFile,
+    ));
+    append_planned_journal_artifacts(&mut journal, planned_files).map_err(&mut retain_failure)?;
+    journal
+        .append(super::JournalPhase::Staging, |_| {})
+        .map_err(&mut retain_failure)?;
+
+    let mut source_hasher = Sha256::new();
+    let mut total_written = 0_u64;
+    let mut segments = Vec::with_capacity(snapshot.segment_lengths.len());
+    let mut segment_writers = Vec::with_capacity(snapshot.segment_lengths.len());
+    state
+        .source_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| retain_failure(OperationFailureCode::SourceChanged))?;
+    for (index, &length) in snapshot.segment_lengths.iter().enumerate() {
+        check_cancelled(session).map_err(&mut retain_failure)?;
+        mount
+            .verify_child(&canonical, canonical_path)
+            .map_err(&mut retain_failure)?;
+        let name = planned_segment_name(snapshot, index).map_err(&mut retain_failure)?;
+        let mut part = create_file_exclusive(&canonical, canonical_path, OsStr::new(&name))
+            .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+        let mut relative_path = canonical_relative.clone();
+        relative_path.push(super::encode_os_name(OsStr::new(&name)));
+        let part_identity = handle_identity(&part)
+            .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+        record_created_journal_artifact(
+            &mut journal,
+            &relative_path,
+            regular_file_artifact_evidence(part_identity, &part, 0, Sha256Digest::digest(&[])),
+        )
+        .map_err(&mut retain_failure)?;
+        let mut part_hasher = Sha256::new();
+        let mut remaining = length;
+        let mut buffer = [0_u8; super::SPLIT_IO_BUFFER_SIZE];
+        while remaining > 0 {
+            check_cancelled(session).map_err(&mut retain_failure)?;
+            mount
+                .verify_child(&canonical, canonical_path)
+                .map_err(&mut retain_failure)?;
+            let requested = usize::try_from(remaining.min(buffer.len() as u64))
+                .map_err(|_| retain_failure(OperationFailureCode::SplitSourceSizeUnsupported))?;
+            let count = state
+                .source_file
+                .read(&mut buffer[..requested])
+                .map_err(|_| retain_failure(OperationFailureCode::SourceChanged))?;
+            if count == 0 {
+                return Err(retain_failure(OperationFailureCode::SourceChanged));
+            }
+            part.write_all(&buffer[..count])
+                .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+            part_hasher.update(&buffer[..count]);
+            source_hasher.update(&buffer[..count]);
+            remaining -= count as u64;
+            total_written = total_written
+                .checked_add(count as u64)
+                .ok_or_else(|| retain_failure(OperationFailureCode::SplitSourceSizeUnsupported))?;
+            session.record_progress(total_written);
+        }
+        mount
+            .verify_child(&canonical, canonical_path)
+            .map_err(&mut retain_failure)?;
+        part.sync_all()
+            .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+        segments.push(SplitManifestSegment {
+            index: index as u8,
+            name,
+            size: length,
+            sha256: Sha256Digest::from_bytes(part_hasher.finalize().into()),
+        });
+        segment_writers.push(part);
+    }
+    let mut extra = [0_u8; 1];
+    if state
+        .source_file
+        .read(&mut extra)
+        .map_err(|_| retain_failure(OperationFailureCode::SourceChanged))?
+        != 0
+        || total_written != snapshot.source.size()
+        || Sha256Digest::from_bytes(source_hasher.finalize().into()) != state.source_sha256
+    {
+        return Err(retain_failure(OperationFailureCode::SourceChanged));
+    }
+    verify_source(state, cancellation).map_err(&mut retain_failure)?;
+
+    let manifest_bytes = encode_manifest_for_plan(snapshot, state.source_sha256, &segments)
+        .map_err(&mut retain_failure)?;
+    let manifest_sha256 = Sha256Digest::digest(&manifest_bytes);
+    verify_output_contents(
+        snapshot,
+        state.source_sha256,
+        &bundle,
+        bundle_path,
+        &canonical,
+        canonical_path,
+        &manifest_bytes,
+        &segments,
+        cancellation,
+        session,
+        false,
+        Some(&segment_writers),
+        None,
+    )
+    .map_err(&mut retain_failure)?;
+    for (segment, writer) in segments.iter().zip(&segment_writers) {
+        let file = open_file_child(&canonical, canonical_path, OsStr::new(&segment.name))
+            .map_err(|_| retain_failure(OperationFailureCode::ValidationFailed))?;
+        verify_bound_file(writer, &file, &canonical_path.join(&segment.name))
+            .map_err(&mut retain_failure)?;
+        let identity = handle_identity(&file)
+            .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+        let relative_path = vec![
+            super::encode_os_name(bundle_name),
+            super::encode_os_name(canonical_name),
+            super::encode_os_name(OsStr::new(&segment.name)),
+        ];
+        record_verified_journal_artifact(
+            &mut journal,
+            &relative_path,
+            regular_file_artifact_evidence(identity, &file, segment.size, segment.sha256),
+        )
+        .map_err(&mut retain_failure)?;
+    }
+    mount
+        .verify_child(&canonical, canonical_path)
+        .and_then(|()| mount.verify_child(&bundle, bundle_path))
+        .map_err(&mut retain_failure)?;
+    sync_directory(&canonical, canonical_path)
+        .and_then(|()| sync_directory(&bundle, bundle_path))
+        .and_then(|()| sync_directory(&state.destination_parent, parent_path))
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterSegmentsSync,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    mount
+        .verify_child(&bundle, bundle_path)
+        .map_err(&mut retain_failure)?;
+    let mut manifest_file = create_file_exclusive(&bundle, bundle_path, manifest_name)
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    let manifest_created_identity = handle_identity(&manifest_file)
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+    record_created_journal_artifact(
+        &mut journal,
+        &manifest_relative,
+        regular_file_artifact_evidence(
+            manifest_created_identity,
+            &manifest_file,
+            0,
+            Sha256Digest::digest(&[]),
+        ),
+    )
+    .map_err(&mut retain_failure)?;
+    mount
+        .verify_child(&bundle, bundle_path)
+        .map_err(&mut retain_failure)?;
+    manifest_file
+        .write_all(&manifest_bytes)
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    mount
+        .verify_child(&bundle, bundle_path)
+        .map_err(&mut retain_failure)?;
+    manifest_file
+        .sync_all()
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    mount
+        .verify_child(&bundle, bundle_path)
+        .and_then(|()| mount.verify_child(&canonical, canonical_path))
+        .map_err(&mut retain_failure)?;
+    sync_directory(&bundle, bundle_path)
+        .and_then(|()| sync_directory(&state.destination_parent, parent_path))
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    verify_output_contents(
+        snapshot,
+        state.source_sha256,
+        &bundle,
+        bundle_path,
+        &canonical,
+        canonical_path,
+        &manifest_bytes,
+        &segments,
+        cancellation,
+        session,
+        true,
+        Some(&segment_writers),
+        Some(&manifest_file),
+    )
+    .map_err(&mut retain_failure)?;
+    let manifest_identity = handle_identity(&manifest_file)
+        .ok_or_else(|| retain_failure(OperationFailureCode::UnsupportedCapability))?;
+    record_verified_journal_artifact(
+        &mut journal,
+        &manifest_relative,
+        regular_file_artifact_evidence(
+            manifest_identity,
+            &manifest_file,
+            manifest_bytes.len() as u64,
+            manifest_sha256,
+        ),
+    )
+    .map_err(&mut retain_failure)?;
+    journal
+        .append(super::JournalPhase::Verified, |record| {
+            record.manifest_sha256 = Some(manifest_sha256.to_hex());
+        })
+        .map_err(&mut retain_failure)?;
+    publication_state.set(SplitPublicationState::CompleteUnreceipted);
+    verify_source(state, cancellation).map_err(&mut retain_failure)?;
+    mount
+        .verify_parent(&state.destination_parent, parent_path)
+        .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterManifestVerification,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    if snapshot.layout == crate::split_manifest::SplitLayout::Canonical {
+        mount
+            .verify_child(&canonical, canonical_path)
+            .map_err(&mut retain_failure)?;
+        match crate::split_finalization::finalize_split_directory_with_cancellation(
+            canonical_path,
+            cancellation,
+        ) {
+            Ok(status) => archive_attribute_status.set(Some(status)),
+            Err(crate::split_finalization::CancellableSplitFinalizationError::Cancelled) => {
+                let code = check_cancelled(session)
+                    .err()
+                    .unwrap_or(OperationFailureCode::Cancelled);
+                return Err(retain_failure(code));
+            }
+            Err(crate::split_finalization::CancellableSplitFinalizationError::Finalization(
+                error,
+            )) => {
+                return Err(retain_failure(match error.code() {
+                    crate::split_finalization::SplitFinalizationErrorCode::DestinationChanged => {
+                        OperationFailureCode::DestinationChanged
+                    }
+                    _ => OperationFailureCode::ValidationFailed,
+                }));
+            }
+        }
+    }
+    mount
+        .verify_child(&canonical, canonical_path)
+        .and_then(|()| mount.verify_child(&bundle, bundle_path))
+        .map_err(&mut retain_failure)?;
+    sync_directory(&canonical, canonical_path)
+        .and_then(|()| sync_directory(&bundle, bundle_path))
+        .and_then(|()| sync_directory(&state.destination_parent, parent_path))
+        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    verify_output_contents(
+        snapshot,
+        state.source_sha256,
+        &bundle,
+        bundle_path,
+        &canonical,
+        canonical_path,
+        &manifest_bytes,
+        &segments,
+        cancellation,
+        session,
+        true,
+        None,
+        None,
+    )
+    .map_err(&mut retain_failure)?;
+    verify_source(state, cancellation).map_err(&mut retain_failure)?;
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    milestones.push(OperationMilestone::Validated);
+    session.record_milestone(OperationMilestone::Validated);
+    let cancellation_probe = || {
+        session.cancellation_requested().unwrap_or(true)
+            || cancellation.is_some_and(|handle| handle.is_cancelled())
+    };
+    let receipt_lock = acquire_direct_receipt_lock(
+        &state.destination_parent,
+        parent_path,
+        &destination_lock,
+        session,
+    )
+    .map_err(&mut retain_failure)?;
+    let previous_receipt = state
+        .trust_store
+        .lookup_for_recovery(&manifest_sha256, &cancellation_probe)
+        .map_err(|_| {
+            retain_failure(if cancellation_probe() {
+                OperationFailureCode::Cancelled
+            } else {
+                OperationFailureCode::SplitTrustUnavailable
+            })
+        })?;
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    receipt_lock
+        .validate(&state.destination_parent, &destination_lock, parent_path)
+        .map_err(&mut retain_failure)?;
+    destination_lock
+        .validate(
+            &state.destination_parent,
+            state.destination_parent_identity,
+            parent_path,
+        )
+        .map_err(&mut retain_failure)?;
+    if let Some(receipt) = previous_receipt.as_ref()
+        && !receipt.is_revoked()
+        && receipt.source_size_bytes() == snapshot.source.size()
+        && *receipt.source_sha256() == state.source_sha256
+        && *receipt.manifest_sha256() == manifest_sha256
+    {
+        check_cancelled(session).map_err(&mut retain_failure)?;
+        verify_source(state, cancellation).map_err(&mut retain_failure)?;
+        verify_output_contents(
+            snapshot,
+            state.source_sha256,
+            &bundle,
+            bundle_path,
+            &canonical,
+            canonical_path,
+            &manifest_bytes,
+            &segments,
+            cancellation,
+            session,
+            true,
+            Some(&segment_writers),
+            Some(&manifest_file),
+        )
+        .map_err(&mut retain_failure)?;
+        receipt_lock
+            .validate(&state.destination_parent, &destination_lock, parent_path)
+            .map_err(&mut retain_failure)?;
+        destination_lock
+            .validate(
+                &state.destination_parent,
+                state.destination_parent_identity,
+                parent_path,
+            )
+            .map_err(&mut retain_failure)?;
+        mount
+            .verify_parent(&state.destination_parent, parent_path)
+            .map_err(&mut retain_failure)?;
+        #[cfg(test)]
+        if direct_test_interruption_requested(
+            state,
+            super::SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion,
+        ) {
+            let _ = session.cancel();
+        }
+        check_cancelled(session).map_err(&mut retain_failure)?;
+        journal
+            .append(super::JournalPhase::Completed, |_| {})
+            .map_err(&mut retain_failure)?;
+        publication_state.set(SplitPublicationState::SourceBackedQualified);
+        receipt_attribution.set(SplitReceiptAttribution::ExistingActiveReceipt);
+        #[cfg(test)]
+        if direct_test_interruption_requested(
+            state,
+            super::SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion,
+        ) {
+            let _ = session.cancel();
+        }
+        if !session.begin_completion().map_err(|code| DirectFailure {
+            code,
+            receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+            publication_state: SplitPublicationState::SourceBackedQualified,
+            receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+            archive_attribute_status: archive_attribute_status.get(),
+            journal_created: true,
+        })? {
+            return Err(DirectFailure {
+                code: OperationFailureCode::Cancelled,
+                receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+                publication_state: SplitPublicationState::SourceBackedQualified,
+                receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+                archive_attribute_status: archive_attribute_status.get(),
+                journal_created: true,
+            });
+        }
+        return Ok(DirectSuccess {
+            outcome: OperationOutcome::SplitCreated,
+            receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+            publication_state: SplitPublicationState::SourceBackedQualified,
+            receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+            archive_attribute_status: archive_attribute_status.get(),
+            journal_created: true,
+        });
+    }
+
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    verify_source(state, cancellation).map_err(&mut retain_failure)?;
+    verify_output_contents(
+        snapshot,
+        state.source_sha256,
+        &bundle,
+        bundle_path,
+        &canonical,
+        canonical_path,
+        &manifest_bytes,
+        &segments,
+        cancellation,
+        session,
+        true,
+        Some(&segment_writers),
+        Some(&manifest_file),
+    )
+    .map_err(&mut retain_failure)?;
+    receipt_lock
+        .validate(&state.destination_parent, &destination_lock, parent_path)
+        .map_err(&mut retain_failure)?;
+    destination_lock
+        .validate(
+            &state.destination_parent,
+            state.destination_parent_identity,
+            parent_path,
+        )
+        .map_err(&mut retain_failure)?;
+    mount
+        .verify_parent(&state.destination_parent, parent_path)
+        .map_err(&mut retain_failure)?;
+    check_cancelled(session).map_err(&mut retain_failure)?;
+    if !session
+        .begin_receipt_commit()
+        .map_err(&mut retain_failure)?
+    {
+        return Err(retain_failure(OperationFailureCode::Cancelled));
+    }
+    journal
+        .append(super::JournalPhase::ReceiptCommitStarted, |_| {})
+        .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted,
+    ) {
+        return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+
+    let predecessor = previous_receipt
+        .as_ref()
+        .map_or(0, |receipt| receipt.predecessor_revision());
+    let receipt =
+        SplitTrustReceipt::new(manifest_sha256, snapshot.source.size(), state.source_sha256)
+            .with_predecessor_revision(predecessor);
+    let mut receipt_state = SplitReceiptCommitState::Uncertain;
+    let mut commit_failure = None;
+    let mut committed = false;
+    receipt_attribution.set(SplitReceiptAttribution::Uncertain);
+    publication_state.set(SplitPublicationState::ReceiptUncertain);
+    let commit_result = state.trust_store.issue_with_commit_state(
+        receipt,
+        &mut |issue_result, receipt_lookup, locked_store, serialized| {
+            receipt_state = match receipt_lookup {
+                Ok(Some(receipt))
+                    if !receipt.is_revoked()
+                        && receipt.source_size_bytes() == snapshot.source.size()
+                        && *receipt.source_sha256() == state.source_sha256
+                        && *receipt.manifest_sha256() == manifest_sha256 =>
+                {
+                    SplitReceiptCommitState::ConfirmedCommitted
+                }
+                _ => SplitReceiptCommitState::Uncertain,
+            };
+            if receipt_state == SplitReceiptCommitState::ConfirmedCommitted {
+                receipt_attribution.set(SplitReceiptAttribution::ConfirmedAfterIssueAttempt);
+            }
+            if !serialized || locked_store.is_none() {
+                receipt_state = SplitReceiptCommitState::Uncertain;
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            if receipt_state != SplitReceiptCommitState::ConfirmedCommitted {
+                commit_failure = Some(if issue_result.is_err() {
+                    OperationFailureCode::SplitTrustUnavailable
+                } else {
+                    OperationFailureCode::PublicationUncertain
+                });
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            if verify_output_contents(
+                snapshot,
+                state.source_sha256,
+                &bundle,
+                bundle_path,
+                &canonical,
+                canonical_path,
+                &manifest_bytes,
+                &segments,
+                None,
+                session,
+                true,
+                Some(&segment_writers),
+                Some(&manifest_file),
+            )
+            .is_err()
+            {
+                receipt_state = SplitReceiptCommitState::Uncertain;
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            if receipt_lock
+                .validate(&state.destination_parent, &destination_lock, parent_path)
+                .is_err()
+                || destination_lock
+                    .validate(
+                        &state.destination_parent,
+                        state.destination_parent_identity,
+                        parent_path,
+                    )
+                    .is_err()
+            {
+                receipt_state = SplitReceiptCommitState::Uncertain;
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            #[cfg(test)]
+            let journal_append_failed = direct_test_interruption_requested(
+                state,
+                super::SplitTestFailpoint::DirectFailJournalAfterReceiptConfirmed,
+            );
+            #[cfg(not(test))]
+            let journal_append_failed = false;
+            if journal_append_failed
+                || journal
+                    .append(super::JournalPhase::ReceiptCommitted, |_| {})
+                    .and_then(|()| journal.append(super::JournalPhase::Completed, |_| {}))
+                    .is_err()
+            {
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            committed = true;
+            Ok(())
+        },
+    );
+    if !committed || commit_result.is_err() {
+        let mut failure = DirectFailure {
+            code: commit_failure.unwrap_or(OperationFailureCode::PublicationUncertain),
+            receipt_state,
+            publication_state: publication_state.get(),
+            receipt_attribution: receipt_attribution.get(),
+            archive_attribute_status: archive_attribute_status.get(),
+            journal_created: true,
+        };
+        if receipt_state != SplitReceiptCommitState::ConfirmedCommitted {
+            failure.publication_state = SplitPublicationState::ReceiptUncertain;
+            failure.receipt_attribution = SplitReceiptAttribution::Uncertain;
+        }
+        return Err(failure);
+    }
+    publication_state.set(SplitPublicationState::SourceBackedQualified);
+    milestones.push(OperationMilestone::ReceiptCommitted);
+    session.record_milestone(OperationMilestone::ReceiptCommitted);
+    Ok(DirectSuccess {
+        outcome: OperationOutcome::SplitCreated,
+        receipt_state,
+        publication_state: publication_state.get(),
+        receipt_attribution: receipt_attribution.get(),
+        archive_attribute_status: archive_attribute_status.get(),
+        journal_created: true,
+    })
+}
+
+fn failure(code: OperationFailureCode, journal_created: bool) -> DirectFailure {
+    DirectFailure {
+        code,
+        receipt_state: SplitReceiptCommitState::NotAttempted,
+        publication_state: SplitPublicationState::NotVisible,
+        receipt_attribution: SplitReceiptAttribution::NotAttempted,
+        archive_attribute_status: None,
+        journal_created,
+    }
+}
+
+#[cfg(test)]
+fn direct_test_interruption_requested(
+    state: &super::SplitPlanState<'_>,
+    failpoint: super::SplitTestFailpoint,
+) -> bool {
+    state.test_failpoint == Some(failpoint)
+}
+
+fn classify_existing_destination(
+    policy: super::ConflictPolicy,
+    matches_source: bool,
+    contains_qualified_set: bool,
+) -> Result<OperationOutcome, OperationFailureCode> {
+    if matches_source {
+        return Ok(OperationOutcome::AlreadyUpToDate);
+    }
+    match policy {
+        super::ConflictPolicy::Skip if contains_qualified_set => Ok(OperationOutcome::Skipped),
+        super::ConflictPolicy::Replace => Err(OperationFailureCode::SplitReplacementUnsupported),
+        super::ConflictPolicy::Fail | super::ConflictPolicy::Skip => {
+            Err(OperationFailureCode::DestinationConflict)
+        }
+    }
+}
+
+fn direct_failure_result(
+    failure: DirectFailure,
+    milestones: Vec<OperationMilestone>,
+    output: SplitOutputPaths,
+    artifacts: Vec<OperationArtifact>,
+    retained_storage_unknown: bool,
+) -> OperationResult {
+    OperationResult::split_failure(
+        failure.code,
+        milestones,
+        output,
+        failure.receipt_state,
+        false,
+        retained_storage_unknown,
+        artifacts,
+    )
+    .with_direct_split_state(failure.publication_state, failure.receipt_attribution)
+    .with_split_archive_attribute_status(failure.archive_attribute_status)
+}
+
+fn artifact_inventory_is_uncertain(
+    artifact: &super::JournalArtifact,
+    path_identity_matches: Option<bool>,
+    path_identity_present: bool,
+    parent_identity_matches: Option<bool>,
+) -> bool {
+    if parent_identity_matches != Some(true) {
+        return true;
+    }
+    match artifact.state {
+        super::ArtifactState::Planned => path_identity_present,
+        super::ArtifactState::Created(_) | super::ArtifactState::Verified(_) => {
+            path_identity_matches != Some(true)
+        }
+    }
+}
+
+fn collect_direct_artifacts(
+    plan: &SplitPlan<'_>,
+    publication_state: SplitPublicationState,
+) -> (Vec<OperationArtifact>, bool) {
+    let snapshot = &plan.snapshot;
+    let state = &plan.state;
+    let Some(parent_path) = snapshot.bundle_directory.parent() else {
+        return (Vec::new(), true);
+    };
+    let Some(bundle_name) = snapshot.bundle_directory.file_name() else {
+        return (Vec::new(), true);
+    };
+    let Some(journal_name) = state.direct_journal_name.as_deref() else {
+        return (Vec::new(), true);
+    };
+    let journal_path = parent_path.join(journal_name);
+    let Ok(journal) =
+        open_direct_journal_writer(&state.destination_parent, parent_path, journal_name)
+    else {
+        return collect_untrusted_direct_artifacts(plan, parent_path, journal_name);
+    };
+    if journal.record.publication_kind != super::JournalPublicationKind::DirectFat32 {
+        return collect_untrusted_direct_artifacts(plan, parent_path, journal_name);
+    }
+
+    let qualified = publication_state == SplitPublicationState::SourceBackedQualified;
+    let parent_path_identity = crate::file_identity::path_identity(parent_path);
+    let mut artifacts = Vec::with_capacity(journal.record.artifacts.len() + 8);
+    let mut unknown = false;
+    let journal_identity = handle_identity(&journal.file);
+    let journal_path_identity = crate::file_identity::path_identity(&journal_path);
+    let journal_matches = journal_identity
+        .zip(journal_path_identity)
+        .map(|(recorded, current)| recorded == current);
+    let journal_metadata = journal.file.metadata().ok();
+    let journal_parent_matches =
+        parent_path_identity.map(|current| current == state.destination_parent_identity);
+    let journal_retained = journal_matches == Some(true);
+    if journal_matches != Some(true) || journal_parent_matches != Some(true) {
+        unknown = true;
+    }
+    artifacts.push(OperationArtifact::from_split_inventory(
+        SplitArtifactInventoryRecord {
+            artifact_id: 0,
+            parent_artifact_id: None,
+            relative_name: std::path::PathBuf::from(journal_name),
+            parent_identity: Some(state.destination_parent_identity),
+            parent_identity_matches: journal_parent_matches,
+            role: if journal_matches == Some(true) {
+                OperationArtifactRole::SplitTransactionJournal
+            } else {
+                OperationArtifactRole::UncertainEntry
+            },
+            path: journal_path,
+            identity: journal_identity,
+            length: journal_matches
+                .filter(|matches| *matches)
+                .and_then(|_| journal_metadata.as_ref().map(|metadata| metadata.len())),
+            sha256: None,
+            recorded_length: journal_metadata.as_ref().map(|metadata| metadata.len()),
+            recorded_sha256: None,
+            path_identity_matches: journal_matches,
+            path_identity: journal_path_identity,
+            path_length: None,
+            retained: journal_retained,
+        },
+    ));
+
+    let mut artifact_ids = std::collections::HashMap::<Vec<String>, u64>::new();
+    for (index, artifact) in journal.record.artifacts.iter().enumerate() {
+        let Some(components) = artifact
+            .relative_path_hex
+            .iter()
+            .map(|component| super::decode_os_name(component))
+            .collect::<Option<Vec<_>>>()
+        else {
+            unknown = true;
+            continue;
+        };
+        let mut path = parent_path.to_path_buf();
+        for component in &components {
+            path.push(component);
+        }
+        let relative_name = components
+            .last()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let recorded_parent = super::parse_identity(&artifact.parent_identity);
+        let parent_identity_matches = path
+            .parent()
+            .and_then(crate::file_identity::path_identity)
+            .zip(recorded_parent)
+            .map(|(current, expected)| current == expected);
+        let evidence = match &artifact.state {
+            super::ArtifactState::Planned => None,
+            super::ArtifactState::Created(evidence) | super::ArtifactState::Verified(evidence) => {
+                Some(evidence)
+            }
+        };
+        let recorded_identity =
+            evidence.and_then(|evidence| super::parse_identity(&evidence.identity));
+        let path_identity = crate::file_identity::path_identity(&path);
+        let path_identity_matches = recorded_identity
+            .zip(path_identity)
+            .map(|(recorded, current)| recorded == current);
+        let metadata = fs::symlink_metadata(&path).ok();
+        let current_length = metadata
+            .as_ref()
+            .filter(|metadata| metadata.file_type().is_file())
+            .map(|metadata| metadata.len());
+        let id = index as u64 + 1;
+        let parent_components = artifact.relative_path_hex
+            [..artifact.relative_path_hex.len().saturating_sub(1)]
+            .to_vec();
+        let parent_artifact_id = artifact_ids.get(&parent_components).copied();
+        artifact_ids.insert(artifact.relative_path_hex.clone(), id);
+        let is_root = components.len() == 1;
+        let owned_match = path_identity_matches == Some(true);
+        let role = if owned_match {
+            if qualified {
+                OperationArtifactRole::PublishedDestination
+            } else if is_root || artifact.kind == super::ArtifactKind::Directory {
+                OperationArtifactRole::ProvisionalDestination
+            } else {
+                OperationArtifactRole::StagedOutput
+            }
+        } else {
+            OperationArtifactRole::UncertainEntry
+        };
+        let artifact_retained = !qualified && path_identity.is_some();
+        if artifact_inventory_is_uncertain(
+            artifact,
+            path_identity_matches,
+            path_identity.is_some(),
+            parent_identity_matches,
+        ) {
+            unknown = true;
+        }
+        let recorded_length = evidence.and_then(|evidence| evidence.length);
+        let recorded_sha256 = evidence
+            .and_then(|evidence| evidence.sha256.as_deref())
+            .and_then(|digest| Sha256Digest::parse_hex(digest).ok());
+        artifacts.push(OperationArtifact::from_split_inventory(
+            SplitArtifactInventoryRecord {
+                artifact_id: id,
+                parent_artifact_id,
+                relative_name,
+                parent_identity: recorded_parent,
+                parent_identity_matches,
+                role,
+                path,
+                identity: recorded_identity,
+                length: if owned_match { current_length } else { None },
+                sha256: None,
+                recorded_length,
+                recorded_sha256,
+                path_identity_matches,
+                path_identity,
+                path_length: current_length,
+                retained: artifact_retained,
+            },
+        ));
+    }
+
+    let (expected_children, malformed_paths) = expected_direct_children(&journal.record.artifacts);
+    unknown |= malformed_paths;
+    let mut next_artifact_id = journal.record.artifacts.len() as u64 + 1;
+    let bundle_relative = vec![super::encode_os_name(bundle_name)];
+    if fs::symlink_metadata(&snapshot.bundle_directory).is_ok() {
+        let expected_identity =
+            journal_artifact_identity(&journal.record.artifacts, &bundle_relative);
+        match (
+            expected_identity,
+            open_directory_at(
+                &state.destination_parent,
+                bundle_name,
+                &snapshot.bundle_directory,
+            ),
+        ) {
+            (Some(expected), Ok(bundle)) if handle_identity(&bundle) == Some(expected) => {
+                let names = expected_children
+                    .get(&bundle_relative)
+                    .cloned()
+                    .unwrap_or_default();
+                let parent_artifact_id = artifact_ids.get(&bundle_relative).copied();
+                unknown |= append_unexpected_children(
+                    &bundle,
+                    &snapshot.bundle_directory,
+                    expected,
+                    parent_artifact_id,
+                    &names,
+                    &mut artifacts,
+                    &mut next_artifact_id,
+                );
+
+                if let (Some(canonical_name), Some(canonical_path)) = (
+                    snapshot.canonical_directory.file_name(),
+                    Some(snapshot.canonical_directory.as_path()),
+                ) {
+                    let canonical_relative = vec![
+                        super::encode_os_name(bundle_name),
+                        super::encode_os_name(canonical_name),
+                    ];
+                    if fs::symlink_metadata(canonical_path).is_ok() {
+                        let canonical_identity = journal_artifact_identity(
+                            &journal.record.artifacts,
+                            &canonical_relative,
+                        );
+                        match (
+                            canonical_identity,
+                            open_directory_at(&bundle, canonical_name, canonical_path),
+                        ) {
+                            (Some(expected), Ok(canonical))
+                                if handle_identity(&canonical) == Some(expected) =>
+                            {
+                                let names = expected_children
+                                    .get(&canonical_relative)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let parent_artifact_id =
+                                    artifact_ids.get(&canonical_relative).copied();
+                                unknown |= append_unexpected_children(
+                                    &canonical,
+                                    canonical_path,
+                                    expected,
+                                    parent_artifact_id,
+                                    &names,
+                                    &mut artifacts,
+                                    &mut next_artifact_id,
+                                );
+                            }
+                            _ => unknown = true,
+                        }
+                    }
+                }
+            }
+            _ => unknown = true,
+        }
+    }
+    (artifacts, unknown)
+}
+
+fn expected_direct_children(
+    journal_artifacts: &[super::JournalArtifact],
+) -> (
+    std::collections::HashMap<Vec<String>, std::collections::HashSet<std::ffi::OsString>>,
+    bool,
+) {
+    let mut children = std::collections::HashMap::new();
+    let mut unknown = false;
+    for artifact in journal_artifacts {
+        let Some(name_hex) = artifact.relative_path_hex.last() else {
+            unknown = true;
+            continue;
+        };
+        let Some(name) = super::decode_os_name(name_hex) else {
+            unknown = true;
+            continue;
+        };
+        let parent = artifact.relative_path_hex[..artifact.relative_path_hex.len() - 1].to_vec();
+        children
+            .entry(parent)
+            .or_insert_with(std::collections::HashSet::new)
+            .insert(name);
+    }
+    (children, unknown)
+}
+
+fn journal_artifact_identity(
+    journal_artifacts: &[super::JournalArtifact],
+    relative_path: &[String],
+) -> Option<FileIdentity> {
+    journal_artifacts
+        .iter()
+        .find(|artifact| artifact.relative_path_hex == relative_path)
+        .and_then(|artifact| match &artifact.state {
+            super::ArtifactState::Planned => None,
+            super::ArtifactState::Created(evidence) | super::ArtifactState::Verified(evidence) => {
+                super::parse_identity(&evidence.identity)
+            }
+        })
+}
+
+fn append_unexpected_children(
+    directory: &File,
+    directory_path: &Path,
+    expected_identity: FileIdentity,
+    parent_artifact_id: Option<u64>,
+    expected_names: &std::collections::HashSet<std::ffi::OsString>,
+    artifacts: &mut Vec<OperationArtifact>,
+    next_artifact_id: &mut u64,
+) -> bool {
+    if handle_identity(directory) != Some(expected_identity)
+        || crate::file_identity::path_identity(directory_path) != Some(expected_identity)
+    {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(directory_path) else {
+        return true;
+    };
+    let mut unknown = false;
+    for (index, entry) in entries.enumerate() {
+        if index == MAX_DIRECT_INVENTORY_ENTRIES {
+            unknown = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            unknown = true;
+            continue;
+        };
+        let name = entry.file_name();
+        if expected_names.contains(&name) {
+            continue;
+        }
+        let path = directory_path.join(&name);
+        append_uncertain_path_artifact(
+            artifacts,
+            *next_artifact_id,
+            parent_artifact_id,
+            &name,
+            directory_path,
+            expected_identity,
+            path,
+        );
+        *next_artifact_id = next_artifact_id.saturating_add(1);
+        unknown = true;
+    }
+    unknown
+        || handle_identity(directory) != Some(expected_identity)
+        || crate::file_identity::path_identity(directory_path) != Some(expected_identity)
+}
+
+fn append_uncertain_path_artifact(
+    artifacts: &mut Vec<OperationArtifact>,
+    artifact_id: u64,
+    parent_artifact_id: Option<u64>,
+    relative_name: &OsStr,
+    parent_path: &Path,
+    parent_identity: FileIdentity,
+    path: std::path::PathBuf,
+) -> (bool, Option<FileIdentity>, bool) {
+    let parent_identity_matches =
+        crate::file_identity::path_identity(parent_path).map(|current| current == parent_identity);
+    let metadata = fs::symlink_metadata(&path).ok();
+    let path_identity = crate::file_identity::path_identity(&path);
+    let is_directory = metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink());
+    let retained = metadata.is_some();
+    artifacts.push(OperationArtifact::from_split_inventory(
+        SplitArtifactInventoryRecord {
+            artifact_id,
+            parent_artifact_id,
+            relative_name: std::path::PathBuf::from(relative_name),
+            parent_identity: Some(parent_identity),
+            parent_identity_matches,
+            role: OperationArtifactRole::UncertainEntry,
+            path,
+            identity: None,
+            length: None,
+            sha256: None,
+            recorded_length: None,
+            recorded_sha256: None,
+            path_identity_matches: None,
+            path_identity,
+            path_length: metadata
+                .as_ref()
+                .filter(|metadata| metadata.file_type().is_file())
+                .map(|metadata| metadata.len()),
+            retained,
+        },
+    ));
+    (retained, path_identity, is_directory)
+}
+
+fn collect_untrusted_direct_artifacts(
+    plan: &SplitPlan<'_>,
+    parent_path: &Path,
+    journal_name: &OsStr,
+) -> (Vec<OperationArtifact>, bool) {
+    let snapshot = &plan.snapshot;
+    let state = &plan.state;
+    let mut artifacts = Vec::new();
+    let parent_path_identity = crate::file_identity::path_identity(parent_path);
+    let parent_identity_matches = handle_identity(&state.destination_parent)
+        .zip(parent_path_identity)
+        .map(|(handle, path)| {
+            handle == state.destination_parent_identity && path == state.destination_parent_identity
+        });
+    append_uncertain_path_artifact(
+        &mut artifacts,
+        0,
+        None,
+        journal_name,
+        parent_path,
+        state.destination_parent_identity,
+        parent_path.join(journal_name),
+    );
+    let Some(bundle_name) = snapshot.bundle_directory.file_name() else {
+        return (artifacts, true);
+    };
+    let (bundle_retained, bundle_path_identity, bundle_is_directory) =
+        append_uncertain_path_artifact(
+            &mut artifacts,
+            1,
+            None,
+            bundle_name,
+            parent_path,
+            state.destination_parent_identity,
+            snapshot.bundle_directory.clone(),
+        );
+    let mut next_artifact_id = 2;
+    if parent_identity_matches == Some(true)
+        && bundle_retained
+        && bundle_is_directory
+        && let Ok(bundle) = open_directory_at(
+            &state.destination_parent,
+            bundle_name,
+            &snapshot.bundle_directory,
+        )
+        && handle_identity(&bundle) == bundle_path_identity
+    {
+        let no_expected_children = std::collections::HashSet::new();
+        append_unexpected_children(
+            &bundle,
+            &snapshot.bundle_directory,
+            handle_identity(&bundle).unwrap_or(state.destination_parent_identity),
+            Some(1),
+            &no_expected_children,
+            &mut artifacts,
+            &mut next_artifact_id,
+        );
+        if let Some(canonical_name) = snapshot.canonical_directory.file_name()
+            && let Some(canonical_artifact) = artifacts
+                .iter()
+                .find(|artifact| artifact.path() == snapshot.canonical_directory)
+        {
+            let canonical_id = canonical_artifact.artifact_id();
+            let canonical_identity = canonical_artifact
+                .path_device()
+                .zip(canonical_artifact.path_inode())
+                .map(|(device, inode)| FileIdentity::from_parts(device, inode));
+            if let (Some(expected), Ok(canonical)) = (
+                canonical_identity,
+                open_directory_at(&bundle, canonical_name, &snapshot.canonical_directory),
+            ) && handle_identity(&canonical) == Some(expected)
+            {
+                append_unexpected_children(
+                    &canonical,
+                    &snapshot.canonical_directory,
+                    expected,
+                    Some(canonical_id),
+                    &no_expected_children,
+                    &mut artifacts,
+                    &mut next_artifact_id,
+                );
+            }
+        }
+    }
+    (artifacts, true)
+}
+
+fn check_cancelled(session: &OperationSession) -> Result<(), OperationFailureCode> {
+    if session.cancellation_requested()? {
+        session.record_observed_cancellation();
+        Err(OperationFailureCode::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn direct_transaction_names(destination_name: &OsStr) -> (String, std::ffi::OsString) {
+    direct_transaction_names_for_attempt(destination_name, 0)
+}
+
+fn direct_transaction_names_for_attempt(
+    destination_name: &OsStr,
+    attempt: u64,
+) -> (String, std::ffi::OsString) {
+    let encoded = super::encode_os_name(destination_name);
+    let suffix = Sha256Digest::digest(encoded.as_bytes()).to_hex();
+    let transaction_id = if attempt == 0 {
+        format!("direct-{suffix}")
+    } else {
+        format!("direct-{suffix}-{attempt}")
+    };
+    let journal_name = format!(".nscb-split-{transaction_id}.journal").into();
+    (transaction_id, journal_name)
+}
+
+fn create_direct_journal(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+    mut record: super::JournalRecord,
+) -> Result<super::JournalWriter, DirectJournalCreationFailure> {
+    let journal_parent =
+        journal_parent_for_sync(parent, parent_path).map_err(|_| DirectJournalCreationFailure {
+            code: OperationFailureCode::WriteFailed,
+            retained: false,
+        })?;
+    let mut file = create_file_exclusive(parent, parent_path, name).map_err(|error| {
+        DirectJournalCreationFailure {
+            code: if error.kind() == io::ErrorKind::AlreadyExists {
+                OperationFailureCode::DestinationConflict
+            } else {
+                OperationFailureCode::WriteFailed
+            },
+            retained: false,
+        }
+    })?;
+    let metadata = file.metadata().map_err(|_| DirectJournalCreationFailure {
+        code: OperationFailureCode::WriteFailed,
+        retained: true,
+    })?;
+    // FAT may assign a new identity when the journal's first data cluster is allocated.
+    // Sync an unbound Prepared record, then append a bound Prepared record before returning.
+    record.journal_identity = None;
+    record.journal_mode = Some(artifact_mode(&metadata));
+    if !super::journal_record_is_valid(&record) {
+        return Err(DirectJournalCreationFailure {
+            code: OperationFailureCode::WriteFailed,
+            retained: true,
+        });
+    }
+    let mut encoded = serde_json::to_vec(&record).map_err(|_| DirectJournalCreationFailure {
+        code: OperationFailureCode::WriteFailed,
+        retained: true,
+    })?;
+    encoded.push(b'\n');
+    if encoded.len() > super::MAX_SPLIT_JOURNAL_BYTES {
+        return Err(DirectJournalCreationFailure {
+            code: OperationFailureCode::ResourceLimitExceeded,
+            retained: true,
+        });
+    }
+    file.write_all(&encoded)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| sync_directory(parent, parent_path))
+        .map_err(|_| DirectJournalCreationFailure {
+            code: OperationFailureCode::WriteFailed,
+            retained: true,
+        })?;
+    let identity = match (
+        handle_identity(&file),
+        crate::file_identity::path_identity(&parent_path.join(name)),
+    ) {
+        (Some(descriptor), Some(path)) if descriptor == path => descriptor,
+        _ => {
+            return Err(DirectJournalCreationFailure {
+                code: OperationFailureCode::UnsupportedCapability,
+                retained: true,
+            });
+        }
+    };
+    record.journal_identity = Some(super::identity_string(identity));
+    if !super::journal_record_is_valid(&record) {
+        return Err(DirectJournalCreationFailure {
+            code: OperationFailureCode::WriteFailed,
+            retained: true,
+        });
+    }
+    let mut journal = super::JournalWriter {
+        file,
+        parent: journal_parent,
+        record,
+        poisoned: false,
+    };
+    journal
+        .append(super::JournalPhase::Prepared, |_| {})
+        .map_err(|code| DirectJournalCreationFailure {
+            code,
+            retained: true,
+        })?;
+    Ok(journal)
+}
+
+fn planned_journal_artifact(
+    relative_path_hex: Vec<String>,
+    parent_identity: FileIdentity,
+    kind: super::ArtifactKind,
+) -> super::JournalArtifact {
+    super::JournalArtifact {
+        relative_path_hex,
+        parent_identity: super::identity_string(parent_identity),
+        kind,
+        state: super::ArtifactState::Planned,
+    }
+}
+
+fn append_planned_journal_artifacts(
+    journal: &mut super::JournalWriter,
+    artifacts: Vec<super::JournalArtifact>,
+) -> Result<(), OperationFailureCode> {
+    let phase = journal.record.phase;
+    journal.append(phase, |record| record.artifacts.extend(artifacts))
+}
+
+fn record_created_journal_artifact(
+    journal: &mut super::JournalWriter,
+    relative_path: &[String],
+    evidence: super::ArtifactEvidence,
+) -> Result<(), OperationFailureCode> {
+    let phase = journal.record.phase;
+    journal.append(phase, |record| {
+        let artifact = record
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.relative_path_hex == relative_path)
+            .expect("created artifact was planned before creation");
+        artifact.state = super::ArtifactState::Created(evidence);
+    })
+}
+
+fn record_verified_journal_artifact(
+    journal: &mut super::JournalWriter,
+    relative_path: &[String],
+    evidence: super::ArtifactEvidence,
+) -> Result<(), OperationFailureCode> {
+    let phase = journal.record.phase;
+    journal.append(phase, |record| {
+        let artifact = record
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.relative_path_hex == relative_path)
+            .expect("verified artifact was planned before creation");
+        artifact.state = super::ArtifactState::Verified(evidence);
+    })
+}
+
+fn directory_artifact_evidence(identity: FileIdentity, file: &File) -> super::ArtifactEvidence {
+    let metadata = file.metadata().expect("open directory has metadata");
+    super::ArtifactEvidence {
+        identity: super::identity_string(identity),
+        mode: artifact_mode(&metadata),
+        link_count: None,
+        length: None,
+        sha256: None,
+        change_seconds: None,
+        change_nanoseconds: None,
+    }
+}
+
+fn regular_file_artifact_evidence(
+    identity: FileIdentity,
+    file: &File,
+    length: u64,
+    sha256: Sha256Digest,
+) -> super::ArtifactEvidence {
+    let metadata = file.metadata().expect("open file has metadata");
+    super::ArtifactEvidence {
+        identity: super::identity_string(identity),
+        mode: artifact_mode(&metadata),
+        link_count: link_count(file),
+        length: Some(length),
+        sha256: Some(sha256.to_hex()),
+        change_seconds: Some(0),
+        change_nanoseconds: Some(0),
+    }
+}
+
+#[cfg(unix)]
+fn artifact_mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.mode() & 0o7777
+}
+
+#[cfg(windows)]
+fn artifact_mode(_metadata: &fs::Metadata) -> u32 {
+    0
+}
+
+fn planned_segment_name(
+    snapshot: &super::SplitPlanSnapshot,
+    index: usize,
+) -> Result<String, OperationFailureCode> {
+    if snapshot.layout == crate::split_manifest::SplitLayout::Canonical {
+        Ok(format!("{index:02}"))
+    } else {
+        snapshot
+            .segment_names
+            .get(index)
+            .cloned()
+            .ok_or(OperationFailureCode::ValidationFailed)
+    }
+}
+
+fn encode_manifest_for_plan(
+    snapshot: &super::SplitPlanSnapshot,
+    source_sha256: Sha256Digest,
+    segments: &[SplitManifestSegment],
+) -> Result<Vec<u8>, OperationFailureCode> {
+    match snapshot.layout {
+        crate::split_manifest::SplitLayout::Canonical => {
+            encode_manifest(snapshot.source.size(), source_sha256, segments)
+        }
+        layout => encode_legacy_manifest(layout, snapshot.source.size(), source_sha256, segments),
+    }
+    .map_err(|_| OperationFailureCode::ValidationFailed)
+}
+
+fn verify_source(
+    state: &mut super::SplitPlanState<'_>,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<(), OperationFailureCode> {
+    let before = state
+        .source_file
+        .metadata()
+        .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+    if handle_identity(&state.source_file) != Some(state.source_identity)
+        || crate::file_identity::file_snapshot(&before, handle_identity(&state.source_file))
+            != state.source_snapshot
+        || handle_identity(&state.source_parent) != Some(state.source_parent_identity)
+        || crate::file_identity::path_identity(&state.source_parent_path)
+            != Some(state.source_parent_identity)
+        || crate::file_identity::path_identity(&state.source_parent_path.join(&state.source_name))
+            != Some(state.source_identity)
+    {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+
+    state
+        .source_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+    let mut hasher = Sha256::new();
+    let mut size = 0_u64;
+    let mut buffer = [0_u8; super::SPLIT_IO_BUFFER_SIZE];
+    loop {
+        if cancellation.is_some_and(|handle| handle.is_cancelled()) {
+            return Err(OperationFailureCode::Cancelled);
+        }
+        let count = state
+            .source_file
+            .read(&mut buffer)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        size = size
+            .checked_add(count as u64)
+            .ok_or(OperationFailureCode::SplitSourceSizeUnsupported)?;
+    }
+    let after = state
+        .source_file
+        .metadata()
+        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    if size != state.source_snapshot.len
+        || Sha256Digest::from_bytes(hasher.finalize().into()) != state.source_sha256
+        || crate::file_identity::file_snapshot(&after, handle_identity(&state.source_file))
+            != state.source_snapshot
+        || crate::file_identity::path_identity(&state.source_parent_path.join(&state.source_name))
+            != Some(state.source_identity)
+    {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+    Ok(())
+}
+
+fn verify_existing_bundle(
+    snapshot: &super::SplitPlanSnapshot,
+    state: &mut super::SplitPlanState<'_>,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<bool, OperationFailureCode> {
+    let bundle = match open_plan_directory(&snapshot.bundle_directory) {
+        Ok(bundle) => bundle,
+        Err(_) => return Ok(false),
+    };
+    let bundle_identity =
+        handle_identity(&bundle).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if state
+        .destination_identity
+        .is_some_and(|planned| planned != bundle_identity)
+        || crate::file_identity::path_identity(&snapshot.bundle_directory) != Some(bundle_identity)
+    {
+        return Ok(false);
+    }
+    let parent_path = snapshot
+        .bundle_directory
+        .parent()
+        .ok_or(OperationFailureCode::UnsafePath)?;
+    let Some(mount) = state.fat32_mount_identity else {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    };
+    mount.verify_parent(&state.destination_parent, parent_path)?;
+    mount.verify_child(&bundle, snapshot.bundle_directory.as_path())?;
+
+    let canonical_name = snapshot
+        .canonical_directory
+        .file_name()
+        .ok_or(OperationFailureCode::UnsafePath)?;
+    let bundle_path = snapshot.bundle_directory.as_path();
+    let canonical = match open_child_directory(&bundle, bundle_path, canonical_name) {
+        Ok(canonical) => canonical,
+        Err(_) => return Ok(false),
+    };
+    let canonical_path = snapshot.canonical_directory.as_path();
+    mount.verify_child(&canonical, canonical_path)?;
+    let manifest_name = snapshot
+        .manifest_path
+        .file_name()
+        .ok_or(OperationFailureCode::UnsafePath)?;
+    let manifest_bytes = match read_child_file(&bundle, bundle_path, manifest_name) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(false),
+    };
+    let manifest = match crate::split_manifest::parse_manifest(&manifest_bytes) {
+        Ok(manifest) => manifest,
+        Err(_) => return Ok(false),
+    };
+    if manifest.layout != snapshot.layout
+        || manifest.source_size != snapshot.source.size()
+        || manifest.source_sha256 != state.source_sha256
+        || manifest
+            .segments
+            .iter()
+            .map(|segment| segment.size)
+            .collect::<Vec<_>>()
+            != snapshot.segment_lengths
+        || manifest
+            .segments
+            .iter()
+            .enumerate()
+            .any(|(index, segment)| {
+                planned_segment_name(snapshot, index).as_deref() != Ok(segment.name.as_str())
+            })
+        || encode_manifest_for_plan(snapshot, state.source_sha256, &manifest.segments)?
+            != manifest_bytes
+    {
+        return Ok(false);
+    }
+    verify_source(state, cancellation)?;
+    verify_output_contents(
+        snapshot,
+        state.source_sha256,
+        &bundle,
+        bundle_path,
+        &canonical,
+        canonical_path,
+        &manifest_bytes,
+        &manifest.segments,
+        cancellation,
+        &OperationSession::new(),
+        true,
+        None,
+        None,
+    )?;
+    let manifest_sha256 = Sha256Digest::digest(&manifest_bytes);
+    let is_cancelled = || cancellation.is_some_and(|handle| handle.is_cancelled());
+    let receipt = state
+        .trust_store
+        .lookup_for_planning(&manifest_sha256, &is_cancelled)
+        .map_err(|_| {
+            if is_cancelled() {
+                OperationFailureCode::Cancelled
+            } else {
+                OperationFailureCode::SplitTrustUnavailable
+            }
+        })?;
+    Ok(receipt.is_some_and(|receipt| {
+        !receipt.is_revoked()
+            && receipt.source_size_bytes() == snapshot.source.size()
+            && *receipt.source_sha256() == state.source_sha256
+            && *receipt.manifest_sha256() == manifest_sha256
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_output_contents(
+    snapshot: &super::SplitPlanSnapshot,
+    source_sha256: Sha256Digest,
+    bundle: &File,
+    bundle_path: &Path,
+    canonical: &File,
+    canonical_path: &Path,
+    expected_manifest: &[u8],
+    segments: &[SplitManifestSegment],
+    cancellation: Option<&CancellationHandle>,
+    session: &OperationSession,
+    manifest_installed: bool,
+    segment_writers: Option<&[File]>,
+    manifest_writer: Option<&File>,
+) -> Result<(), OperationFailureCode> {
+    if segment_writers.is_some_and(|writers| writers.len() != segments.len())
+        || manifest_writer.is_some() && !manifest_installed
+    {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    let bundle_identity =
+        handle_identity(bundle).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    let canonical_identity =
+        handle_identity(canonical).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if crate::file_identity::path_identity(bundle_path) != Some(bundle_identity)
+        || crate::file_identity::path_identity(canonical_path) != Some(canonical_identity)
+    {
+        return Err(OperationFailureCode::DestinationChanged);
+    }
+    let canonical_name = snapshot
+        .canonical_directory
+        .file_name()
+        .ok_or(OperationFailureCode::UnsafePath)?;
+    let manifest_name = snapshot
+        .manifest_path
+        .file_name()
+        .ok_or(OperationFailureCode::UnsafePath)?;
+    let outer_names = if manifest_installed {
+        vec![canonical_name, manifest_name]
+    } else {
+        vec![canonical_name]
+    };
+    if !directory_has_exact_entries(bundle_path, &outer_names) {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    let names = segments
+        .iter()
+        .map(|segment| OsStr::new(&segment.name).to_os_string())
+        .collect::<Vec<_>>();
+    if !directory_has_names(canonical_path, &names) {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    for (index, segment) in segments.iter().enumerate() {
+        if session.cancellation_requested().unwrap_or(true)
+            || cancellation.is_some_and(|handle| handle.is_cancelled())
+        {
+            return Err(OperationFailureCode::Cancelled);
+        }
+        let mut file = open_file_child(canonical, canonical_path, OsStr::new(&segment.name))
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        let path = canonical_path.join(&segment.name);
+        if let Some(writer) = segment_writers.and_then(|writers| writers.get(index)) {
+            verify_bound_file(writer, &file, &path)?;
+        }
+        let before = file
+            .metadata()
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if before.len() != segment.size
+            || !before.file_type().is_file()
+            || link_count(&file) != Some(1)
+        {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+        let (size, digest) = hash_file(&mut file, cancellation)?;
+        let after = file
+            .metadata()
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if size != segment.size
+            || digest != segment.sha256
+            || crate::file_identity::file_snapshot(&before, handle_identity(&file))
+                != crate::file_identity::file_snapshot(&after, handle_identity(&file))
+            || crate::file_identity::path_identity(&path) != handle_identity(&file)
+        {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+        if let Some(writer) = segment_writers.and_then(|writers| writers.get(index)) {
+            verify_bound_file(writer, &file, &path)?;
+        }
+    }
+    if manifest_installed {
+        let mut file = open_file_child(bundle, bundle_path, manifest_name)
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        let path = bundle_path.join(manifest_name);
+        if let Some(writer) = manifest_writer {
+            verify_bound_file(writer, &file, &path)?;
+        }
+        let before = file
+            .metadata()
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if !before.file_type().is_file() || link_count(&file) != Some(1) {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        let after = file
+            .metadata()
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if crate::file_identity::file_snapshot(&before, handle_identity(&file))
+            != crate::file_identity::file_snapshot(&after, handle_identity(&file))
+            || crate::file_identity::path_identity(&path) != handle_identity(&file)
+        {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+        if let Some(writer) = manifest_writer {
+            verify_bound_file(writer, &file, &path)?;
+        }
+        if bytes != expected_manifest {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+        let manifest = crate::split_manifest::parse_manifest(&bytes)
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if manifest.layout != snapshot.layout
+            || manifest.source_size != snapshot.source.size()
+            || manifest.source_sha256 != source_sha256
+            || encode_manifest_for_plan(snapshot, source_sha256, segments)? != bytes
+        {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+    } else if crate::file_identity::path_identity(&snapshot.manifest_path).is_some() {
+        return Err(OperationFailureCode::DestinationConflict);
+    }
+    Ok(())
+}
+
+fn verify_bound_file(
+    writer: &File,
+    reader: &File,
+    path: &Path,
+) -> Result<(), OperationFailureCode> {
+    let writer_identity =
+        handle_identity(writer).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    let reader_identity =
+        handle_identity(reader).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    if writer_identity != reader_identity
+        || crate::file_identity::path_identity(path) != Some(writer_identity)
+    {
+        return Err(OperationFailureCode::DestinationChanged);
+    }
+    Ok(())
+}
+
+fn directory_has_exact_entries(path: &Path, names: &[&OsStr]) -> bool {
+    directory_has_names(
+        path,
+        &names
+            .iter()
+            .map(|name| name.to_os_string())
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn directory_has_names(path: &Path, names: &[std::ffi::OsString]) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    let mut observed = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
+            return false;
+        }
+        observed.push(entry.file_name());
+    }
+    observed.len() == names.len()
+        && names
+            .iter()
+            .all(|name| observed.iter().any(|item| item == name))
+}
+
+fn read_child_file(parent: &File, parent_path: &Path, name: &OsStr) -> io::Result<Vec<u8>> {
+    let mut file = open_file_child(parent, parent_path, name)?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() || metadata.len() > super::MAX_SPLIT_MANIFEST_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid manifest file",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    (&mut file)
+        .take(super::MAX_SPLIT_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > super::MAX_SPLIT_MANIFEST_BYTES
+        || handle_identity(&file) != crate::file_identity::path_identity(&parent_path.join(name))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "manifest changed",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn hash_file(
+    file: &mut File,
+    cancellation: Option<&CancellationHandle>,
+) -> Result<(u64, Sha256Digest), OperationFailureCode> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    let mut hasher = Sha256::new();
+    let mut length = 0_u64;
+    let mut buffer = [0_u8; super::SPLIT_IO_BUFFER_SIZE];
+    loop {
+        if cancellation.is_some_and(|handle| handle.is_cancelled()) {
+            return Err(OperationFailureCode::Cancelled);
+        }
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        length = length
+            .checked_add(count as u64)
+            .ok_or(OperationFailureCode::ValidationFailed)?;
+    }
+    Ok((length, Sha256Digest::from_bytes(hasher.finalize().into())))
+}
+
+#[cfg(unix)]
+fn link_count(file: &File) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|metadata| metadata.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(file: &File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` accepts a zero-initialized output buffer.
+    let mut information = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    // SAFETY: `file` owns a valid handle for the duration of the native call.
+    let succeeded =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut information) };
+    (succeeded != 0).then_some(u64::from(information.nNumberOfLinks))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn link_count(_file: &File) -> Option<u64> {
+    None
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Fat32MountIdentity {
+    directory: FileIdentity,
+    filesystem_identity: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MountedFilesystem {
+    Fat32(Fat32MountIdentity),
+    Other,
+}
+
+impl Fat32MountIdentity {
+    pub(super) fn verify_parent(
+        self,
+        directory: &File,
+        directory_path: &Path,
+    ) -> Result<(), OperationFailureCode> {
+        if handle_identity(directory) != Some(self.directory) {
+            return Err(OperationFailureCode::DestinationChanged);
+        }
+        let current = open_plan_directory(directory_path)
+            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        #[cfg(test)]
+        {
+            if handle_identity(&current) == Some(self.directory)
+                && crate::file_identity::path_identity(directory_path) == Some(self.directory)
+            {
+                Ok(())
+            } else {
+                Err(OperationFailureCode::DestinationChanged)
+            }
+        }
+        #[cfg(not(test))]
+        match identify_mounted_filesystem(&current)? {
+            MountedFilesystem::Fat32(current_identity)
+                if current_identity == self
+                    && handle_identity(directory) == Some(self.directory) =>
+            {
+                Ok(())
+            }
+            _ => Err(OperationFailureCode::DestinationChanged),
+        }
+    }
+
+    /// Confirms a held child directory still matches its visible path and filesystem identity.
+    pub(super) fn verify_child(
+        self,
+        directory: &File,
+        directory_path: &Path,
+    ) -> Result<(), OperationFailureCode> {
+        let held_identity =
+            handle_identity(directory).ok_or(OperationFailureCode::DestinationChanged)?;
+        let current = open_plan_directory(directory_path)
+            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        if handle_identity(&current) != Some(held_identity) {
+            return Err(OperationFailureCode::DestinationChanged);
+        }
+        #[cfg(test)]
+        {
+            if held_identity.device() == self.filesystem_identity {
+                Ok(())
+            } else {
+                Err(OperationFailureCode::DestinationChanged)
+            }
+        }
+        #[cfg(not(test))]
+        match identify_mounted_filesystem(&current)? {
+            MountedFilesystem::Fat32(current_identity)
+                if current_identity.filesystem_identity == self.filesystem_identity =>
+            {
+                Ok(())
+            }
+            _ => Err(OperationFailureCode::DestinationChanged),
+        }
+    }
+}
+
+pub(super) fn open_plan_directory(path: &Path) -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    {
+        super::open_directory(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let directory = crate::file_identity::open_directory_handle(path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "directory open failed"))?;
+        if !directory.metadata()?.is_dir()
+            || handle_identity(&directory) != crate::file_identity::path_identity(path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory identity changed",
+            ));
+        }
+        Ok(directory)
+    }
+}
+
+pub(super) fn open_source_for_plan(
+    parent: &File,
+    _parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    {
+        super::open_file_at(parent, name)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = _parent_path.join(name);
+        let name_c = c_name(name)?;
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { File::from_raw_fd(descriptor) };
+        if !file.metadata()?.file_type().is_file()
+            || handle_identity(parent) != crate::file_identity::path_identity(_parent_path)
+            || handle_identity(&file) != crate::file_identity::path_identity(&path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source identity changed",
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(all(not(target_os = "macos"), not(unix)))]
+    {
+        if handle_identity(parent) != crate::file_identity::path_identity(_parent_path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source parent identity changed",
+            ));
+        }
+        let path = _parent_path.join(name);
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000);
+        }
+        let file = options.open(&path)?;
+        if !file.metadata()?.file_type().is_file()
+            || handle_identity(parent) != crate::file_identity::path_identity(_parent_path)
+            || handle_identity(&file) != crate::file_identity::path_identity(&path)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "source identity changed",
+            ));
+        }
+        Ok(file)
+    }
+}
+
+pub(super) fn open_optional_directory(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> Result<Option<File>, OperationError> {
+    if handle_identity(parent) != crate::file_identity::path_identity(parent_path) {
+        return Err(OperationError::new(
+            OperationFailureCode::DestinationChanged,
+        ));
+    }
+    let path = parent_path.join(name);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(OperationError::new(
+            OperationFailureCode::DestinationUnavailable,
+        )),
+        Ok(metadata) if !metadata.file_type().is_dir() => Err(OperationError::new(
+            OperationFailureCode::DestinationConflict,
+        )),
+        Ok(_) => {
+            let directory = open_plan_directory(&path)
+                .map_err(|_| OperationError::new(OperationFailureCode::DestinationChanged))?;
+            if handle_identity(&directory) != crate::file_identity::path_identity(&path) {
+                return Err(OperationError::new(
+                    OperationFailureCode::DestinationChanged,
+                ));
+            }
+            Ok(Some(directory))
+        }
+    }
+}
+
+pub(super) fn open_child_directory(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<File> {
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    let directory = open_directory_at(parent, name, &path)?;
+    if !directory.metadata()?.is_dir()
+        || handle_identity(&directory) != crate::file_identity::path_identity(&path)
+        || handle_identity(parent) != crate::file_identity::path_identity(parent_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory identity changed",
+        ));
+    }
+    Ok(directory)
+}
+
+pub(super) fn create_directory_exclusive(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<File> {
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    #[cfg(unix)]
+    let directory = {
+        let name_c = c_name(name)?;
+        // SAFETY: the parent descriptor is live and name is a single path component.
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name_c.as_ptr(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        open_child_directory(parent, parent_path, name)?
+    };
+    #[cfg(windows)]
+    let directory = {
+        let create_parent = windows_relative::open_parent_for_create(parent, parent_path)?;
+        windows_relative::open_child(&create_parent, name, true, true, false)?
+    };
+    if handle_identity(&directory) != crate::file_identity::path_identity(&path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "created directory identity changed",
+        ));
+    }
+    Ok(directory)
+}
+
+pub(super) fn create_file_exclusive(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<File> {
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    #[cfg(unix)]
+    let file = {
+        let name_c = c_name(name)?;
+        // SAFETY: the parent descriptor is live and name is a single path component.
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                0o600,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new owned file descriptor.
+        unsafe { File::from_raw_fd(descriptor) }
+    };
+    #[cfg(windows)]
+    let file = {
+        let create_parent = windows_relative::open_parent_for_create(parent, parent_path)?;
+        windows_relative::open_child(&create_parent, name, false, true, true)?
+    };
+    if !file.metadata()?.file_type().is_file()
+        || handle_identity(&file) != crate::file_identity::path_identity(&path)
+        || handle_identity(parent) != crate::file_identity::path_identity(parent_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "created file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+pub(super) fn open_file_child(parent: &File, parent_path: &Path, name: &OsStr) -> io::Result<File> {
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    #[cfg(unix)]
+    let file = {
+        let name_c = c_name(name)?;
+        // SAFETY: the parent descriptor is live and name is a single path component.
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new owned file descriptor.
+        unsafe { File::from_raw_fd(descriptor) }
+    };
+    #[cfg(windows)]
+    let file = { windows_relative::open_child(parent, name, false, false, false)? };
+    if !file.metadata()?.file_type().is_file()
+        || handle_identity(&file) != crate::file_identity::path_identity(&path)
+        || handle_identity(parent) != crate::file_identity::path_identity(parent_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+fn open_direct_journal_writer(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+) -> io::Result<super::JournalWriter> {
+    let journal_parent = journal_parent_for_sync(parent, parent_path)?;
+    let file = open_writable_file_child(parent, parent_path, name)?;
+    super::build_journal_writer(&journal_parent, name, file)
+}
+
+/// Reopens a journal parent with write access for synchronization.
+///
+/// Windows rejects `FlushFileBuffers` on the read-only handle used for path
+/// identity. This helper opens the same directory for writing, then verifies
+/// that the handle and current path still match the original identity.
+fn journal_parent_for_sync(parent: &File, parent_path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        windows_relative::open_directory_for_sync(parent, parent_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parent_path;
+        parent.try_clone()
+    }
+}
+
+fn open_writable_file_child(parent: &File, parent_path: &Path, name: &OsStr) -> io::Result<File> {
+    if !name.to_str().is_some_and(super::is_safe_component_name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid journal basename",
+        ));
+    }
+    verify_parent_path(parent, parent_path)?;
+    let path = parent_path.join(name);
+    #[cfg(unix)]
+    let file = {
+        let name_c = c_name(name)?;
+        // SAFETY: the parent descriptor is live and name is one validated component.
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name_c.as_ptr(),
+                libc::O_RDWR | libc::O_APPEND | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new owned file descriptor.
+        unsafe { File::from_raw_fd(descriptor) }
+    };
+    #[cfg(windows)]
+    let file = windows_relative::open_child(parent, name, false, false, true)?;
+    if !file.metadata()?.file_type().is_file()
+        || handle_identity(&file) != crate::file_identity::path_identity(&path)
+        || handle_identity(parent) != crate::file_identity::path_identity(parent_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "journal identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+fn verify_parent_path(parent: &File, parent_path: &Path) -> io::Result<()> {
+    if handle_identity(parent) != crate::file_identity::path_identity(parent_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "parent identity changed",
+        ));
+    }
+    Ok(())
+}
+
+fn sync_directory(directory: &File, path: &Path) -> io::Result<()> {
+    let identity = handle_identity(directory).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "directory identity unavailable")
+    })?;
+    if crate::file_identity::path_identity(path) != Some(identity) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory identity changed before synchronization",
+        ));
+    }
+    #[cfg(unix)]
+    directory.sync_all()?;
+    #[cfg(windows)]
+    windows_relative::open_directory_for_sync(directory, path)?.sync_all()?;
+    if handle_identity(directory) != Some(identity)
+        || crate::file_identity::path_identity(path) != Some(identity)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory identity changed after synchronization",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_directory_at(parent: &File, name: &OsStr, path: &Path) -> io::Result<File> {
+    let name_c = c_name(name)?;
+    // SAFETY: the parent descriptor is live and name is a single path component.
+    let descriptor = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned file descriptor.
+    let directory = unsafe { File::from_raw_fd(descriptor) };
+    if !directory.metadata()?.is_dir()
+        || handle_identity(&directory) != crate::file_identity::path_identity(path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory identity changed",
+        ));
+    }
+    Ok(directory)
+}
+
+#[cfg(windows)]
+fn open_directory_at(parent: &File, name: &OsStr, path: &Path) -> io::Result<File> {
+    let directory = windows_relative::open_child(parent, name, true, false, false)?;
+    if !directory.metadata()?.is_dir()
+        || handle_identity(&directory) != crate::file_identity::path_identity(path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "directory identity changed",
+        ));
+    }
+    Ok(directory)
+}
+
+#[cfg(unix)]
+fn c_name(name: &OsStr) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn classify_linux_fat32(f_type: i64, block_size: u64, blocks: u64) -> LinuxFat32Evidence {
+    if f_type != MSDOS_SUPER_MAGIC
+        || !(MIN_FAT_CLUSTER_SIZE..=MAX_FAT_CLUSTER_SIZE).contains(&block_size)
+        || !block_size.is_power_of_two()
+    {
+        return LinuxFat32Evidence::Unsupported;
+    }
+    if blocks <= FAT16_MAX_CLUSTERS {
+        return LinuxFat32Evidence::AmbiguousClusterCount;
+    }
+    LinuxFat32Evidence::Supported
+}
+
+pub(super) fn identify_mounted_filesystem(
+    directory: &File,
+) -> Result<MountedFilesystem, OperationFailureCode> {
+    #[cfg(target_os = "macos")]
+    {
+        identify_macos(directory)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        identify_linux(directory)
+    }
+    #[cfg(windows)]
+    {
+        identify_windows(directory)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = directory;
+        Err(OperationFailureCode::UnsupportedCapability)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn identify_macos(directory: &File) -> Result<MountedFilesystem, OperationFailureCode> {
+    use std::os::fd::AsRawFd;
+
+    // f_fssubtype uses the FAT volume subtype reported by the mounted filesystem.
+    const FAT32_SUBTYPE: u32 = 2;
+    let mut status = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the directory descriptor remains open and status points to the
+    // complete statfs output structure.
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), status.as_mut_ptr()) } != 0 {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    // SAFETY: fstatfs returned success and initialized the complete structure.
+    let status = unsafe { status.assume_init() };
+    let filesystem_name = status
+        .f_fstypename
+        .iter()
+        .map(|byte| *byte as u8)
+        .take_while(|byte| *byte != 0)
+        .collect::<Vec<_>>();
+    if filesystem_name != b"msdos" {
+        return Ok(MountedFilesystem::Other);
+    }
+    if status.f_fssubtype != FAT32_SUBTYPE
+        || status.f_bsize == 0
+        || status.f_blocks == 0
+        || status.f_flags & libc::MNT_LOCAL as u32 == 0
+        || status.f_flags & libc::MNT_RDONLY as u32 != 0
+    {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    let identity = handle_identity(directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    let volume = identity.device();
+    Ok(MountedFilesystem::Fat32(Fat32MountIdentity {
+        directory: identity,
+        filesystem_identity: volume,
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn identify_linux(directory: &File) -> Result<MountedFilesystem, OperationFailureCode> {
+    use std::os::fd::AsRawFd;
+
+    const STATX_MNT_ID_UNIQUE: libc::c_uint = 0x0000_4000;
+    const AT_EMPTY_PATH: libc::c_int = 0x1000;
+
+    let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the directory descriptor remains open and filesystem points to
+    // the complete statfs output structure.
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), filesystem.as_mut_ptr()) } != 0 {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    // SAFETY: fstatfs returned success and initialized the complete structure.
+    let filesystem = unsafe { filesystem.assume_init() };
+    let f_type = filesystem.f_type as i64;
+    if f_type != MSDOS_SUPER_MAGIC {
+        return Ok(MountedFilesystem::Other);
+    }
+    let block_size = u64::try_from(filesystem.f_bsize).unwrap_or(0);
+    let blocks = u64::try_from(filesystem.f_blocks).unwrap_or(0);
+    match classify_linux_fat32(f_type, block_size, blocks) {
+        LinuxFat32Evidence::Supported => {}
+        LinuxFat32Evidence::AmbiguousClusterCount | LinuxFat32Evidence::Unsupported => {
+            return Err(OperationFailureCode::UnsupportedCapability);
+        }
+    }
+
+    let empty_path = b"\0";
+    let mut extended = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: directory is a live descriptor. AT_EMPTY_PATH binds statx to that
+    // descriptor, and extended is a valid statx output buffer.
+    if unsafe {
+        libc::statx(
+            directory.as_raw_fd(),
+            empty_path.as_ptr().cast(),
+            AT_EMPTY_PATH,
+            STATX_MNT_ID_UNIQUE,
+            extended.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    // SAFETY: statx returned success and initialized the complete structure.
+    let extended = unsafe { extended.assume_init() };
+    if extended.stx_mask & STATX_MNT_ID_UNIQUE == 0 {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    let identity = handle_identity(directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    Ok(MountedFilesystem::Fat32(Fat32MountIdentity {
+        directory: identity,
+        filesystem_identity: extended.stx_mnt_id,
+    }))
+}
+
+#[cfg(windows)]
+fn identify_windows(directory: &File) -> Result<MountedFilesystem, OperationFailureCode> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut volume_name = [0_u16; 64];
+    let mut filesystem_name = [0_u16; 32];
+    let mut serial = 0_u32;
+    let mut maximum_component_length = 0_u32;
+    let mut filesystem_flags = 0_u32;
+    // SAFETY: the open directory handle remains valid for the call, and each
+    // output buffer has the size supplied to the API.
+    let succeeded = unsafe {
+        GetVolumeInformationByHandleW(
+            AsRawHandle::as_raw_handle(directory).cast(),
+            volume_name.as_mut_ptr(),
+            volume_name.len() as u32,
+            &mut serial,
+            &mut maximum_component_length,
+            &mut filesystem_flags,
+            filesystem_name.as_mut_ptr(),
+            filesystem_name.len() as u32,
+        )
+    };
+    if succeeded == 0 {
+        return Err(OperationFailureCode::UnsupportedCapability);
+    }
+    let name_length = filesystem_name
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(filesystem_name.len());
+    let name = String::from_utf16_lossy(&filesystem_name[..name_length]);
+    if !name.eq_ignore_ascii_case("FAT32") {
+        return Ok(MountedFilesystem::Other);
+    }
+    let identity = handle_identity(directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
+    let _ = (volume_name, maximum_component_length, filesystem_flags);
+    Ok(MountedFilesystem::Fat32(Fat32MountIdentity {
+        directory: identity,
+        filesystem_identity: u64::from(serial),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::SplitTestFailpoint;
+    use super::{
+        DirectFailure, Fat32MountIdentity, LinuxFat32Evidence, acquire_direct_destination_lock,
+        classify_linux_fat32, direct_failure_result,
+    };
+    use crate::file_identity::{FileIdentity, file_snapshot, handle_identity};
+    use crate::operation::{
+        ConflictPolicy, OperationFailureCode, OperationMilestone, OperationOutcome,
+        OperationResult, OperationSession, PlannedSource, SplitArtifactInventoryRecord,
+        SplitPublicationState, SplitReceiptAttribution,
+    };
+    use crate::split_operation::{
+        SplitBundleBaseline, SplitOutputPaths, SplitPlan, SplitPlanSnapshot, SplitPlanState,
+        SplitPublicationKind, SplitReceiptCommitState,
+    };
+    use crate::split_trust::{
+        LocalSplitTrustStore, SplitTrustCommitAction, SplitTrustReceipt, SplitTrustStore,
+        SplitTrustStoreError, SplitTrustWriter,
+    };
+    use std::ffi::OsStr;
+    use std::fs::{self, File};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_journal_syncs_the_identity_bound_prepared_record() {
+        let root = tempfile::tempdir().unwrap();
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let plan = direct_test_plan(root.path(), b"journal sync", &trust);
+        let bundle_name = plan.state.destination_name.as_os_str();
+        let (transaction_id, journal_name) = super::direct_transaction_names(bundle_name);
+        let mut record = super::super::JournalRecord::new_direct_fat32(
+            transaction_id,
+            &plan.snapshot,
+            &plan.state,
+        );
+        record.artifacts.push(super::planned_journal_artifact(
+            vec![super::super::encode_os_name(bundle_name)],
+            plan.state.destination_parent_identity,
+            super::super::ArtifactKind::Directory,
+        ));
+        let parent_path = plan.snapshot.bundle_directory.parent().unwrap();
+
+        let journal = super::create_direct_journal(
+            &plan.state.destination_parent,
+            parent_path,
+            &journal_name,
+            record,
+        )
+        .unwrap_or_else(|error| panic!("journal creation failed: {:?}", error.code));
+
+        assert!(journal.record.journal_identity.is_some());
+    }
+
+    #[test]
+    fn direct_publication_writes_manifest_last_and_commits_source_backed_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let plan = direct_test_plan(root.path(), source_bytes, &trust);
+        let bundle_path = plan.snapshot.bundle_directory().to_path_buf();
+        let manifest_bytes = super::encode_manifest_for_plan(
+            &plan.snapshot,
+            plan.state.source_sha256,
+            &[super::SplitManifestSegment {
+                index: 0,
+                name: "00".to_owned(),
+                size: source_bytes.len() as u64,
+                sha256: crate::Sha256Digest::digest(source_bytes),
+            }],
+        )
+        .unwrap();
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert!(
+            result.failure().is_none(),
+            "direct publication failed: {:?}",
+            result.failure().map(|failure| failure.code())
+        );
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+        );
+        let archive_status = result
+            .split_archive_attribute_status()
+            .expect("direct finalization result must be reported");
+        let document = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            document["split_archive_attribute_status"].as_str(),
+            Some(archive_status.as_str())
+        );
+        assert!(
+            result
+                .milestones()
+                .contains(&OperationMilestone::ProvisionalOutputVisible)
+        );
+        assert!(!result.milestones().contains(&OperationMilestone::Published));
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+        assert!(bundle_path.join("game.nsp.nscb-split.json").is_file());
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn completed_journal_is_preserved_when_destination_is_published_again() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first_plan = direct_test_plan(root.path(), source_bytes, &trust);
+        let bundle_path = first_plan.snapshot.bundle_directory().to_path_buf();
+        let parent_path = bundle_path.parent().unwrap();
+
+        let first = super::execute(first_plan, &OperationSession::new(), None);
+        assert!(first.failure().is_none());
+        let first_journal = direct_journal_path(parent_path);
+        assert!(first_journal.is_file());
+
+        fs::remove_dir_all(&bundle_path).unwrap();
+        let second_plan = direct_test_plan(root.path(), source_bytes, &trust);
+        let second = super::execute(second_plan, &OperationSession::new(), None);
+
+        assert!(
+            second.failure().is_none(),
+            "second publication failed: {:?}",
+            second.failure().map(|failure| failure.code())
+        );
+        assert_eq!(second.outcome(), Some(OperationOutcome::SplitCreated));
+        let (_, second_journal_name) =
+            super::direct_transaction_names_for_attempt(OsStr::new("output.bundle"), 1);
+        let second_journal = parent_path.join(second_journal_name);
+        assert!(first_journal.is_file());
+        assert!(second_journal.is_file());
+        assert!(bundle_path.join("game.nsp/00").is_file());
+        assert!(bundle_path.join("game.nsp.nscb-split.json").is_file());
+    }
+
+    #[test]
+    fn direct_skip_does_not_attribute_a_different_existing_receipt_to_this_operation() {
+        let root = tempfile::tempdir().unwrap();
+        let original_bytes = b"existing source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let original = super::execute(
+            direct_test_plan(root.path(), original_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        let original_manifest = crate::Sha256Digest::digest(&direct_test_manifest(original_bytes));
+        let receipt_before = trust.lookup(&original_manifest).unwrap().unwrap();
+        let output_paths = original.split_output_paths().unwrap();
+        let original_segment = output_paths.canonical_directory().join("00");
+        assert_eq!(fs::read(&original_segment).unwrap(), original_bytes);
+
+        let mut skipped_plan = direct_test_plan(root.path(), b"different source bytes", &trust);
+        skipped_plan.snapshot.conflict_policy = ConflictPolicy::Skip;
+        skipped_plan.state.skipped = true;
+        skipped_plan.state.destination_identity =
+            crate::file_identity::path_identity(&skipped_plan.snapshot.bundle_directory);
+        let skipped = super::execute(skipped_plan, &OperationSession::new(), None);
+
+        assert_eq!(original.failure(), None);
+        assert_eq!(skipped.failure(), None);
+        assert_eq!(skipped.outcome(), Some(OperationOutcome::Skipped));
+        assert_eq!(
+            skipped.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            skipped.split_publication_state(),
+            Some(SplitPublicationState::NotVisible)
+        );
+        assert_eq!(
+            skipped.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(fs::read(&original_segment).unwrap(), original_bytes);
+        assert_eq!(
+            trust.lookup(&original_manifest).unwrap().unwrap(),
+            receipt_before
+        );
+        assert!(
+            trust
+                .lookup(&crate::Sha256Digest::digest(&direct_test_manifest(
+                    b"different source bytes"
+                )))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn existing_direct_bundle_is_reverified_and_reuses_its_active_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+
+        let mut second_plan = direct_test_plan(root.path(), source_bytes, &trust);
+        second_plan.state.destination_identity =
+            crate::file_identity::path_identity(&second_plan.snapshot.bundle_directory);
+        let second = super::execute(second_plan, &OperationSession::new(), None);
+
+        assert!(first.failure().is_none());
+        assert!(second.failure().is_none());
+        assert_eq!(second.outcome(), Some(OperationOutcome::AlreadyUpToDate));
+        assert_eq!(
+            second.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            second.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
+        );
+        assert_eq!(second.split_archive_attribute_status(), None);
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap().unwrap(),
+            receipt_before
+        );
+    }
+
+    #[test]
+    fn malformed_journal_preserves_all_observed_direct_artifacts_as_uncertain() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"keep every observed entry";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let mut plan = direct_test_plan(root.path(), source_bytes, &trust);
+        let parent_path = plan.snapshot.bundle_directory.parent().unwrap();
+        let bundle_name = plan.snapshot.bundle_directory.file_name().unwrap();
+        let (_, journal_name) = super::direct_transaction_names(bundle_name);
+        let journal_path = parent_path.join(&journal_name);
+        plan.state.direct_journal_name = Some(journal_name);
+        let bundle_path = plan.snapshot.bundle_directory.clone();
+        let canonical_path = plan.snapshot.canonical_directory.clone();
+        let segment_path = canonical_path.join("00");
+        let unexpected_path = bundle_path.join("owner-data.bin");
+        fs::write(&journal_path, b"malformed journal").unwrap();
+        fs::create_dir_all(&canonical_path).unwrap();
+        fs::write(&segment_path, b"partial segment").unwrap();
+        fs::write(&unexpected_path, b"unrelated user data").unwrap();
+
+        let (artifacts, unknown) =
+            super::collect_direct_artifacts(&plan, SplitPublicationState::VisibleIncomplete);
+
+        assert!(unknown);
+        for path in [
+            &journal_path,
+            &bundle_path,
+            &canonical_path,
+            &segment_path,
+            &unexpected_path,
+        ] {
+            assert!(
+                artifacts.iter().any(|artifact| {
+                    artifact.path() == path
+                        && artifact.role()
+                            == crate::operation::OperationArtifactRole::UncertainEntry
+                        && artifact.retained()
+                }),
+                "missing retained uncertain artifact {path:?}"
+            );
+        }
+        assert_eq!(fs::read(&journal_path).unwrap(), b"malformed journal");
+        assert_eq!(fs::read(&segment_path).unwrap(), b"partial segment");
+        assert_eq!(fs::read(&unexpected_path).unwrap(), b"unrelated user data");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_mounted_filesystem_identification_rejects_apfs() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = super::open_plan_directory(root.path()).unwrap();
+
+        assert_eq!(
+            super::identify_macos(&directory),
+            Ok(super::MountedFilesystem::Other)
+        );
+    }
+
+    #[test]
+    fn direct_publication_rejects_replaced_segment_before_receipt_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path,
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.replace_segment_after_recovery_lookup();
+
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+        let result = super::execute(plan, &session, None);
+
+        assert!(writer.replacement_identity_changed.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::DestinationChanged)
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+    }
+
+    #[test]
+    fn direct_publication_preserves_active_receipt_when_output_identity_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path,
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.replace_segment_after_recovery_lookup();
+
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+        let result = super::execute(plan, &session, None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::DestinationChanged)
+        );
+        assert!(writer.replacement_identity_changed.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        let receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        assert!(!receipt.is_revoked());
+    }
+
+    #[test]
+    fn direct_publication_reuses_an_active_receipt_only_after_exact_manifest_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path,
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+
+        let result = super::execute(plan, &session, None);
+
+        assert!(result.failure().is_none());
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
+        );
+        assert!(
+            writer
+                .recovery_lookup_observed_exact_output
+                .load(Ordering::SeqCst)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn active_prior_receipt_reuse_keeps_cancellation_open_until_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes.clone(),
+            false,
+            false,
+        );
+        let plan = direct_test_plan_with_failpoint(
+            root.path(),
+            source_bytes,
+            &writer,
+            Some(super::super::SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion),
+        );
+
+        let result = super::execute(plan, &session, None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp.nscb-split.json")).unwrap(),
+            manifest_bytes
+        );
+    }
+
+    #[test]
+    fn cancellation_after_existing_receipt_journal_completion_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path,
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        let plan = direct_test_plan_with_failpoint(
+            root.path(),
+            source_bytes,
+            &writer,
+            Some(
+                super::super::SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion,
+            ),
+        );
+
+        let result = super::execute(plan, &session, None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn confirmed_receipt_remains_confirmed_when_journal_append_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let plan = direct_test_plan_with_failpoint(
+            root.path(),
+            source_bytes,
+            &trust,
+            Some(super::super::SplitTestFailpoint::DirectFailJournalAfterReceiptConfirmed),
+        );
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::ReceiptUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellation_before_receipt_admission_is_accepted_with_an_active_prior_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes.clone(),
+            true,
+            false,
+        );
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+
+        let result = super::execute(plan, &session, None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert!(
+            writer
+                .recovery_lookup_observed_exact_output
+                .load(Ordering::SeqCst)
+        );
+        assert!(writer.cancellation_attempted.load(Ordering::SeqCst));
+        assert!(writer.cancellation_accepted.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp.nscb-split.json")).unwrap(),
+            manifest_bytes
+        );
+        assert_eq!(
+            result.retained_storage_bytes(),
+            Some(expected_direct_retained_bytes(
+                &root.path().join("destination"),
+                source_bytes,
+                &manifest_bytes,
+                true,
+                true,
+            ))
+        );
+    }
+
+    #[test]
+    fn cancellation_after_receipt_admission_is_refused_until_direct_commit_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let session = OperationSession::new();
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            root.path().join("destination/output.bundle"),
+            source_bytes,
+            manifest_bytes.clone(),
+            false,
+            true,
+        );
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+
+        let result = super::execute(plan, &session, None);
+
+        assert!(result.failure().is_none());
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert!(writer.cancellation_attempted.load(Ordering::SeqCst));
+        assert!(!writer.cancellation_accepted.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn direct_interruption_checkpoints_preserve_namespace_and_report_retained_bytes() {
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let cases = [
+            (
+                SplitTestFailpoint::DirectInterruptionAfterJournalCreate,
+                false,
+                false,
+                false,
+                false,
+                SplitPublicationState::NotVisible,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionAfterOuterDirectorySync,
+                true,
+                false,
+                false,
+                false,
+                SplitPublicationState::VisibleIncomplete,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionAfterSegmentsSync,
+                true,
+                true,
+                true,
+                false,
+                SplitPublicationState::VisibleIncomplete,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync,
+                true,
+                true,
+                true,
+                true,
+                SplitPublicationState::VisibleIncomplete,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionAfterManifestVerification,
+                true,
+                true,
+                true,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission,
+                true,
+                true,
+                true,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+            (
+                SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted,
+                true,
+                true,
+                true,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+        ];
+
+        for (failpoint, outer, inner, segment, manifest, publication_state) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let plan =
+                direct_test_plan_with_failpoint(root.path(), source_bytes, &trust, Some(failpoint));
+            let destination_parent = root.path().join("destination");
+            let bundle_path = destination_parent.join("output.bundle");
+            let canonical_path = bundle_path.join("game.nsp");
+
+            let result = super::execute(plan, &OperationSession::new(), None);
+
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(OperationFailureCode::PublicationFailed),
+                "checkpoint {failpoint:?}"
+            );
+            assert_eq!(result.outcome(), None);
+            assert_eq!(result.split_publication_state(), Some(publication_state));
+            assert_eq!(
+                result.split_receipt_commit_state(),
+                Some(SplitReceiptCommitState::NotAttempted)
+            );
+            assert_eq!(
+                result.split_receipt_attribution(),
+                Some(SplitReceiptAttribution::NotAttempted)
+            );
+            assert_eq!(bundle_path.exists(), outer, "checkpoint {failpoint:?}");
+            assert_eq!(canonical_path.exists(), inner, "checkpoint {failpoint:?}");
+            assert_eq!(
+                canonical_path.join("00").exists(),
+                segment,
+                "checkpoint {failpoint:?}"
+            );
+            assert_eq!(
+                bundle_path.join("game.nsp.nscb-split.json").exists(),
+                manifest,
+                "checkpoint {failpoint:?}"
+            );
+            assert_eq!(
+                result
+                    .milestones()
+                    .contains(&OperationMilestone::ProvisionalOutputVisible),
+                outer,
+                "checkpoint {failpoint:?}"
+            );
+            assert!(!result.milestones().contains(&OperationMilestone::Published));
+            assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+            assert_eq!(
+                result.retained_storage_bytes(),
+                Some(expected_direct_retained_bytes(
+                    &destination_parent,
+                    source_bytes,
+                    &manifest_bytes,
+                    segment,
+                    manifest,
+                )),
+                "checkpoint {failpoint:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_transaction_does_not_reserve_an_output_while_a_cooperating_writer_holds_its_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"preserve the source bytes";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let plan = direct_test_plan(root.path(), source_bytes, &trust);
+        let destination_parent_path = root.path().join("destination");
+        let destination_parent = super::open_plan_directory(&destination_parent_path).unwrap();
+        let destination_parent_identity = handle_identity(&destination_parent).unwrap();
+        let _other_writer = acquire_direct_destination_lock(
+            &destination_parent,
+            destination_parent_identity,
+            &destination_parent_path,
+            OsStr::new("output.bundle"),
+            &OperationSession::new(),
+        )
+        .unwrap();
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::DestinationBusy)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::NotVisible)
+        );
+        assert!(!destination_parent_path.join("output.bundle").exists());
+        assert_eq!(
+            fs::read(root.path().join("source/game.nsp")).unwrap(),
+            source_bytes
+        );
+        assert!(result.artifacts().is_empty());
+    }
+
+    #[test]
+    fn direct_receipt_uncertainty_retains_output_and_does_not_claim_qualification() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let writer = UnserializedDirectTrustWriter::new(trust.clone());
+        let plan = direct_test_plan(root.path(), source_bytes, &writer);
+        let destination_parent = root.path().join("destination");
+        let bundle_path = destination_parent.join("output.bundle");
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::Uncertain)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::ReceiptUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::Uncertain)
+        );
+        assert_eq!(writer.issue_calls.load(Ordering::SeqCst), 1);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp.nscb-split.json")).unwrap(),
+            manifest_bytes
+        );
+        assert_eq!(
+            result.retained_storage_bytes(),
+            Some(expected_direct_retained_bytes(
+                &destination_parent,
+                source_bytes,
+                &manifest_bytes,
+                true,
+                true,
+            ))
+        );
+    }
+
+    struct DirectTestTrustWriter {
+        inner: LocalSplitTrustStore,
+        session: OperationSession,
+        bundle_path: PathBuf,
+        expected_segment: Vec<u8>,
+        expected_manifest: Vec<u8>,
+        cancel_after_recovery_lookup: bool,
+        cancel_at_receipt_commit: bool,
+        replace_segment_after_recovery_lookup: AtomicBool,
+        replacement_identity_changed: AtomicBool,
+        recovery_lookup_observed_exact_output: AtomicBool,
+        cancellation_attempted: AtomicBool,
+        cancellation_accepted: AtomicBool,
+        receipt_commit_attempts: AtomicUsize,
+    }
+
+    impl DirectTestTrustWriter {
+        fn new(
+            inner: LocalSplitTrustStore,
+            session: OperationSession,
+            bundle_path: PathBuf,
+            expected_segment: &[u8],
+            expected_manifest: Vec<u8>,
+            cancel_after_recovery_lookup: bool,
+            cancel_at_receipt_commit: bool,
+        ) -> Self {
+            Self {
+                inner,
+                session,
+                bundle_path,
+                expected_segment: expected_segment.to_vec(),
+                expected_manifest,
+                cancel_after_recovery_lookup,
+                cancel_at_receipt_commit,
+                replace_segment_after_recovery_lookup: AtomicBool::new(false),
+                replacement_identity_changed: AtomicBool::new(false),
+                recovery_lookup_observed_exact_output: AtomicBool::new(false),
+                cancellation_attempted: AtomicBool::new(false),
+                cancellation_accepted: AtomicBool::new(false),
+                receipt_commit_attempts: AtomicUsize::new(0),
+            }
+        }
+
+        fn observe_exact_output(&self) {
+            let manifest_matches = fs::read(self.bundle_path.join("game.nsp.nscb-split.json"))
+                .is_ok_and(|bytes| bytes == self.expected_manifest);
+            let segment_matches = fs::read(self.bundle_path.join("game.nsp/00"))
+                .is_ok_and(|bytes| bytes == self.expected_segment);
+            self.recovery_lookup_observed_exact_output
+                .store(manifest_matches && segment_matches, Ordering::SeqCst);
+        }
+
+        fn request_cancellation(&self) {
+            self.cancellation_attempted.store(true, Ordering::SeqCst);
+            self.cancellation_accepted
+                .store(self.session.cancel(), Ordering::SeqCst);
+        }
+
+        fn replace_segment_after_recovery_lookup(&self) {
+            self.replace_segment_after_recovery_lookup
+                .store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl SplitTrustStore for DirectTestTrustWriter {
+        fn lookup(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            self.inner.lookup(manifest_sha256)
+        }
+    }
+
+    impl SplitTrustWriter for DirectTestTrustWriter {
+        fn lookup_for_recovery(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+            is_cancelled: &dyn Fn() -> bool,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            let receipt = self
+                .inner
+                .lookup_for_recovery(manifest_sha256, is_cancelled)?;
+            self.observe_exact_output();
+            if self
+                .replace_segment_after_recovery_lookup
+                .swap(false, Ordering::SeqCst)
+            {
+                let path = self.bundle_path.join("game.nsp/00");
+                let original_identity = crate::file_identity::path_identity(&path)
+                    .ok_or(SplitTrustStoreError::Unavailable)?;
+                let replacement_path = path.with_file_name("00.replacement");
+                fs::write(&replacement_path, &self.expected_segment)
+                    .map_err(|_| SplitTrustStoreError::Unavailable)?;
+                let replacement_identity = crate::file_identity::path_identity(&replacement_path)
+                    .ok_or(SplitTrustStoreError::Unavailable)?;
+                if original_identity == replacement_identity {
+                    return Err(SplitTrustStoreError::Unavailable);
+                }
+                fs::remove_file(&path).map_err(|_| SplitTrustStoreError::Unavailable)?;
+                fs::rename(&replacement_path, &path)
+                    .map_err(|_| SplitTrustStoreError::Unavailable)?;
+                if crate::file_identity::path_identity(&path) != Some(replacement_identity) {
+                    return Err(SplitTrustStoreError::Unavailable);
+                }
+                self.replacement_identity_changed
+                    .store(true, Ordering::SeqCst);
+            }
+            if self.cancel_after_recovery_lookup {
+                self.request_cancellation();
+            }
+            Ok(receipt)
+        }
+
+        fn issue(&self, receipt: SplitTrustReceipt) -> Result<(), SplitTrustStoreError> {
+            self.inner.issue(receipt)
+        }
+
+        fn revoke(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner.revoke(manifest_sha256)
+        }
+
+        fn issue_with_commit_state(
+            &self,
+            receipt: SplitTrustReceipt,
+            after_issue: &mut SplitTrustCommitAction<'_>,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.receipt_commit_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.cancel_at_receipt_commit {
+                self.request_cancellation();
+            }
+            self.inner.issue_with_commit_state(receipt, after_issue)
+        }
+    }
+
+    struct UnserializedDirectTrustWriter {
+        inner: LocalSplitTrustStore,
+        issue_calls: AtomicUsize,
+    }
+
+    impl UnserializedDirectTrustWriter {
+        fn new(inner: LocalSplitTrustStore) -> Self {
+            Self {
+                inner,
+                issue_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SplitTrustStore for UnserializedDirectTrustWriter {
+        fn lookup(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            self.inner.lookup(manifest_sha256)
+        }
+    }
+
+    impl SplitTrustWriter for UnserializedDirectTrustWriter {
+        fn issue(&self, receipt: SplitTrustReceipt) -> Result<(), SplitTrustStoreError> {
+            self.issue_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.issue(receipt)
+        }
+
+        fn revoke(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner.revoke(manifest_sha256)
+        }
+    }
+
+    fn direct_test_plan<'a>(
+        root: &Path,
+        source_bytes: &[u8],
+        trust_store: &'a dyn SplitTrustWriter,
+    ) -> SplitPlan<'a> {
+        direct_test_plan_with_failpoint(root, source_bytes, trust_store, None)
+    }
+
+    fn direct_test_plan_with_failpoint<'a>(
+        root: &Path,
+        source_bytes: &[u8],
+        trust_store: &'a dyn SplitTrustWriter,
+        test_failpoint: Option<SplitTestFailpoint>,
+    ) -> SplitPlan<'a> {
+        let source_parent_path = root.join("source");
+        let destination_parent_path = root.join("destination");
+        fs::create_dir_all(&source_parent_path).unwrap();
+        fs::create_dir_all(&destination_parent_path).unwrap();
+        let source_parent_path = source_parent_path.canonicalize().unwrap();
+        let destination_parent_path = destination_parent_path.canonicalize().unwrap();
+        let source_name = OsStr::new("game.nsp").to_os_string();
+        let source_path = source_parent_path.join(&source_name);
+        fs::write(&source_path, source_bytes).unwrap();
+
+        let source_parent = super::open_plan_directory(&source_parent_path).unwrap();
+        let source_file =
+            super::open_source_for_plan(&source_parent, &source_parent_path, &source_name).unwrap();
+        let source_identity = handle_identity(&source_file).unwrap();
+        let source_parent_identity = handle_identity(&source_parent).unwrap();
+        let source_snapshot =
+            file_snapshot(&source_file.metadata().unwrap(), Some(source_identity));
+        let source_sha256 = crate::Sha256Digest::digest(source_bytes);
+        let destination_parent = super::open_plan_directory(&destination_parent_path).unwrap();
+        let destination_parent_identity = handle_identity(&destination_parent).unwrap();
+        let bundle_directory = destination_parent_path.join("output.bundle");
+        let canonical_directory = bundle_directory.join(&source_name);
+        let manifest_path = bundle_directory.join("game.nsp.nscb-split.json");
+
+        SplitPlan {
+            snapshot: SplitPlanSnapshot {
+                kind: "split_plan",
+                nscb_version: env!("CARGO_PKG_VERSION"),
+                layout: crate::split_manifest::SplitLayout::Canonical,
+                source: PlannedSource::new(
+                    source_path,
+                    source_identity.fingerprint(),
+                    source_bytes.len() as u64,
+                    source_sha256,
+                ),
+                bundle_directory,
+                canonical_directory,
+                manifest_path,
+                segment_size_bytes: super::super::DEFAULT_SEGMENT_SIZE_BYTES,
+                segment_lengths: vec![source_bytes.len() as u64],
+                segment_names: Vec::new(),
+                conflict_policy: ConflictPolicy::Fail,
+                destination_baseline: SplitBundleBaseline::Absent,
+            },
+            state: SplitPlanState {
+                source_file,
+                source_parent,
+                source_parent_path,
+                source_parent_identity,
+                source_name,
+                source_identity,
+                source_snapshot,
+                source_sha256,
+                destination_parent,
+                destination_parent_identity,
+                destination_name: OsStr::new("output.bundle").to_os_string(),
+                destination_identity: None,
+                already_up_to_date: false,
+                skipped: false,
+                trust_store,
+                publication_kind: SplitPublicationKind::Fat32Provisional,
+                fat32_mount_identity: Some(Fat32MountIdentity {
+                    directory: destination_parent_identity,
+                    filesystem_identity: destination_parent_identity.device(),
+                }),
+                direct_journal_name: None,
+                test_failpoint,
+            },
+        }
+    }
+
+    fn direct_test_manifest(source_bytes: &[u8]) -> Vec<u8> {
+        let source_sha256 = crate::Sha256Digest::digest(source_bytes);
+        super::encode_manifest(
+            source_bytes.len() as u64,
+            source_sha256,
+            &[super::SplitManifestSegment {
+                index: 0,
+                name: "00".to_owned(),
+                size: source_bytes.len() as u64,
+                sha256: source_sha256,
+            }],
+        )
+        .unwrap()
+    }
+
+    fn seed_active_receipt(
+        trust: &LocalSplitTrustStore,
+        source_bytes: &[u8],
+        manifest_bytes: &[u8],
+    ) -> crate::Sha256Digest {
+        let manifest_sha256 = crate::Sha256Digest::digest(manifest_bytes);
+        trust
+            .issue(SplitTrustReceipt::new(
+                manifest_sha256,
+                source_bytes.len() as u64,
+                crate::Sha256Digest::digest(source_bytes),
+            ))
+            .unwrap();
+        manifest_sha256
+    }
+
+    fn direct_journal_path(destination_parent: &Path) -> PathBuf {
+        let (_, journal_name) = super::direct_transaction_names(OsStr::new("output.bundle"));
+        destination_parent.join(journal_name)
+    }
+
+    fn expected_direct_retained_bytes(
+        destination_parent: &Path,
+        source_bytes: &[u8],
+        manifest_bytes: &[u8],
+        segment_present: bool,
+        manifest_present: bool,
+    ) -> u64 {
+        let journal_bytes = fs::metadata(direct_journal_path(destination_parent))
+            .unwrap()
+            .len();
+        journal_bytes
+            + if segment_present {
+                source_bytes.len() as u64
+            } else {
+                0
+            }
+            + if manifest_present {
+                manifest_bytes.len() as u64
+            } else {
+                0
+            }
+    }
+
+    #[test]
+    fn linux_fat32_requires_native_magic_valid_geometry_and_more_than_fat16_clusters() {
+        assert_eq!(
+            classify_linux_fat32(0x4d44, 4096, 65_525),
+            LinuxFat32Evidence::Supported
+        );
+        assert_eq!(
+            classify_linux_fat32(0x4d44, 4096, 65_524),
+            LinuxFat32Evidence::AmbiguousClusterCount
+        );
+        assert_eq!(
+            classify_linux_fat32(0x0000_ef53, 4096, 2_093_057),
+            LinuxFat32Evidence::Unsupported
+        );
+        assert_eq!(
+            classify_linux_fat32(0x4d44, 0, 2_093_057),
+            LinuxFat32Evidence::Unsupported
+        );
+    }
+
+    #[test]
+    fn direct_mount_child_identity_rejects_a_replaced_directory_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("reserved");
+        let moved_path = root.path().join("reserved-original");
+        fs::create_dir(&path).unwrap();
+        let held = super::open_plan_directory(&path).unwrap();
+        let identity = handle_identity(&held).unwrap();
+        let mount = Fat32MountIdentity {
+            directory: identity,
+            filesystem_identity: identity.device(),
+        };
+
+        assert_eq!(mount.verify_child(&held, &path), Ok(()));
+        fs::rename(&path, &moved_path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        assert_eq!(
+            mount.verify_child(&held, &path),
+            Err(OperationFailureCode::DestinationChanged)
+        );
+    }
+
+    #[test]
+    fn occupied_direct_destination_preserves_split_conflict_policy() {
+        use super::classify_existing_destination;
+        use crate::operation::ConflictPolicy;
+
+        assert_eq!(
+            classify_existing_destination(ConflictPolicy::Fail, true, false),
+            Ok(OperationOutcome::AlreadyUpToDate)
+        );
+        assert_eq!(
+            classify_existing_destination(ConflictPolicy::Skip, false, true),
+            Ok(OperationOutcome::Skipped)
+        );
+        assert_eq!(
+            classify_existing_destination(ConflictPolicy::Skip, false, false),
+            Err(OperationFailureCode::DestinationConflict)
+        );
+        assert_eq!(
+            classify_existing_destination(ConflictPolicy::Fail, false, true),
+            Err(OperationFailureCode::DestinationConflict)
+        );
+        assert_eq!(
+            classify_existing_destination(ConflictPolicy::Replace, false, true),
+            Err(OperationFailureCode::SplitReplacementUnsupported)
+        );
+    }
+
+    #[test]
+    fn artifact_inventory_marks_only_missing_or_changed_entries_uncertain() {
+        use super::artifact_inventory_is_uncertain;
+        use crate::split_operation::{ArtifactState, JournalArtifact};
+
+        let planned = JournalArtifact {
+            relative_path_hex: vec!["66696c65".to_owned()],
+            parent_identity: "0000000000000007:0000000000000001".to_owned(),
+            kind: crate::split_operation::ArtifactKind::RegularFile,
+            state: ArtifactState::Planned,
+        };
+        let created = JournalArtifact {
+            state: ArtifactState::Created(crate::split_operation::ArtifactEvidence {
+                identity: "0000000000000007:0000000000000002".to_owned(),
+                mode: 0,
+                link_count: None,
+                length: Some(5),
+                sha256: None,
+                change_seconds: None,
+                change_nanoseconds: None,
+            }),
+            ..planned.clone()
+        };
+
+        assert!(!artifact_inventory_is_uncertain(
+            &planned,
+            None,
+            false,
+            Some(true)
+        ));
+        assert!(artifact_inventory_is_uncertain(
+            &planned,
+            None,
+            true,
+            Some(true)
+        ));
+        assert!(artifact_inventory_is_uncertain(
+            &created,
+            None,
+            false,
+            Some(true)
+        ));
+        assert!(artifact_inventory_is_uncertain(
+            &created,
+            Some(false),
+            true,
+            Some(true)
+        ));
+        assert!(!artifact_inventory_is_uncertain(
+            &created,
+            Some(true),
+            true,
+            Some(true)
+        ));
+        assert!(artifact_inventory_is_uncertain(&planned, None, false, None));
+    }
+
+    #[test]
+    fn unjournaled_directory_entries_are_retained_as_uncertain_artifacts() {
+        use super::append_unexpected_children;
+        use crate::operation::OperationArtifactRole;
+        use std::collections::HashSet;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("00"), b"known member").unwrap();
+        std::fs::write(root.path().join("extra.bin"), b"unrecorded bytes").unwrap();
+        let directory = super::open_plan_directory(root.path()).unwrap();
+        let identity = handle_identity(&directory).unwrap();
+        let expected_names = HashSet::from([std::ffi::OsString::from("00")]);
+        let mut artifacts = Vec::new();
+        let mut next_artifact_id = 2;
+
+        let unknown = append_unexpected_children(
+            &directory,
+            root.path(),
+            identity,
+            Some(1),
+            &expected_names,
+            &mut artifacts,
+            &mut next_artifact_id,
+        );
+
+        assert!(unknown);
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0].role(), OperationArtifactRole::UncertainEntry);
+        assert_eq!(artifacts[0].path(), root.path().join("extra.bin"));
+        assert!(artifacts[0].retained());
+        assert_eq!(artifacts[0].length(), None);
+        assert_eq!(
+            artifacts[0].path_length(),
+            Some(b"unrecorded bytes".len() as u64)
+        );
+    }
+
+    #[test]
+    fn partial_journal_path_keeps_observed_size_without_claiming_identity() {
+        use super::append_uncertain_path_artifact;
+        use crate::operation::OperationArtifactRole;
+
+        let root = tempfile::tempdir().unwrap();
+        let journal = root.path().join("partial.journal");
+        std::fs::write(&journal, b"partial journal").unwrap();
+        let parent = super::open_plan_directory(root.path()).unwrap();
+        let parent_identity = handle_identity(&parent).unwrap();
+        let mut artifacts = Vec::new();
+
+        let (retained, identity, is_directory) = append_uncertain_path_artifact(
+            &mut artifacts,
+            0,
+            None,
+            OsStr::new("partial.journal"),
+            root.path(),
+            parent_identity,
+            journal.clone(),
+        );
+
+        assert!(retained);
+        assert_eq!(identity, crate::file_identity::path_identity(&journal));
+        assert!(!is_directory);
+        assert_eq!(artifacts[0].role(), OperationArtifactRole::UncertainEntry);
+        assert_eq!(artifacts[0].path(), journal);
+        assert!(artifacts[0].retained());
+        assert_eq!(artifacts[0].length(), None);
+        assert_eq!(
+            artifacts[0].path_length(),
+            Some(b"partial journal".len() as u64)
+        );
+    }
+
+    #[test]
+    fn destination_lock_serializes_the_same_output_name() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = File::open(root.path()).unwrap();
+        let parent_identity = handle_identity(&parent).unwrap();
+        let session = OperationSession::new();
+        let first = acquire_direct_destination_lock(
+            &parent,
+            parent_identity,
+            root.path(),
+            OsStr::new("reserved.bundle"),
+            &session,
+        )
+        .unwrap();
+
+        assert_eq!(
+            acquire_direct_destination_lock(
+                &parent,
+                parent_identity,
+                root.path(),
+                OsStr::new("reserved.bundle"),
+                &session,
+            )
+            .err(),
+            Some(OperationFailureCode::DestinationBusy)
+        );
+
+        drop(first);
+        assert!(
+            acquire_direct_destination_lock(
+                &parent,
+                parent_identity,
+                root.path(),
+                OsStr::new("reserved.bundle"),
+                &session,
+            )
+            .is_ok()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_handle_reports_one_link_for_a_new_fat_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("00");
+        let file = File::create(&path).unwrap();
+
+        assert_eq!(super::link_count(&file), Some(1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_directory_sync_uses_a_writable_handle_for_each_namespace_level() {
+        let root = tempfile::tempdir().unwrap();
+        let parent = super::open_plan_directory(root.path()).unwrap();
+        super::sync_directory(&parent, root.path()).unwrap();
+
+        let child_path = root.path().join("reserved.bundle");
+        let child =
+            super::create_directory_exclusive(&parent, root.path(), OsStr::new("reserved.bundle"))
+                .unwrap();
+        super::sync_directory(&child, &child_path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn direct_created_segment_handle_can_flush_written_bytes() {
+        use std::io::Write;
+
+        let root = tempfile::tempdir().unwrap();
+        let parent = super::open_plan_directory(root.path()).unwrap();
+        let mut segment =
+            super::create_file_exclusive(&parent, root.path(), OsStr::new("00")).unwrap();
+        segment.write_all(b"segment bytes").unwrap();
+        segment.sync_all().unwrap();
+    }
+
+    #[test]
+    fn retained_provisional_output_is_not_reported_as_cleanup_incomplete() {
+        let identity = FileIdentity::from_parts(7, 19);
+        let output = SplitOutputPaths {
+            bundle_directory: PathBuf::from("output.bundle"),
+            canonical_directory: PathBuf::from("output.bundle/game.nsp"),
+            manifest_path: PathBuf::from("output.bundle/game.nsp.nscb-split.json"),
+            layout: crate::split_manifest::SplitLayout::Canonical,
+            recovery_bundle_directory: None,
+        };
+        let artifact = crate::operation::OperationArtifact::from_split_inventory(
+            SplitArtifactInventoryRecord {
+                artifact_id: 1,
+                parent_artifact_id: None,
+                relative_name: PathBuf::from("output.bundle"),
+                parent_identity: Some(FileIdentity::from_parts(7, 1)),
+                parent_identity_matches: Some(true),
+                role: crate::operation::OperationArtifactRole::ProvisionalDestination,
+                path: output.bundle_directory.clone(),
+                identity: Some(identity),
+                length: None,
+                sha256: None,
+                recorded_length: None,
+                recorded_sha256: None,
+                path_identity_matches: Some(true),
+                path_identity: Some(identity),
+                path_length: None,
+                retained: true,
+            },
+        );
+        let failure = DirectFailure {
+            code: OperationFailureCode::Cancelled,
+            receipt_state: SplitReceiptCommitState::NotAttempted,
+            publication_state: SplitPublicationState::VisibleIncomplete,
+            receipt_attribution: SplitReceiptAttribution::NotAttempted,
+            archive_attribute_status: None,
+            journal_created: true,
+        };
+
+        let result = direct_failure_result(
+            failure,
+            vec![
+                OperationMilestone::Planned,
+                OperationMilestone::Executing,
+                OperationMilestone::ProvisionalOutputVisible,
+            ],
+            output,
+            vec![artifact],
+            true,
+        );
+
+        assert_eq!(
+            result.failure().unwrap().code(),
+            OperationFailureCode::Cancelled
+        );
+        assert!(result.cleanup_warning().is_none());
+        assert!(
+            !result
+                .milestones()
+                .contains(&OperationMilestone::CleanupIncomplete)
+        );
+        assert!(result.artifacts()[0].retained());
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::VisibleIncomplete)
+        );
+    }
+
+    #[test]
+    fn retained_storage_counts_provisional_payload_and_its_journal_once() {
+        let failure = DirectFailure {
+            code: OperationFailureCode::Cancelled,
+            receipt_state: SplitReceiptCommitState::NotAttempted,
+            publication_state: SplitPublicationState::VisibleIncomplete,
+            receipt_attribution: SplitReceiptAttribution::NotAttempted,
+            archive_attribute_status: None,
+            journal_created: true,
+        };
+        let artifacts = vec![
+            inventory_artifact(
+                crate::operation::OperationArtifactRole::StagedOutput,
+                "output.bundle/game.nsp/00",
+                20,
+                Some(5),
+            ),
+            inventory_artifact(
+                crate::operation::OperationArtifactRole::SplitTransactionJournal,
+                ".nscb-split-direct.journal",
+                21,
+                Some(3),
+            ),
+        ];
+        let output = SplitOutputPaths {
+            bundle_directory: PathBuf::from("output.bundle"),
+            canonical_directory: PathBuf::from("output.bundle/game.nsp"),
+            manifest_path: PathBuf::from("output.bundle/game.nsp.nscb-split.json"),
+            layout: crate::split_manifest::SplitLayout::Canonical,
+            recovery_bundle_directory: None,
+        };
+
+        let result = direct_failure_result(
+            failure,
+            vec![OperationMilestone::Planned],
+            output,
+            artifacts,
+            false,
+        );
+
+        assert_eq!(result.retained_storage_bytes(), Some(8));
+    }
+
+    #[test]
+    fn retained_storage_excludes_qualified_output_but_counts_its_journal() {
+        let artifacts = vec![
+            inventory_artifact(
+                crate::operation::OperationArtifactRole::PublishedDestination,
+                "output.bundle/game.nsp/00",
+                20,
+                Some(5),
+            ),
+            inventory_artifact(
+                crate::operation::OperationArtifactRole::SplitTransactionJournal,
+                ".nscb-split-direct.journal",
+                21,
+                Some(3),
+            ),
+        ];
+        let output = SplitOutputPaths {
+            bundle_directory: PathBuf::from("output.bundle"),
+            canonical_directory: PathBuf::from("output.bundle/game.nsp"),
+            manifest_path: PathBuf::from("output.bundle/game.nsp.nscb-split.json"),
+            layout: crate::split_manifest::SplitLayout::Canonical,
+            recovery_bundle_directory: None,
+        };
+
+        let result = OperationResult::split_success(
+            OperationOutcome::SplitCreated,
+            vec![OperationMilestone::Validated],
+            output,
+            SplitReceiptCommitState::ConfirmedCommitted,
+            false,
+            false,
+            artifacts,
+        );
+
+        assert_eq!(result.retained_storage_bytes(), Some(3));
+    }
+
+    fn inventory_artifact(
+        role: crate::operation::OperationArtifactRole,
+        path: &str,
+        object_id: u64,
+        length: Option<u64>,
+    ) -> crate::operation::OperationArtifact {
+        let identity = FileIdentity::from_parts(7, object_id);
+        crate::operation::OperationArtifact::from_split_inventory(SplitArtifactInventoryRecord {
+            artifact_id: object_id,
+            parent_artifact_id: None,
+            relative_name: PathBuf::from(path),
+            parent_identity: Some(FileIdentity::from_parts(7, 1)),
+            parent_identity_matches: Some(true),
+            role,
+            path: PathBuf::from(path),
+            identity: Some(identity),
+            length,
+            sha256: None,
+            recorded_length: length,
+            recorded_sha256: None,
+            path_identity_matches: Some(true),
+            path_identity: Some(identity),
+            path_length: length,
+            retained: true,
+        })
+    }
+}

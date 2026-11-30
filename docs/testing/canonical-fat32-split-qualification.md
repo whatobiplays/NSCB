@@ -2,15 +2,15 @@
 
 ## Purpose and evidence boundaries
 
-This procedure keeps four claims separate: manifest consistency, source-backed completeness, archive-attribute finalization, and Horizon consumption. A successful host-side manifest check does not establish source completeness, attribute state, or device compatibility. Record the evidence for each claim independently.
+Record manifest consistency, source-backed completeness, archive-attribute finalization, and Horizon consumption as separate results. A host-side manifest check does not establish source completeness, attribute state, or device compatibility. Direct FAT32 production has its own native qualification gate below.
 
-## Implemented behavior and limits
+## Approved publication contract and limits
 
-The producer writes through the local APFS publication path. Production-sized members and canonical names make the layout suitable for ordinary FAT32 transfer; they do not mean the producer writes directly to FAT32. Publication does not set a FAT32 archive attribute.
+The approved direct FAT32 path reserves the final outer bundle directory exclusively and uses it as destination-local staging. Its contents can be visible before completion. The producer writes and validates the canonical segments on the destination, synchronizes them, then installs the existing sidecar manifest last. It does not require a complete APFS bundle copy. The direct path, its acceptance tests, and native production qualification remain required; the four-target status is NOT QUALIFIED until evidence is recorded.
 
-The finalizer checks the selected inner directory, its manifest, and member inventory. On macOS it reports that archive-attribute finalization is external. The finalizer does not issue or replace a local trust receipt, and does not establish source-backed completeness or Horizon compatibility. A missing archive bit does not invalidate a separately verified byte stream.
+APFS publication retains its existing staged and atomic behavior. The finalizer checks the selected inner directory, its manifest, and member inventory. On macOS it reports that archive-attribute finalization is external. The finalizer does not issue or replace a local trust receipt, and does not establish source-backed completeness or Horizon compatibility. A missing archive bit does not invalidate a separately verified byte stream.
 
-Do not format or erase a qualification medium, write raw volume data, automatically unmount or remount it, modify unrelated entries, or publish the source directly to FAT32. Use ordinary filesystem operations and disposable copies. Before physical work, obtain authorization for the identified medium, Windows host, and Switch. Stop if an attached device does not match the recorded identity.
+Do not format or erase a qualification medium, write raw volume data, automatically unmount or remount it, or modify unrelated entries. Direct-production tests use designated disposable fixtures, never physical media. Before physical work, obtain authorization for the identified medium, Windows host, and Switch. Stop if an attached device does not match the recorded identity.
 
 ## Reproducible APFS fixture
 
@@ -45,7 +45,9 @@ The bundle contains `qualification-source.nsp/00`, `qualification-source.nsp/01`
 
 ## Ordinary-filesystem FAT32 transfer
 
-The copy recipe below transfers only the manifest and the two named segment files. It creates the canonical directory with no Finder metadata, AppleDouble files, or other unexpected members. It refuses an unexpected source entry and refuses to overwrite an existing destination.
+This section is an APFS-to-FAT32 transfer procedure. It is separate from direct NSCB production and does not qualify that path. The copy recipe transfers only the manifest and the two named segment files. It creates the canonical directory with no Finder metadata, AppleDouble files, or other unexpected members. It refuses an unexpected source entry and refuses to overwrite an existing destination.
+
+The transfer script below writes the manifest before the segment files. That manifest-first order applies only to this transfer fixture. It does not provide a coherent-publication boundary, and it must not be used for direct production. Keep consumers out of the destination until the copy and independent measurements finish.
 
 Set `APFS_BUNDLE` and `FAT32_ROOT` to the verified mounted paths. Use an empty destination directory on the mounted FAT32 volume.
 
@@ -152,9 +154,55 @@ Keep the full JSON output for the APFS source bundle and FAT32 destination. The 
 
 Run `nscb finalize-split-set <FAT32_INNER> --json` from the host. On macOS, expect `manifest_consistency=verified`, `archive_attribute=external_finalization_required`, and `consumer_interoperability=not_established`; exit status 8 reports that external finalization remains. The command validates the destination inventory and manifest. It does not set the archive bit on macOS. A missing archive bit does not undo the byte-stream measurements.
 
-## Physical FAT32 and Horizon procedure
+## Direct FAT32 production qualification
 
-Before any physical step, ask the owner to identify the disposable FAT32 medium (model, capacity, volume label, and volume serial), Windows host (computer name, edition, version, and build), and Switch (model and firmware), and provide the Goldleaf release or commit. Record the selected drive or mount path with those identities. Stop if a connected device does not match. Do not format media, write raw sectors, automatically unmount or remount storage, modify unrelated data, or publish directly to FAT32.
+Each native run must confirm that the initial `Prepared` journal record is unbound. After writing and synchronizing it, NSCB must confirm that the held descriptor and path identities match, then append and synchronize a second `Prepared` record containing that identity. Later journal records must carry the binding. If interruption leaves an unbound journal, recovery must preserve it and must not reclaim its artifacts.
+
+Keep each created segment and manifest descriptor open through readback. After receipt lookup, repeat source, content, and descriptor/path identity checks before completing with an active receipt or admitting a new receipt. A matching active receipt may qualify complete, exact reverified output and remains attributed to its earlier operation. An identity mismatch fails the current operation, retains the destination and journal, leaves the existing receipt unchanged, and prevents a new receipt attempt.
+
+Every target below is a required gate. The status is NOT QUALIFIED until an ordinary-user run completes against its identified disposable FAT32 fixture and the evidence is retained. Checkpoint A2 verified native primitives. Production qualification requires a complete ordinary-user Split transaction.
+
+### Windows synchronization capability evidence
+
+On OBIGAMING, the ordinary `nscb-test` account opened the destination parent, outer bundle, and inner Split directory with `CreateFileW` using `GENERIC_WRITE`, `OPEN_EXISTING`, read/write/delete sharing, and `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`. Each reopened handle matched the held directory identity and current path. `FlushFileBuffers` succeeded for those directories, both segment files, the manifest, and the inner directory after its archive bit was set with `SetFileAttributesW`.
+
+The read-only directory handle used for identity checks returned `ERROR_ACCESS_DENIED` (5) from `FlushFileBuffers`. Opening `\\.\G:` with `GENERIC_WRITE` for a volume-wide flush also returned error 5. The qualification account was not elevated.
+
+These probes establish that the ordinary account can issue the required per-file and per-directory synchronization calls on the disposable FAT32 fixture. They do not prove persistence through power loss. Production qualification remains a separate required gate.
+
+Use the maintained 4 GiB source from the APFS fixture section. Keep the source and independent measurements off the FAT32 target. Run the candidate's normal canonical Split operation directly to a new destination on the mounted FAT32 filesystem. Do not create a complete APFS Split bundle for this run. Record the candidate hash, command, host and user identity, FAT32 subtype and capacity, free space, fixture backing identity, mount or volume identity, and the identity recheck after the operation.
+
+For each run, verify the outer directory was absent before the attempt and reserved with exclusive creation. Capture the transaction states defined in [Split-set contract acceptance](split-set-contract-acceptance.md#direct-publication-transitions). Confirm the exact member inventory and compare the source, ordered segment, reconstructed-stream, and manifest evidence. Record synchronization and archive-finalization results separately. Confirm that no current receipt precedes exact source-backed verification, that the existing manifest is installed last, and that the result attributes any active prior receipt to its earlier transaction. A prior receipt may independently qualify matching complete bytes; it does not establish completion of the current attempt. Manifest-last does not prevent other processes from seeing the reserved directory or its contents.
+
+Run the reservation, alias, interruption, cancellation, receipt-attribution, and preservation cases in the PAC-D/TAC crosswalk. A failed or interrupted direct run must retain its journal and destination artifacts. Recovery must preserve them without automatic resumption, adoption, trust issuance, trust revocation, or deletion. Record the CLI `split_archive_attribute_status`, NSCB recognition, current-attempt source-backed qualification, and external-consumer visibility as distinct outcomes. A failure before finalization may omit the archive status; it must not imply that the attribute was set or read back.
+
+### Recorded direct production results
+
+Records from macOS attempt 3, Windows attempt 3, and Apex attempt 2 cover earlier candidate binaries. They remain useful for historical traceability, but they do not qualify this candidate. Qualification requires a native run record bound to the candidate tree, binary, fixture, and result.
+
+The macOS arm64 attempt 3 and Apex Linux x86_64 attempt 2 returned `SplitCreated` with state `Succeeded`. Their verification records show that the ordered segment stream matches the 4,294,967,296-byte source, SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`. Each recorded manifest SHA-256 `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3` and a `ConfirmedCommitted` receipt attributed as `ConfirmedAfterIssueAttempt`. The evidence is under `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/macos-attempt3` and `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/apex-attempt2`.
+
+On 2026-11-29, the non-administrator OBIGAMING account `nscb-test` ran `nscb split --json` on G:, FAT32 volume serial `1ED8-A8D8`, capacity 8,371,830,784 bytes. The command used the default fail-on-collision policy and wrote attempt 3 to `nscb-issue14-direct-qualification-20261129-attempt3.bundle`. The Windows CLI SHA-256 was `820d2b3ce260eeb3bd2ff63222de2384e43e0405a133c61e1eb40456df7a656f`. The result was `split_created`, state `succeeded`, and publication state `source_backed_qualified`; the receipt was `confirmed_committed` with attribution `confirmed_after_issue_attempt`. The 526-byte manifest has SHA-256 `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3`, matching the receipt filename and its `manifest_sha256`. Segment sizes were 4,294,901,760 and 65,536 bytes, summing to the source length.
+
+The 65,546-byte Windows journal has SHA-256 `8bd9fc7459b324645fb85b6480661415f6bd3af33f8ee44e9fb4f06261eec985`. Its phases were `prepared`, `provisional_output_visible`, `staging`, `verified`, `receipt_commit_started`, `receipt_committed`, and `completed`, in that order. The journal remains on G: with the earlier 3,365-byte failed-attempt journal, whose SHA-256 `60579cf2ece1205465a504f8d08057d7e6c4f98c1a928f1c100ff74638661d53` is unchanged. Per-file and per-directory `FlushFileBuffers` calls succeeded. A volume-wide flush returned access denied, and the run does not establish power-loss durability. Evidence is under `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/b-validation`.
+
+The inner Split directory reports attribute mask 48, with both Directory and Archive set.
+Read-only postflight hashes of segments `00` and `01` matched the manifest.
+
+| Required target | Qualification environment and fixture | Status |
+| --- | --- | --- |
+| macOS arm64 | Current Mac; identified disposable file-backed FAT32 volume; ordinary-user NSCB execution | NOT QUALIFIED; attempt 3 is historical |
+| Windows x86_64 | OBIGAMING; designated disposable FAT32 fixture mounted as `G:`; ordinary-user `nscb-test` execution | NOT QUALIFIED; attempt 3 is historical |
+| Linux x86_64 | Apex; identified disposable file-backed FAT32 volume; ordinary-user `daniel` execution | NOT QUALIFIED; attempt 2 is historical |
+| Linux aarch64 | Native `ubuntu-24.04-arm` runner; isolated disposable file-backed FAT32 fixture; ordinary runner-user NSCB execution | NOT QUALIFIED; PR #94 run #46277294908 exercised capabilities only |
+
+Do not substitute a different architecture or fixture. Elevated setup is permitted only to provision an isolated runner fixture; the NSCB process must run as the ordinary account. Physical media, `/boot/efi`, and external consumer tests do not satisfy this matrix. A target remains NOT QUALIFIED if its identity, direct output hashes, receipt result, or synchronization evidence is missing.
+
+## Physical-device and external-consumer qualification
+
+This procedure records two separate results. Physical-device evidence covers medium identity, transfer integrity, and preservation. External-consumer evidence covers Horizon's exact readback of the split stream and rejection of the corrupted control. Neither result qualifies direct production or any row in the four-target matrix. Physical-device work remains a separate release gate.
+
+Before any physical step, ask the owner to identify the disposable FAT32 medium (model, capacity, volume label, and volume serial), Windows host (computer name, edition, version, and build), and Switch (model and firmware), and provide the Goldleaf release or commit. Record the selected drive or mount path with those identities. Stop if a connected device does not match. Do not format media, write raw sectors, automatically unmount or remount storage, modify unrelated data, or use a physical medium for direct-production testing. Use only the APFS-to-FAT32 transfer recipe above for this procedure.
 
 The PowerShell examples use drive `E:`. Replace it with the identified volume's drive letter.
 The Windows host must provide PowerShell and Python 3 available as `python3` for the control-copy measurements.
