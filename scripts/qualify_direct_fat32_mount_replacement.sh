@@ -119,12 +119,18 @@ assert result["split_receipt_attribution"] == "not_attempted", result
 assert "provisional_output_visible" in result["milestones"], result
 assert "published" not in result["milestones"], result
 journals = [
-    artifact["relative_name"]
+    artifact
     for artifact in result["artifacts"]
-    if artifact["role"] == "split_transaction_journal"
+    if artifact["relative_name"].startswith(".nscb-split-direct-")
+    and artifact["relative_name"].endswith(".journal")
 ]
 assert len(journals) == 1, journals
-journal = journals[0]
+journal_artifact = journals[0]
+assert journal_artifact["role"] == "uncertain_entry", journal_artifact
+assert journal_artifact["parent_identity_matches"] is False, journal_artifact
+assert journal_artifact["path_identity_matches"] is None, journal_artifact
+assert journal_artifact["retained"] is False, journal_artifact
+journal = journal_artifact["relative_name"]
 assert journal.startswith(".nscb-split-direct-") and journal.endswith(".journal"), journal
 print(journal)
 PY
