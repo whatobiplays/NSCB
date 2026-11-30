@@ -1,0 +1,1 @@
+5aad9e62d3a48cb9948373d237db41cc9538faca7df5dcf34b6635a3850e88f6  target/release/nscb

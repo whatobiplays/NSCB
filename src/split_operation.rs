@@ -955,6 +955,9 @@ enum SplitTestFailpoint {
     DirectFailManifestFileSync,
     DirectFailManifestDirectorySync,
     DirectFailFinalizationDirectorySync,
+    DirectFailArchiveAttributeRead,
+    DirectFailArchiveAttributeSet,
+    DirectFailArchiveAttributeReadback,
     DirectCancelBeforeExistingBundleCompletion,
     DirectCancelBeforeExistingReceiptCompletion,
     DirectCancelAfterExistingReceiptJournalCompletion,
@@ -3043,6 +3046,9 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectFailManifestFileSync
             | SplitTestFailpoint::DirectFailManifestDirectorySync
             | SplitTestFailpoint::DirectFailFinalizationDirectorySync
+            | SplitTestFailpoint::DirectFailArchiveAttributeRead
+            | SplitTestFailpoint::DirectFailArchiveAttributeSet
+            | SplitTestFailpoint::DirectFailArchiveAttributeReadback
             | SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion
             | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
             | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion
@@ -3435,11 +3441,96 @@ enum JournalPhase {
     Published,
     ReceiptCommitStarted,
     ReceiptCommitted,
+    ReceiptCommitRejected,
     Completed,
     RolledBack,
     Cleaning,
     CleanupComplete,
     Uncertain,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalReceiptPredecessorState {
+    Absent,
+    Active,
+    Revoked,
+    Mismatched,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalReceiptAdmission {
+    NotAdmitted,
+    Admitted,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalReceiptIssueResult {
+    NotAttempted,
+    Issued,
+    StaleEvidence,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalReceiptObservedState {
+    Active,
+    Revoked,
+    Absent,
+    Mismatched,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalReceiptConfirmation {
+    PredecessorObserved,
+    ExistingActive,
+    CurrentAttempt,
+    CompetingWriter,
+    Rejected,
+    Uncertain,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct JournalReceiptEvidence {
+    predecessor_revision: u64,
+    predecessor_state: JournalReceiptPredecessorState,
+    admission: JournalReceiptAdmission,
+    issue_result: JournalReceiptIssueResult,
+    observed_state: JournalReceiptObservedState,
+    observed_revision: Option<u64>,
+    confirmation: JournalReceiptConfirmation,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalArchiveStatus {
+    Set,
+    AlreadySet,
+    ExternalFinalizationRequired,
+    UnsupportedFilesystem,
+    UnqualifiedPlatform,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum JournalArchiveFailure {
+    InvalidSplitSet,
+    DestinationChanged,
+    AttributeReadFailed,
+    AttributeSetFailed,
+    AttributeReadbackFailed,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum JournalArchiveOutcome {
+    Status(JournalArchiveStatus),
+    Failure(JournalArchiveFailure),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -3520,6 +3611,10 @@ struct JournalRecord {
     segment_lengths: Vec<u64>,
     #[serde(default)]
     artifacts: Vec<JournalArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_evidence: Option<JournalReceiptEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_outcome: Option<JournalArchiveOutcome>,
     #[serde(default)]
     cleanup_name_hex: Option<String>,
     #[serde(default)]
@@ -3563,6 +3658,8 @@ impl JournalRecord {
             manifest_sha256: None,
             segment_lengths: snapshot.segment_lengths.clone(),
             artifacts: Vec::new(),
+            receipt_evidence: None,
+            archive_outcome: None,
             cleanup_name_hex: None,
             cleanup_parent_identity: None,
         }
@@ -3580,7 +3677,7 @@ impl JournalRecord {
             &state.destination_name,
             None,
         );
-        record.version = 3;
+        record.version = 4;
         record.publication_kind = JournalPublicationKind::DirectFat32;
         record
     }
@@ -7974,7 +8071,7 @@ fn journal_layout(record: &JournalRecord) -> Option<SplitLayout> {
             Some(SplitLayout::Canonical)
         }
         2 => record.layout.filter(|layout| !layout.is_canonical()),
-        3 if record.publication_kind == JournalPublicationKind::DirectFat32 => {
+        3 | 4 if record.publication_kind == JournalPublicationKind::DirectFat32 => {
             match record.layout {
                 None if record.segment_names.is_empty() => Some(SplitLayout::Canonical),
                 Some(layout) if !layout.is_canonical() => Some(layout),
@@ -8044,7 +8141,7 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
                     )))
         }
         JournalPublicationKind::DirectFat32 => {
-            record.version == 3
+            matches!(record.version, 3 | 4)
                 && record.staging_name_hex == record.destination_name_hex
                 && !matches!(
                     record.phase,
@@ -8273,6 +8370,7 @@ fn journal_record_is_valid(record: &JournalRecord) -> bool {
             JournalPhase::Verified
                 | JournalPhase::ReceiptCommitStarted
                 | JournalPhase::ReceiptCommitted
+                | JournalPhase::ReceiptCommitRejected
                 | JournalPhase::Completed
                 | JournalPhase::Uncertain
         ),
@@ -8377,14 +8475,20 @@ fn journal_phase_can_advance(previous: &JournalRecord, next: &JournalRecord) -> 
                 | (JournalPhase::Staging, JournalPhase::Uncertain)
                 | (JournalPhase::Verified, JournalPhase::ReceiptCommitStarted)
                 | (JournalPhase::Verified, JournalPhase::Completed)
+                | (JournalPhase::Verified, JournalPhase::ReceiptCommitRejected)
                 | (JournalPhase::Verified, JournalPhase::Uncertain)
                 | (
                     JournalPhase::ReceiptCommitStarted,
                     JournalPhase::ReceiptCommitted
                 )
+                | (
+                    JournalPhase::ReceiptCommitStarted,
+                    JournalPhase::ReceiptCommitRejected
+                )
                 | (JournalPhase::ReceiptCommitStarted, JournalPhase::Uncertain)
                 | (JournalPhase::ReceiptCommitted, JournalPhase::Completed)
                 | (JournalPhase::ReceiptCommitted, JournalPhase::Uncertain)
+                | (JournalPhase::ReceiptCommitRejected, JournalPhase::Uncertain)
         );
     }
     match (previous.phase, next.phase) {
@@ -8429,6 +8533,7 @@ fn journal_phase_can_advance(previous: &JournalRecord, next: &JournalRecord) -> 
         (JournalPhase::ReceiptCommitted, next) => {
             matches!(next, JournalPhase::Completed | JournalPhase::Uncertain)
         }
+        (JournalPhase::ReceiptCommitRejected, _) => false,
         (JournalPhase::RolledBack, next) => {
             matches!(next, JournalPhase::Cleaning | JournalPhase::CleanupComplete)
         }
@@ -9021,6 +9126,8 @@ mod producer_tests {
             staging_identity: None,
             manifest_sha256: None,
             artifacts: Vec::new(),
+            receipt_evidence: None,
+            archive_outcome: None,
             cleanup_name_hex: None,
             cleanup_parent_identity: None,
         };
@@ -9170,6 +9277,8 @@ mod producer_tests {
                         state: ArtifactState::Planned,
                     },
                 ],
+                receipt_evidence: None,
+                archive_outcome: None,
                 cleanup_name_hex: None,
                 cleanup_parent_identity: None,
             }
@@ -13821,6 +13930,8 @@ mod producer_tests {
             manifest_sha256: None,
             segment_lengths: Vec::new(),
             artifacts: Vec::new(),
+            receipt_evidence: None,
+            archive_outcome: None,
             cleanup_name_hex: None,
             cleanup_parent_identity: None,
         };

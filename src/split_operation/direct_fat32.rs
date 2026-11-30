@@ -708,12 +708,14 @@ fn reject_pending_journals(
     parent_path: &Path,
     destination_name: &OsStr,
     session: &OperationSession,
+    blocked_journal_name: &mut Option<std::ffi::OsString>,
 ) -> Result<(), OperationFailureCode> {
     let parent_identity =
         handle_identity(parent).ok_or(OperationFailureCode::UnsupportedCapability)?;
     verify_parent_path(parent, parent_path)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    let target_name = super::encode_os_name(destination_name);
+    let (transaction_id, _) = direct_transaction_names_for_attempt(destination_name, 0);
+    let journal_prefix = format!(".nscb-split-{transaction_id}");
     let entries =
         fs::read_dir(parent_path).map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     for entry in entries {
@@ -721,20 +723,23 @@ fn reject_pending_journals(
         let entry = entry.map_err(|_| OperationFailureCode::PublicationUncertain)?;
         let name = entry.file_name();
         let name_text = name.to_string_lossy();
-        if !name_text.starts_with(".nscb-split-") || !name_text.ends_with(".journal") {
+        if !name_text.starts_with(&journal_prefix) || !name_text.ends_with(".journal") {
             continue;
         }
-        let journal = open_direct_journal_writer(parent, parent_path, &name)
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-        if journal.record.destination_name_hex != target_name {
-            continue;
-        }
+        let journal = match open_direct_journal_writer(parent, parent_path, &name) {
+            Ok(journal) => journal,
+            Err(_) => {
+                *blocked_journal_name = Some(name);
+                return Err(OperationFailureCode::PublicationUncertain);
+            }
+        };
         if matches!(
             journal.record.phase,
             super::JournalPhase::Completed | super::JournalPhase::CleanupComplete
         ) {
             continue;
         }
+        *blocked_journal_name = Some(name);
         return Err(OperationFailureCode::PublicationUncertain);
     }
     if handle_identity(parent) != Some(parent_identity)
@@ -836,10 +841,14 @@ pub(super) fn execute(
 ///
 /// An existing bundle is already up to date only when an active receipt
 /// matches and a second source, manifest, segment, and path check succeeds
-/// after receipt lookup. A new bundle reserves its final name, writes a
-/// journal and segments, installs the manifest last, verifies the output,
-/// then commits the receipt. Once reserved, failed transactions retain their
-/// visible artifacts for preservation-only recovery.
+/// after receipt lookup. This path does not create a journal or change the
+/// destination namespace. A new bundle reserves its final name and records
+/// ownership and trust transitions in a private journal. Both paths
+/// revalidate the active receipt and complete while serialized with receipt
+/// updates. Before comparing the destination identity, this operation checks
+/// only journals whose deterministic names are bound to that destination. It
+/// repeats the check under the destination lock before reserving a new bundle.
+/// Unrelated journals remain untouched.
 fn execute_transaction(
     plan: &mut SplitPlan<'_>,
     session: &OperationSession,
@@ -862,6 +871,22 @@ fn execute_transaction(
         .map_err(|code| failure(code, false))?;
     verify_source(state, cancellation).map_err(|code| failure(code, false))?;
 
+    let bundle_name = snapshot
+        .bundle_directory
+        .file_name()
+        .ok_or_else(|| failure(OperationFailureCode::UnsafePath, false))?;
+    if let Err(code) = reject_pending_journals(
+        &state.destination_parent,
+        parent_path,
+        bundle_name,
+        session,
+        &mut state.direct_journal_name,
+    ) {
+        let mut failure = failure(code, state.direct_journal_name.is_some());
+        failure.publication_state = SplitPublicationState::NotVisible;
+        return Err(failure);
+    }
+
     let destination_now = crate::file_identity::path_identity(&snapshot.bundle_directory);
     if destination_now != state.destination_identity {
         return Err(failure(OperationFailureCode::DestinationChanged, false));
@@ -874,35 +899,108 @@ fn execute_transaction(
             verify_existing_bundle(snapshot, state, Some(&verification_cancellation))
                 .map_err(|code| failure(code, false))?;
         if matches_source {
-            let outcome = classify_existing_destination(snapshot.conflict_policy, true, false)
-                .expect("an exact, qualified destination is already up to date");
-            #[cfg(test)]
-            if direct_test_interruption_requested(
-                state,
-                super::SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion,
-            ) {
-                let _ = session.cancel();
+            let outcome = if snapshot.conflict_policy == super::ConflictPolicy::Skip {
+                OperationOutcome::Skipped
+            } else {
+                classify_existing_destination(snapshot.conflict_policy, true, false)
+                    .expect("an exact, qualified destination is already up to date")
+            };
+            let manifest_bytes = fs::read(&snapshot.manifest_path)
+                .map_err(|_| failure(OperationFailureCode::ValidationFailed, false))?;
+            let manifest_sha256 = Sha256Digest::digest(&manifest_bytes);
+            let is_cancelled = || {
+                session.cancellation_requested().unwrap_or(true)
+                    || verification_cancellation.is_cancelled()
+            };
+            let validation = run_receipt_validation(
+                state.trust_store,
+                &manifest_sha256,
+                &is_cancelled,
+                &mut |receipt_result, validation_state| {
+                    if validation_state != DirectReceiptValidationState::Serialized {
+                        return Err(uncertain_receipt_validation_failure(false));
+                    }
+                    let receipt = match receipt_result {
+                        Ok(Some(receipt))
+                            if receipt_matches_source(
+                                &receipt,
+                                snapshot.source.size(),
+                                state.source_sha256,
+                                manifest_sha256,
+                            ) =>
+                        {
+                            receipt
+                        }
+                        Ok(_) => {
+                            let mut result =
+                                failure(OperationFailureCode::SplitTrustUnavailable, false);
+                            result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                            return Err(result);
+                        }
+                        Err(_) => return Err(uncertain_receipt_validation_failure(false)),
+                    };
+                    match verify_existing_bundle_with_receipt(
+                        snapshot,
+                        state,
+                        Some(&verification_cancellation),
+                        Some(&receipt),
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) | Err(OperationFailureCode::ValidationFailed) => {
+                            let mut result = failure(OperationFailureCode::ValidationFailed, false);
+                            result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                            return Err(result);
+                        }
+                        Err(code) => {
+                            let mut result = failure(code, false);
+                            result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                            return Err(result);
+                        }
+                    }
+                    #[cfg(test)]
+                    if direct_test_interruption_requested(
+                        state,
+                        super::SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion,
+                    ) {
+                        let _ = session.cancel();
+                    }
+                    if !session.begin_completion().unwrap_or(false) {
+                        let mut result = failure(OperationFailureCode::Cancelled, false);
+                        result.receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
+                        result.publication_state = SplitPublicationState::SourceBackedQualified;
+                        result.receipt_attribution = SplitReceiptAttribution::ExistingActiveReceipt;
+                        return Err(result);
+                    }
+                    Ok(DirectSuccess {
+                        outcome,
+                        receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+                        publication_state: SplitPublicationState::SourceBackedQualified,
+                        receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+                        archive_attribute_status: None,
+                        journal_created: false,
+                    })
+                },
+            );
+            match validation {
+                ReceiptValidationRun::Invoked {
+                    action_result: Ok(success),
+                    writer_result: Ok(()),
+                } => {
+                    milestones.push(OperationMilestone::Validated);
+                    session.record_milestone(OperationMilestone::Validated);
+                    return Ok(success);
+                }
+                ReceiptValidationRun::Invoked {
+                    action_result: Err(result),
+                    writer_result: Ok(()),
+                } => return Err(result),
+                ReceiptValidationRun::NotInvoked
+                | ReceiptValidationRun::Repeated
+                | ReceiptValidationRun::Invoked {
+                    writer_result: Err(_),
+                    ..
+                } => return Err(uncertain_receipt_validation_failure(false)),
             }
-            if !session
-                .begin_completion()
-                .map_err(|code| failure(code, false))?
-            {
-                let mut cancelled = failure(OperationFailureCode::Cancelled, false);
-                cancelled.receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
-                cancelled.publication_state = SplitPublicationState::SourceBackedQualified;
-                cancelled.receipt_attribution = SplitReceiptAttribution::ExistingActiveReceipt;
-                return Err(cancelled);
-            }
-            milestones.push(OperationMilestone::Validated);
-            session.record_milestone(OperationMilestone::Validated);
-            return Ok(DirectSuccess {
-                outcome,
-                receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
-                publication_state: SplitPublicationState::SourceBackedQualified,
-                receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
-                archive_attribute_status: None,
-                journal_created: false,
-            });
         }
     }
 
@@ -910,10 +1008,6 @@ fn execute_transaction(
     mount
         .verify_parent(&state.destination_parent, parent_path)
         .map_err(|code| failure(code, false))?;
-    let bundle_name = snapshot
-        .bundle_directory
-        .file_name()
-        .ok_or_else(|| failure(OperationFailureCode::UnsafePath, false))?;
     let destination_lock = acquire_direct_destination_lock(
         &state.destination_parent,
         state.destination_parent_identity,
@@ -929,12 +1023,21 @@ fn execute_transaction(
             parent_path,
         )
         .map_err(|code| failure(code, false))?;
+    if let Err(code) = reject_pending_journals(
+        &state.destination_parent,
+        parent_path,
+        bundle_name,
+        session,
+        &mut state.direct_journal_name,
+    ) {
+        let mut failure = failure(code, state.direct_journal_name.is_some());
+        failure.publication_state = SplitPublicationState::NotVisible;
+        return Err(failure);
+    }
     if crate::file_identity::path_identity(&snapshot.bundle_directory) != state.destination_identity
     {
         return Err(failure(OperationFailureCode::DestinationChanged, false));
     }
-    reject_pending_journals(&state.destination_parent, parent_path, bundle_name, session)
-        .map_err(|code| failure(code, false))?;
     if state.destination_identity.is_some() {
         let contains_qualified_set = state.skipped
             && super::bundle_contains_one_qualified_split_set(
@@ -1388,11 +1491,53 @@ fn execute_transaction(
         mount
             .verify_child(&canonical, canonical_path)
             .map_err(&mut retain_failure)?;
-        match crate::split_finalization::finalize_split_directory_with_cancellation(
+        #[cfg(test)]
+        let finalization = match state.test_failpoint {
+            Some(super::SplitTestFailpoint::DirectFailArchiveAttributeRead) => Err(
+                crate::split_finalization::CancellableSplitFinalizationError::Finalization(
+                    crate::split_finalization::SplitFinalizationError::for_qualification_test(
+                        crate::split_finalization::SplitFinalizationErrorCode::AttributeReadFailed,
+                        true,
+                    ),
+                ),
+            ),
+            Some(super::SplitTestFailpoint::DirectFailArchiveAttributeSet) => Err(
+                crate::split_finalization::CancellableSplitFinalizationError::Finalization(
+                    crate::split_finalization::SplitFinalizationError::for_qualification_test(
+                        crate::split_finalization::SplitFinalizationErrorCode::AttributeSetFailed,
+                        true,
+                    ),
+                ),
+            ),
+            Some(super::SplitTestFailpoint::DirectFailArchiveAttributeReadback) => Err(
+                crate::split_finalization::CancellableSplitFinalizationError::Finalization(
+                    crate::split_finalization::SplitFinalizationError::for_qualification_test(
+                        crate::split_finalization::SplitFinalizationErrorCode::AttributeReadbackFailed,
+                        true,
+                    ),
+                ),
+            ),
+            _ => crate::split_finalization::finalize_split_directory_with_cancellation(
+                canonical_path,
+                cancellation,
+            ),
+        };
+        #[cfg(not(test))]
+        let finalization = crate::split_finalization::finalize_split_directory_with_cancellation(
             canonical_path,
             cancellation,
-        ) {
-            Ok(status) => archive_attribute_status.set(Some(status)),
+        );
+        match finalization {
+            Ok(status) => {
+                archive_attribute_status.set(Some(status));
+                journal
+                    .append(super::JournalPhase::Verified, |record| {
+                        record.archive_outcome = Some(super::JournalArchiveOutcome::Status(
+                            journal_archive_status(status),
+                        ));
+                    })
+                    .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+            }
             Err(crate::split_finalization::CancellableSplitFinalizationError::Cancelled) => {
                 let code = check_cancelled(session)
                     .err()
@@ -1402,12 +1547,24 @@ fn execute_transaction(
             Err(crate::split_finalization::CancellableSplitFinalizationError::Finalization(
                 error,
             )) => {
-                return Err(retain_failure(match error.code() {
-                    crate::split_finalization::SplitFinalizationErrorCode::DestinationChanged => {
-                        OperationFailureCode::DestinationChanged
-                    }
-                    _ => OperationFailureCode::ValidationFailed,
-                }));
+                let code = error.code();
+                journal
+                    .append(super::JournalPhase::Verified, |record| {
+                        record.archive_outcome = Some(super::JournalArchiveOutcome::Failure(
+                            journal_archive_failure(code),
+                        ));
+                    })
+                    .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+                if archive_attribute_failure_is_non_integrity(
+                    code,
+                    error.manifest_consistency_verified(),
+                ) {
+                    archive_attribute_status.set(Some(
+                        crate::split_finalization::SplitArchiveAttributeStatus::ExternalFinalizationRequired,
+                    ));
+                } else {
+                    return Err(retain_failure(archive_failure_code(code)));
+                }
             }
         }
     }
@@ -1425,7 +1582,7 @@ fn execute_transaction(
     )
     .and_then(|()| sync_directory(&bundle, bundle_path))
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
-    .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
     verify_output_contents(
         snapshot,
         state.source_sha256,
@@ -1476,6 +1633,20 @@ fn execute_transaction(
             })
         })?;
     check_cancelled(session).map_err(&mut retain_failure)?;
+    let predecessor = previous_receipt
+        .as_ref()
+        .map_or(0, SplitTrustReceipt::predecessor_revision);
+    let mut receipt_evidence = initial_receipt_evidence(
+        previous_receipt.as_ref(),
+        snapshot.source.size(),
+        state.source_sha256,
+        manifest_sha256,
+    );
+    journal
+        .append(super::JournalPhase::Verified, |record| {
+            record.receipt_evidence = Some(receipt_evidence.clone());
+        })
+        .map_err(&mut retain_failure)?;
     receipt_lock
         .validate(&state.destination_parent, &destination_lock, parent_path)
         .map_err(&mut retain_failure)?;
@@ -1486,88 +1657,200 @@ fn execute_transaction(
             parent_path,
         )
         .map_err(&mut retain_failure)?;
-    if let Some(receipt) = previous_receipt.as_ref()
-        && !receipt.is_revoked()
-        && receipt.source_size_bytes() == snapshot.source.size()
-        && *receipt.source_sha256() == state.source_sha256
-        && *receipt.manifest_sha256() == manifest_sha256
-    {
-        check_cancelled(session).map_err(&mut retain_failure)?;
-        verify_source(state, cancellation).map_err(&mut retain_failure)?;
-        verify_output_contents(
-            snapshot,
-            state.source_sha256,
-            &bundle,
-            bundle_path,
-            &canonical,
-            canonical_path,
-            &manifest_bytes,
-            &segments,
-            cancellation,
-            session,
-            true,
-            Some(&segment_writers),
-            Some(&manifest_file),
-        )
-        .map_err(&mut retain_failure)?;
-        receipt_lock
-            .validate(&state.destination_parent, &destination_lock, parent_path)
-            .map_err(&mut retain_failure)?;
-        destination_lock
-            .validate(
-                &state.destination_parent,
-                state.destination_parent_identity,
-                parent_path,
-            )
-            .map_err(&mut retain_failure)?;
-        mount
-            .verify_parent(&state.destination_parent, parent_path)
-            .map_err(&mut retain_failure)?;
-        #[cfg(test)]
-        if direct_test_interruption_requested(
-            state,
-            super::SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion,
-        ) {
-            let _ = session.cancel();
-        }
-        check_cancelled(session).map_err(&mut retain_failure)?;
-        journal
-            .append(super::JournalPhase::Completed, |_| {})
-            .map_err(&mut retain_failure)?;
-        publication_state.set(SplitPublicationState::SourceBackedQualified);
-        receipt_attribution.set(SplitReceiptAttribution::ExistingActiveReceipt);
-        #[cfg(test)]
-        if direct_test_interruption_requested(
-            state,
-            super::SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion,
-        ) {
-            let _ = session.cancel();
-        }
-        if !session.begin_completion().map_err(|code| DirectFailure {
-            code,
-            receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
-            publication_state: SplitPublicationState::SourceBackedQualified,
-            receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
-            archive_attribute_status: archive_attribute_status.get(),
-            journal_created: true,
-        })? {
-            return Err(DirectFailure {
-                code: OperationFailureCode::Cancelled,
-                receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
-                publication_state: SplitPublicationState::SourceBackedQualified,
-                receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
-                archive_attribute_status: archive_attribute_status.get(),
-                journal_created: true,
-            });
-        }
-        return Ok(DirectSuccess {
-            outcome: OperationOutcome::SplitCreated,
-            receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
-            publication_state: SplitPublicationState::SourceBackedQualified,
-            receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
-            archive_attribute_status: archive_attribute_status.get(),
-            journal_created: true,
-        });
+    if previous_receipt.is_some() {
+        let validation = run_receipt_validation(
+            state.trust_store,
+            &manifest_sha256,
+            &cancellation_probe,
+            &mut |receipt_result, validation_state| {
+                if validation_state != DirectReceiptValidationState::Serialized {
+                    receipt_evidence.observed_state =
+                        super::JournalReceiptObservedState::Unavailable;
+                    receipt_evidence.confirmation = super::JournalReceiptConfirmation::Uncertain;
+                    let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    });
+                    let mut result = uncertain_receipt_validation_failure(true);
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+
+                let current = match receipt_result {
+                    Ok(Some(receipt))
+                        if receipt_matches_source(
+                            &receipt,
+                            snapshot.source.size(),
+                            state.source_sha256,
+                            manifest_sha256,
+                        ) =>
+                    {
+                        receipt
+                    }
+                    Ok(receipt) => {
+                        receipt_evidence.observed_state = observed_receipt_state(
+                            receipt.as_ref(),
+                            snapshot.source.size(),
+                            state.source_sha256,
+                            manifest_sha256,
+                        );
+                        receipt_evidence.observed_revision = receipt
+                            .as_ref()
+                            .map(SplitTrustReceipt::predecessor_revision);
+                        receipt_evidence.confirmation = super::JournalReceiptConfirmation::Rejected;
+                        let journal_result =
+                            journal.append(super::JournalPhase::ReceiptCommitRejected, |record| {
+                                record.receipt_evidence = Some(receipt_evidence.clone());
+                            });
+                        let mut result = failure(
+                            if journal_result.is_err() {
+                                OperationFailureCode::PublicationUncertain
+                            } else {
+                                OperationFailureCode::SplitTrustUnavailable
+                            },
+                            true,
+                        );
+                        result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                        result.archive_attribute_status = archive_attribute_status.get();
+                        return Err(result);
+                    }
+                    Err(_) => {
+                        receipt_evidence.observed_state =
+                            super::JournalReceiptObservedState::Unavailable;
+                        receipt_evidence.confirmation =
+                            super::JournalReceiptConfirmation::Uncertain;
+                        let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                            record.receipt_evidence = Some(receipt_evidence.clone());
+                        });
+                        let mut result = uncertain_receipt_validation_failure(true);
+                        result.archive_attribute_status = archive_attribute_status.get();
+                        return Err(result);
+                    }
+                };
+
+                if let Err(code) = verify_source(state, cancellation)
+                    .and_then(|()| {
+                        verify_output_contents(
+                            snapshot,
+                            state.source_sha256,
+                            &bundle,
+                            bundle_path,
+                            &canonical,
+                            canonical_path,
+                            &manifest_bytes,
+                            &segments,
+                            cancellation,
+                            session,
+                            true,
+                            Some(&segment_writers),
+                            Some(&manifest_file),
+                        )
+                    })
+                    .and_then(|()| {
+                        receipt_lock.validate(
+                            &state.destination_parent,
+                            &destination_lock,
+                            parent_path,
+                        )
+                    })
+                    .and_then(|()| {
+                        destination_lock.validate(
+                            &state.destination_parent,
+                            state.destination_parent_identity,
+                            parent_path,
+                        )
+                    })
+                    .and_then(|()| mount.verify_parent(&state.destination_parent, parent_path))
+                {
+                    let mut result = failure(code, true);
+                    result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+
+                receipt_evidence.observed_state = super::JournalReceiptObservedState::Active;
+                receipt_evidence.observed_revision = Some(current.predecessor_revision());
+                receipt_evidence.confirmation = super::JournalReceiptConfirmation::ExistingActive;
+                if journal
+                    .append(super::JournalPhase::Verified, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    })
+                    .is_err()
+                {
+                    let mut result = uncertain_receipt_validation_failure(true);
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+                #[cfg(test)]
+                if direct_test_interruption_requested(
+                    state,
+                    super::SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion,
+                ) {
+                    let _ = session.cancel();
+                }
+                if cancellation_probe() {
+                    let mut result = failure(OperationFailureCode::Cancelled, true);
+                    result.receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
+                    result.publication_state = SplitPublicationState::SourceBackedQualified;
+                    result.receipt_attribution = SplitReceiptAttribution::ExistingActiveReceipt;
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+                if journal
+                    .append(super::JournalPhase::Completed, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    })
+                    .is_err()
+                {
+                    let mut result = uncertain_receipt_validation_failure(true);
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+                #[cfg(test)]
+                if direct_test_interruption_requested(
+                    state,
+                    super::SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion,
+                ) {
+                    let _ = session.cancel();
+                }
+                if !session.begin_completion().unwrap_or(false) {
+                    let mut result = failure(OperationFailureCode::Cancelled, true);
+                    result.receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
+                    result.publication_state = SplitPublicationState::SourceBackedQualified;
+                    result.receipt_attribution = SplitReceiptAttribution::ExistingActiveReceipt;
+                    result.archive_attribute_status = archive_attribute_status.get();
+                    return Err(result);
+                }
+                Ok(DirectSuccess {
+                    outcome: OperationOutcome::SplitCreated,
+                    receipt_state: SplitReceiptCommitState::ConfirmedCommitted,
+                    publication_state: SplitPublicationState::SourceBackedQualified,
+                    receipt_attribution: SplitReceiptAttribution::ExistingActiveReceipt,
+                    archive_attribute_status: archive_attribute_status.get(),
+                    journal_created: true,
+                })
+            },
+        );
+
+        return match validation {
+            ReceiptValidationRun::Invoked {
+                action_result: Ok(success),
+                writer_result: Ok(()),
+            } => Ok(success),
+            ReceiptValidationRun::Invoked {
+                action_result: Err(result),
+                writer_result: Ok(()),
+            } => Err(result),
+            ReceiptValidationRun::NotInvoked
+            | ReceiptValidationRun::Repeated
+            | ReceiptValidationRun::Invoked {
+                writer_result: Err(_),
+                ..
+            } => {
+                let mut result = uncertain_receipt_validation_failure(true);
+                result.archive_attribute_status = archive_attribute_status.get();
+                Err(result)
+            }
+        };
     }
 
     check_cancelled(session).map_err(&mut retain_failure)?;
@@ -1608,9 +1891,12 @@ fn execute_transaction(
     {
         return Err(retain_failure(OperationFailureCode::Cancelled));
     }
+    receipt_evidence.admission = super::JournalReceiptAdmission::Admitted;
     journal
-        .append(super::JournalPhase::ReceiptCommitStarted, |_| {})
-        .map_err(&mut retain_failure)?;
+        .append(super::JournalPhase::ReceiptCommitStarted, |record| {
+            record.receipt_evidence = Some(receipt_evidence.clone());
+        })
+        .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
     #[cfg(test)]
     if direct_test_interruption_requested(
         state,
@@ -1619,9 +1905,6 @@ fn execute_transaction(
         return Err(retain_failure(OperationFailureCode::PublicationFailed));
     }
 
-    let predecessor = previous_receipt
-        .as_ref()
-        .map_or(0, |receipt| receipt.predecessor_revision());
     let receipt =
         SplitTrustReceipt::new(manifest_sha256, snapshot.source.size(), state.source_sha256)
             .with_predecessor_revision(predecessor);
@@ -1633,33 +1916,104 @@ fn execute_transaction(
     let commit_result = state.trust_store.issue_with_commit_state(
         receipt,
         &mut |issue_result, receipt_lookup, locked_store, serialized| {
-            receipt_state = match receipt_lookup {
-                Ok(Some(receipt))
-                    if !receipt.is_revoked()
-                        && receipt.source_size_bytes() == snapshot.source.size()
-                        && *receipt.source_sha256() == state.source_sha256
-                        && *receipt.manifest_sha256() == manifest_sha256 =>
-                {
-                    SplitReceiptCommitState::ConfirmedCommitted
+            receipt_evidence.issue_result = match issue_result {
+                Ok(()) => super::JournalReceiptIssueResult::Issued,
+                Err(SplitTrustStoreError::StaleEvidence) => {
+                    super::JournalReceiptIssueResult::StaleEvidence
                 }
-                _ => SplitReceiptCommitState::Uncertain,
+                Err(_) => super::JournalReceiptIssueResult::Failed,
             };
-            if receipt_state == SplitReceiptCommitState::ConfirmedCommitted {
-                receipt_attribution.set(SplitReceiptAttribution::ConfirmedAfterIssueAttempt);
-            }
+            receipt_evidence.observed_state = match &receipt_lookup {
+                Ok(receipt) => observed_receipt_state(
+                    receipt.as_ref(),
+                    snapshot.source.size(),
+                    state.source_sha256,
+                    manifest_sha256,
+                ),
+                Err(_) => super::JournalReceiptObservedState::Unavailable,
+            };
+            let observed_receipt = receipt_lookup.as_ref().ok().and_then(Option::as_ref);
+            receipt_evidence.observed_revision =
+                observed_receipt.map(SplitTrustReceipt::predecessor_revision);
+            let active_receipt = observed_receipt.filter(|receipt| {
+                receipt_matches_source(
+                    receipt,
+                    snapshot.source.size(),
+                    state.source_sha256,
+                    manifest_sha256,
+                )
+            });
+            let expected_revision = predecessor.checked_add(1);
+            let current_attempt_committed = issue_result.is_ok()
+                && active_receipt.is_some_and(|receipt| {
+                    Some(receipt.predecessor_revision()) == expected_revision
+                });
+            let competing_receipt_active =
+                matches!(issue_result, Err(SplitTrustStoreError::StaleEvidence))
+                    && active_receipt
+                        .is_some_and(|receipt| receipt.predecessor_revision() > predecessor);
+
             if !serialized || locked_store.is_none() {
-                receipt_state = SplitReceiptCommitState::Uncertain;
-                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                if matches!(issue_result, Err(SplitTrustStoreError::StaleEvidence)) {
+                    receipt_state = SplitReceiptCommitState::ConfirmedUncommitted;
+                    publication_state.set(SplitPublicationState::CompleteUnreceipted);
+                    receipt_attribution.set(SplitReceiptAttribution::NotAttempted);
+                    receipt_evidence.confirmation = super::JournalReceiptConfirmation::Rejected;
+                    commit_failure = Some(OperationFailureCode::SplitTrustUnavailable);
+                    let _ = journal.append(super::JournalPhase::ReceiptCommitRejected, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone())
+                    });
+                } else {
+                    receipt_state = SplitReceiptCommitState::Uncertain;
+                    publication_state.set(SplitPublicationState::ReceiptUncertain);
+                    receipt_attribution.set(SplitReceiptAttribution::Uncertain);
+                    receipt_evidence.confirmation = super::JournalReceiptConfirmation::Uncertain;
+                    commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                    let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    });
+                }
                 return Err(SplitTrustStoreError::Unavailable);
             }
-            if receipt_state != SplitReceiptCommitState::ConfirmedCommitted {
-                commit_failure = Some(if issue_result.is_err() {
-                    OperationFailureCode::SplitTrustUnavailable
-                } else {
-                    OperationFailureCode::PublicationUncertain
+
+            if competing_receipt_active {
+                receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
+                receipt_attribution.set(SplitReceiptAttribution::ExistingActiveReceipt);
+                receipt_evidence.confirmation = super::JournalReceiptConfirmation::CompetingWriter;
+            } else if current_attempt_committed {
+                receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
+                receipt_attribution.set(SplitReceiptAttribution::ConfirmedAfterIssueAttempt);
+                receipt_evidence.confirmation = super::JournalReceiptConfirmation::CurrentAttempt;
+            } else if matches!(issue_result, Err(SplitTrustStoreError::StaleEvidence)) {
+                receipt_state = SplitReceiptCommitState::ConfirmedUncommitted;
+                publication_state.set(SplitPublicationState::CompleteUnreceipted);
+                receipt_attribution.set(SplitReceiptAttribution::NotAttempted);
+                receipt_evidence.confirmation = super::JournalReceiptConfirmation::Rejected;
+                commit_failure = Some(OperationFailureCode::SplitTrustUnavailable);
+                if journal
+                    .append(super::JournalPhase::ReceiptCommitRejected, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    })
+                    .is_err()
+                {
+                    receipt_state = SplitReceiptCommitState::Uncertain;
+                    publication_state.set(SplitPublicationState::ReceiptUncertain);
+                    receipt_attribution.set(SplitReceiptAttribution::Uncertain);
+                    commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                }
+                return Err(SplitTrustStoreError::Unavailable);
+            } else {
+                receipt_state = SplitReceiptCommitState::Uncertain;
+                publication_state.set(SplitPublicationState::ReceiptUncertain);
+                receipt_attribution.set(SplitReceiptAttribution::Uncertain);
+                receipt_evidence.confirmation = super::JournalReceiptConfirmation::Uncertain;
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                    record.receipt_evidence = Some(receipt_evidence.clone());
                 });
                 return Err(SplitTrustStoreError::Unavailable);
             }
+
             if verify_output_contents(
                 snapshot,
                 state.source_sha256,
@@ -1677,8 +2031,11 @@ fn execute_transaction(
             )
             .is_err()
             {
-                receipt_state = SplitReceiptCommitState::Uncertain;
+                publication_state.set(SplitPublicationState::ReceiptUncertain);
                 commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                    record.receipt_evidence = Some(receipt_evidence.clone());
+                });
                 return Err(SplitTrustStoreError::Unavailable);
             }
             if receipt_lock
@@ -1692,8 +2049,11 @@ fn execute_transaction(
                     )
                     .is_err()
             {
-                receipt_state = SplitReceiptCommitState::Uncertain;
+                publication_state.set(SplitPublicationState::ReceiptUncertain);
                 commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                let _ = journal.append(super::JournalPhase::Uncertain, |record| {
+                    record.receipt_evidence = Some(receipt_evidence.clone());
+                });
                 return Err(SplitTrustStoreError::Unavailable);
             }
             #[cfg(test)]
@@ -1705,10 +2065,13 @@ fn execute_transaction(
             let journal_append_failed = false;
             if journal_append_failed
                 || journal
-                    .append(super::JournalPhase::ReceiptCommitted, |_| {})
+                    .append(super::JournalPhase::ReceiptCommitted, |record| {
+                        record.receipt_evidence = Some(receipt_evidence.clone());
+                    })
                     .and_then(|()| journal.append(super::JournalPhase::Completed, |_| {}))
                     .is_err()
             {
+                publication_state.set(SplitPublicationState::ReceiptUncertain);
                 commit_failure = Some(OperationFailureCode::PublicationUncertain);
                 return Err(SplitTrustStoreError::Unavailable);
             }
@@ -1725,7 +2088,7 @@ fn execute_transaction(
             archive_attribute_status: archive_attribute_status.get(),
             journal_created: true,
         };
-        if receipt_state != SplitReceiptCommitState::ConfirmedCommitted {
+        if receipt_state == SplitReceiptCommitState::Uncertain {
             failure.publication_state = SplitPublicationState::ReceiptUncertain;
             failure.receipt_attribution = SplitReceiptAttribution::Uncertain;
         }
@@ -1753,6 +2116,86 @@ fn failure(code: OperationFailureCode, journal_created: bool) -> DirectFailure {
         archive_attribute_status: None,
         journal_created,
     }
+}
+
+enum ReceiptValidationRun<T> {
+    NotInvoked,
+    Repeated,
+    Invoked {
+        action_result: Result<T, DirectFailure>,
+        writer_result: Result<(), crate::split_trust::SplitTrustStoreError>,
+    },
+}
+
+/// Describes whether receipt validation ran under the trust store's writer lock.
+/// The callback's separate lock signals are accepted only when both agree.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DirectReceiptValidationState {
+    Unavailable,
+    Serialized,
+}
+
+impl DirectReceiptValidationState {
+    fn from_writer_signals(serialized: bool, locked_store_present: bool) -> Self {
+        match (serialized, locked_store_present) {
+            (true, true) => Self::Serialized,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+type DirectReceiptValidationAction<'a, T> = dyn FnMut(
+        Result<
+            Option<crate::split_trust::SplitTrustReceipt>,
+            crate::split_trust::SplitTrustStoreError,
+        >,
+        DirectReceiptValidationState,
+    ) -> Result<T, DirectFailure>
+    + 'a;
+
+/// Separates the operation decision from a trust writer's lock and I/O result.
+fn run_receipt_validation<T>(
+    trust_store: &dyn crate::split_trust::SplitTrustWriter,
+    manifest_sha256: &Sha256Digest,
+    is_cancelled: &dyn Fn() -> bool,
+    action: &mut DirectReceiptValidationAction<'_, T>,
+) -> ReceiptValidationRun<T> {
+    let mut callback_count = 0;
+    let mut action_result = None;
+    let writer_result = trust_store.with_receipt_validation(
+        manifest_sha256,
+        is_cancelled,
+        &mut |receipt_result, locked_store, serialized| {
+            callback_count += 1;
+            if callback_count == 1 {
+                action_result = Some(action(
+                    receipt_result,
+                    DirectReceiptValidationState::from_writer_signals(
+                        serialized,
+                        locked_store.is_some(),
+                    ),
+                ));
+            }
+            Ok(())
+        },
+    );
+
+    match callback_count {
+        0 => ReceiptValidationRun::NotInvoked,
+        1 => ReceiptValidationRun::Invoked {
+            action_result: action_result.expect("one callback stores one action result"),
+            writer_result,
+        },
+        _ => ReceiptValidationRun::Repeated,
+    }
+}
+
+fn uncertain_receipt_validation_failure(journal_created: bool) -> DirectFailure {
+    let mut result = failure(OperationFailureCode::PublicationUncertain, journal_created);
+    result.receipt_state = SplitReceiptCommitState::Uncertain;
+    result.publication_state = SplitPublicationState::ReceiptUncertain;
+    result.receipt_attribution = SplitReceiptAttribution::Uncertain;
+    result
 }
 
 #[cfg(test)]
@@ -2609,6 +3052,15 @@ fn verify_existing_bundle(
     state: &mut super::SplitPlanState<'_>,
     cancellation: Option<&CancellationHandle>,
 ) -> Result<bool, OperationFailureCode> {
+    verify_existing_bundle_with_receipt(snapshot, state, cancellation, None)
+}
+
+fn verify_existing_bundle_with_receipt(
+    snapshot: &super::SplitPlanSnapshot,
+    state: &mut super::SplitPlanState<'_>,
+    cancellation: Option<&CancellationHandle>,
+    validated_receipt: Option<&SplitTrustReceipt>,
+) -> Result<bool, OperationFailureCode> {
     let bundle = match open_plan_directory(&snapshot.bundle_directory) {
         Ok(bundle) => bundle,
         Err(_) => return Ok(false),
@@ -2694,23 +3146,28 @@ fn verify_existing_bundle(
     )?;
     let manifest_sha256 = Sha256Digest::digest(&manifest_bytes);
     let is_cancelled = || cancellation.is_some_and(|handle| handle.is_cancelled());
-    let receipt = state
-        .trust_store
-        .lookup_for_planning(&manifest_sha256, &is_cancelled)
-        .map_err(|_| {
-            if is_cancelled() {
-                OperationFailureCode::Cancelled
-            } else {
-                OperationFailureCode::SplitTrustUnavailable
-            }
-        })?;
-    let receipt_is_active = receipt.is_some_and(|receipt| {
-        !receipt.is_revoked()
-            && receipt.source_size_bytes() == snapshot.source.size()
-            && *receipt.source_sha256() == state.source_sha256
-            && *receipt.manifest_sha256() == manifest_sha256
-    });
-    if !receipt_is_active {
+    let receipt = if let Some(receipt) = validated_receipt {
+        Some(receipt.clone())
+    } else {
+        state
+            .trust_store
+            .lookup_for_planning(&manifest_sha256, &is_cancelled)
+            .map_err(|_| {
+                if is_cancelled() {
+                    OperationFailureCode::Cancelled
+                } else {
+                    OperationFailureCode::SplitTrustUnavailable
+                }
+            })?
+    };
+    if !receipt.is_some_and(|receipt| {
+        receipt_matches_source(
+            &receipt,
+            snapshot.source.size(),
+            state.source_sha256,
+            manifest_sha256,
+        )
+    }) {
         return Ok(false);
     }
     if is_cancelled() {
@@ -2745,6 +3202,133 @@ fn verify_existing_bundle(
         return Err(OperationFailureCode::Cancelled);
     }
     Ok(true)
+}
+
+fn receipt_matches_source(
+    receipt: &SplitTrustReceipt,
+    source_size: u64,
+    source_sha256: Sha256Digest,
+    manifest_sha256: Sha256Digest,
+) -> bool {
+    !receipt.is_revoked()
+        && receipt.source_size_bytes() == source_size
+        && *receipt.source_sha256() == source_sha256
+        && *receipt.manifest_sha256() == manifest_sha256
+}
+
+fn receipt_predecessor_state(
+    receipt: Option<&SplitTrustReceipt>,
+    source_size: u64,
+    source_sha256: Sha256Digest,
+    manifest_sha256: Sha256Digest,
+) -> super::JournalReceiptPredecessorState {
+    match receipt {
+        None => super::JournalReceiptPredecessorState::Absent,
+        Some(receipt) if receipt.is_revoked() => super::JournalReceiptPredecessorState::Revoked,
+        Some(receipt)
+            if receipt_matches_source(receipt, source_size, source_sha256, manifest_sha256) =>
+        {
+            super::JournalReceiptPredecessorState::Active
+        }
+        Some(_) => super::JournalReceiptPredecessorState::Mismatched,
+    }
+}
+
+fn observed_receipt_state(
+    receipt: Option<&SplitTrustReceipt>,
+    source_size: u64,
+    source_sha256: Sha256Digest,
+    manifest_sha256: Sha256Digest,
+) -> super::JournalReceiptObservedState {
+    match receipt {
+        None => super::JournalReceiptObservedState::Absent,
+        Some(receipt) if receipt.is_revoked() => super::JournalReceiptObservedState::Revoked,
+        Some(receipt)
+            if receipt_matches_source(receipt, source_size, source_sha256, manifest_sha256) =>
+        {
+            super::JournalReceiptObservedState::Active
+        }
+        Some(_) => super::JournalReceiptObservedState::Mismatched,
+    }
+}
+
+fn initial_receipt_evidence(
+    receipt: Option<&SplitTrustReceipt>,
+    source_size: u64,
+    source_sha256: Sha256Digest,
+    manifest_sha256: Sha256Digest,
+) -> super::JournalReceiptEvidence {
+    super::JournalReceiptEvidence {
+        predecessor_revision: receipt.map_or(0, SplitTrustReceipt::predecessor_revision),
+        predecessor_state: receipt_predecessor_state(
+            receipt,
+            source_size,
+            source_sha256,
+            manifest_sha256,
+        ),
+        admission: super::JournalReceiptAdmission::NotAdmitted,
+        issue_result: super::JournalReceiptIssueResult::NotAttempted,
+        observed_state: observed_receipt_state(
+            receipt,
+            source_size,
+            source_sha256,
+            manifest_sha256,
+        ),
+        observed_revision: receipt.map(SplitTrustReceipt::predecessor_revision),
+        confirmation: super::JournalReceiptConfirmation::PredecessorObserved,
+    }
+}
+
+fn journal_archive_status(
+    status: crate::split_finalization::SplitArchiveAttributeStatus,
+) -> super::JournalArchiveStatus {
+    use crate::split_finalization::SplitArchiveAttributeStatus as Status;
+    match status {
+        Status::Set => super::JournalArchiveStatus::Set,
+        Status::AlreadySet => super::JournalArchiveStatus::AlreadySet,
+        Status::ExternalFinalizationRequired => {
+            super::JournalArchiveStatus::ExternalFinalizationRequired
+        }
+        Status::UnsupportedFilesystem => super::JournalArchiveStatus::UnsupportedFilesystem,
+        Status::UnqualifiedPlatform => super::JournalArchiveStatus::UnqualifiedPlatform,
+    }
+}
+
+fn journal_archive_failure(
+    code: crate::split_finalization::SplitFinalizationErrorCode,
+) -> super::JournalArchiveFailure {
+    use crate::split_finalization::SplitFinalizationErrorCode as Code;
+    match code {
+        Code::InvalidSplitSet => super::JournalArchiveFailure::InvalidSplitSet,
+        Code::DestinationChanged => super::JournalArchiveFailure::DestinationChanged,
+        Code::AttributeReadFailed => super::JournalArchiveFailure::AttributeReadFailed,
+        Code::AttributeSetFailed => super::JournalArchiveFailure::AttributeSetFailed,
+        Code::AttributeReadbackFailed => super::JournalArchiveFailure::AttributeReadbackFailed,
+    }
+}
+
+fn archive_attribute_failure_is_non_integrity(
+    code: crate::split_finalization::SplitFinalizationErrorCode,
+    manifest_consistency_verified: bool,
+) -> bool {
+    manifest_consistency_verified
+        && matches!(
+            code,
+            crate::split_finalization::SplitFinalizationErrorCode::AttributeReadFailed
+                | crate::split_finalization::SplitFinalizationErrorCode::AttributeSetFailed
+                | crate::split_finalization::SplitFinalizationErrorCode::AttributeReadbackFailed
+        )
+}
+
+fn archive_failure_code(
+    code: crate::split_finalization::SplitFinalizationErrorCode,
+) -> OperationFailureCode {
+    match code {
+        crate::split_finalization::SplitFinalizationErrorCode::DestinationChanged => {
+            OperationFailureCode::DestinationChanged
+        }
+        _ => OperationFailureCode::ValidationFailed,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3916,6 +4500,7 @@ mod tests {
             &OperationSession::new(),
             None,
         );
+        assert!(first.failure().is_none(), "{first:?}");
         let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
         let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
 
@@ -3939,6 +4524,573 @@ mod tests {
         assert_eq!(
             trust.lookup(&manifest_sha256).unwrap().unwrap(),
             receipt_before
+        );
+    }
+
+    #[test]
+    fn receipt_validation_state_requires_consistent_writer_signals() {
+        use super::DirectReceiptValidationState::{self, Serialized, Unavailable};
+
+        assert_eq!(
+            DirectReceiptValidationState::from_writer_signals(true, true),
+            Serialized
+        );
+        assert_eq!(
+            DirectReceiptValidationState::from_writer_signals(false, false),
+            Unavailable
+        );
+        assert_eq!(
+            DirectReceiptValidationState::from_writer_signals(true, false),
+            Unavailable
+        );
+        assert_eq!(
+            DirectReceiptValidationState::from_writer_signals(false, true),
+            Unavailable
+        );
+    }
+
+    #[test]
+    fn competing_writers_with_same_predecessor_report_competitor_separately() {
+        let first_root = tempfile::tempdir().unwrap();
+        let second_root = tempfile::tempdir().unwrap();
+        let source_bytes = b"two destinations share one receipt predecessor";
+        let trust = LocalSplitTrustStore::new(first_root.path().join("shared-state"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_writer = RacingDirectTrustWriter {
+            inner: trust.clone(),
+            barrier: std::sync::Arc::clone(&barrier),
+        };
+        let second_writer = RacingDirectTrustWriter {
+            inner: trust.clone(),
+            barrier,
+        };
+        let first_plan = direct_test_plan(first_root.path(), source_bytes, &first_writer);
+        let second_plan = direct_test_plan(second_root.path(), source_bytes, &second_writer);
+
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| super::execute(first_plan, &OperationSession::new(), None));
+            let second =
+                scope.spawn(|| super::execute(second_plan, &OperationSession::new(), None));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+
+        for result in [&first, &second] {
+            assert_eq!(result.failure(), None, "{result:?}");
+            assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+            assert_eq!(
+                result.split_receipt_commit_state(),
+                Some(SplitReceiptCommitState::ConfirmedCommitted)
+            );
+        }
+        let attributions = [
+            first.split_receipt_attribution().unwrap(),
+            second.split_receipt_attribution().unwrap(),
+        ];
+        assert_eq!(
+            attributions
+                .iter()
+                .filter(|value| **value == SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+                .count(),
+            1
+        );
+        assert_eq!(
+            attributions
+                .iter()
+                .filter(|value| **value == SplitReceiptAttribution::ExistingActiveReceipt)
+                .count(),
+            1
+        );
+
+        let mut confirmations = Vec::new();
+        for root in [first_root.path(), second_root.path()] {
+            let destination_parent = root.join("destination");
+            let journal_path = direct_journal_path(&destination_parent);
+            let journal = super::open_direct_journal_writer(
+                &std::fs::File::open(&destination_parent).unwrap(),
+                &destination_parent,
+                journal_path.file_name().unwrap(),
+            )
+            .unwrap();
+            let evidence = journal.record.receipt_evidence.unwrap();
+            assert_eq!(evidence.predecessor_revision, 0);
+            assert_eq!(
+                evidence.admission,
+                super::super::JournalReceiptAdmission::Admitted
+            );
+            confirmations.push((evidence.issue_result, evidence.confirmation));
+        }
+        assert!(confirmations.contains(&(
+            super::super::JournalReceiptIssueResult::Issued,
+            super::super::JournalReceiptConfirmation::CurrentAttempt
+        )));
+        assert!(confirmations.contains(&(
+            super::super::JournalReceiptIssueResult::StaleEvidence,
+            super::super::JournalReceiptConfirmation::CompetingWriter
+        )));
+    }
+
+    #[test]
+    fn revocation_after_new_output_receipt_lookup_blocks_reuse_without_reissuing() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"receipt revoked during direct publication";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            root.path().join("destination/output.bundle"),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.revoke_before_receipt_validation();
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::SplitTrustUnavailable)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(
+            trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .unwrap()
+                .is_revoked()
+        );
+        assert!(root.path().join("destination/output.bundle").is_dir());
+        let journal_path = direct_journal_path(root.path().join("destination").as_path());
+        assert!(journal_path.exists());
+        let journal = super::open_direct_journal_writer(
+            &std::fs::File::open(root.path().join("destination")).unwrap(),
+            &root.path().join("destination"),
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            journal.record.phase,
+            super::super::JournalPhase::ReceiptCommitRejected
+        );
+        let evidence = journal.record.receipt_evidence.unwrap();
+        assert_eq!(
+            evidence.admission,
+            super::super::JournalReceiptAdmission::NotAdmitted
+        );
+        assert_eq!(
+            evidence.observed_state,
+            super::super::JournalReceiptObservedState::Revoked
+        );
+        assert_eq!(
+            evidence.confirmation,
+            super::super::JournalReceiptConfirmation::Rejected
+        );
+    }
+
+    #[test]
+    fn receipt_validation_return_error_after_new_output_reuse_is_uncertain() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"receipt validation return failure after direct completion";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.fail_after_receipt_validation();
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::Uncertain)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::ReceiptUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::Uncertain)
+        );
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap().unwrap(),
+            receipt_before
+        );
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let journal = super::open_direct_journal_writer(
+            &std::fs::File::open(&destination_parent).unwrap(),
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(journal.record.phase, super::super::JournalPhase::Completed);
+        assert_eq!(
+            journal.record.receipt_evidence.unwrap().confirmation,
+            super::super::JournalReceiptConfirmation::ExistingActive
+        );
+    }
+
+    #[test]
+    fn rejected_receipt_journal_blocks_retry_and_preserves_provisional_output() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"keep rejected direct output for preservation-only recovery";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.revoke_before_receipt_validation();
+
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            first.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::SplitTrustUnavailable)
+        );
+        assert_eq!(first.outcome(), None);
+        assert_eq!(
+            first.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let segment_path = bundle_path.join("game.nsp/00");
+        let manifest_path = bundle_path.join("game.nsp.nscb-split.json");
+        let paths = [
+            journal_path.clone(),
+            bundle_path.clone(),
+            segment_path.clone(),
+            manifest_path.clone(),
+        ];
+        let before = paths
+            .iter()
+            .map(|path| {
+                (
+                    path.clone(),
+                    crate::file_identity::path_identity(path),
+                    fs::symlink_metadata(path).unwrap().len(),
+                    path.is_file().then(|| fs::read(path).unwrap()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let revoked_receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        assert!(revoked_receipt.is_revoked());
+
+        let retry = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            retry.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(retry.state(), crate::JobState::Failed);
+        assert_eq!(retry.outcome(), None);
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap(),
+            Some(revoked_receipt)
+        );
+        for (path, identity, length, bytes) in &before {
+            assert_eq!(
+                crate::file_identity::path_identity(path),
+                *identity,
+                "{path:?}"
+            );
+            assert_eq!(
+                fs::symlink_metadata(path).unwrap().len(),
+                *length,
+                "{path:?}"
+            );
+            if let Some(bytes) = bytes {
+                assert_eq!(fs::read(path).unwrap(), *bytes, "{path:?}");
+            }
+            let relative = path.strip_prefix(root.path()).unwrap();
+            let artifact = retry
+                .artifacts()
+                .iter()
+                .find(|artifact| artifact.path().ends_with(relative))
+                .unwrap_or_else(|| panic!("missing preserved artifact {path:?}"));
+            assert!(artifact.retained(), "{path:?}");
+        }
+        assert_eq!(
+            retry.retained_storage_bytes(),
+            Some(
+                fs::metadata(&journal_path).unwrap().len()
+                    + fs::metadata(&segment_path).unwrap().len()
+                    + fs::metadata(&manifest_path).unwrap().len()
+            )
+        );
+    }
+
+    #[test]
+    fn revocation_after_already_up_to_date_lookup_prevents_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"receipt revoked before already-up-to-date completion";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.outcome(), Some(OperationOutcome::SplitCreated));
+        let bundle_path = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let destination_parent = bundle_path.parent().unwrap();
+        let entries_before = fs::read_dir(destination_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.revoke_before_receipt_validation();
+        let mut plan = direct_test_plan(root.path(), source_bytes, &writer);
+        plan.state.destination_identity = crate::file_identity::path_identity(&bundle_path);
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::SplitTrustUnavailable)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(
+            trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .unwrap()
+                .is_revoked()
+        );
+        assert!(bundle_path.is_dir());
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+        let entries_after = fs::read_dir(destination_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries_after, entries_before);
+    }
+
+    #[test]
+    fn receipt_validation_return_error_after_already_up_to_date_completion_is_uncertain() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"receipt validation can fail after its callback completes";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.failure(), None, "{first:?}");
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        let bundle_path = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let destination_parent = bundle_path.parent().unwrap();
+        let entries_before = fs::read_dir(destination_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            bundle_path.clone(),
+            source_bytes,
+            direct_test_manifest(source_bytes),
+            false,
+            false,
+        );
+        writer.fail_after_receipt_validation();
+        let mut plan = direct_test_plan(root.path(), source_bytes, &writer);
+        plan.state.destination_identity = crate::file_identity::path_identity(&bundle_path);
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::Uncertain)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::ReceiptUncertain)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::Uncertain)
+        );
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap().unwrap(),
+            receipt_before
+        );
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+        let entries_after = fs::read_dir(destination_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries_after, entries_before);
+    }
+
+    #[test]
+    fn transferred_bundle_skips_without_mutating_destination_namespace() {
+        let source_root = tempfile::tempdir().unwrap();
+        let destination_root = tempfile::tempdir().unwrap();
+        let source_bytes = b"skip a verified transfer in a clean parent";
+        let trust = LocalSplitTrustStore::new(source_root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(source_root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.outcome(), Some(OperationOutcome::SplitCreated));
+        let source_bundle = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let destination_parent = destination_root.path().join("destination");
+        fs::create_dir_all(&destination_parent).unwrap();
+        let destination_bundle = destination_parent.join("output.bundle");
+        fs::create_dir_all(destination_bundle.join("game.nsp")).unwrap();
+        fs::copy(
+            source_bundle.join("game.nsp/00"),
+            destination_bundle.join("game.nsp/00"),
+        )
+        .unwrap();
+        fs::copy(
+            source_bundle.join("game.nsp.nscb-split.json"),
+            destination_bundle.join("game.nsp.nscb-split.json"),
+        )
+        .unwrap();
+        let entries_before = fs::read_dir(&destination_parent)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    super::handle_identity(&std::fs::File::open(&path).unwrap()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut plan = direct_test_plan(destination_root.path(), source_bytes, &trust);
+        plan.state.destination_identity = crate::file_identity::path_identity(&destination_bundle);
+        plan.snapshot.conflict_policy = super::super::ConflictPolicy::Skip;
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(result.failure(), None);
+        assert_eq!(result.outcome(), Some(OperationOutcome::Skipped));
+        let entries_after = fs::read_dir(&destination_parent)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    super::handle_identity(&std::fs::File::open(&path).unwrap()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(entries_after, entries_before);
+        assert_eq!(entries_before.len(), 1);
+        assert!(
+            !destination_parent
+                .join(super::super::SPLIT_LOCK_DIRECTORY_NAME)
+                .exists()
+        );
+        assert_eq!(
+            fs::read(destination_bundle.join("game.nsp/00")).unwrap(),
+            source_bytes
         );
     }
 
@@ -4313,15 +5465,15 @@ mod tests {
         assert_eq!(result.outcome(), None);
         assert_eq!(
             result.split_receipt_commit_state(),
-            Some(SplitReceiptCommitState::NotAttempted)
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
         );
         assert_eq!(
             result.split_publication_state(),
-            Some(SplitPublicationState::CompleteUnreceipted)
+            Some(SplitPublicationState::SourceBackedQualified)
         );
         assert_eq!(
             result.split_receipt_attribution(),
-            Some(SplitReceiptAttribution::NotAttempted)
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
         );
         assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
         assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
@@ -4738,10 +5890,16 @@ mod tests {
             let canonical_path = bundle_path.join("game.nsp");
 
             let result = super::execute(plan, &OperationSession::new(), None);
+            let expected_failure =
+                if failpoint == SplitTestFailpoint::DirectFailFinalizationDirectorySync {
+                    OperationFailureCode::PublicationUncertain
+                } else {
+                    OperationFailureCode::WriteFailed
+                };
 
             assert_eq!(
                 result.failure().map(|failure| failure.code()),
-                Some(OperationFailureCode::WriteFailed),
+                Some(expected_failure),
                 "sync failure {failpoint:?}"
             );
             assert_eq!(result.outcome(), None);
@@ -4838,10 +5996,33 @@ mod tests {
             Some(SplitReceiptAttribution::Uncertain)
         );
         assert_eq!(writer.issue_calls.load(Ordering::SeqCst), 1);
-        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        let receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        assert!(!receipt.is_revoked());
+        assert_eq!(receipt.source_size_bytes(), source_bytes.len() as u64);
+        assert_eq!(
+            *receipt.source_sha256(),
+            crate::Sha256Digest::digest(source_bytes)
+        );
+        assert_eq!(*receipt.manifest_sha256(), manifest_sha256);
         assert_eq!(
             fs::read(bundle_path.join("game.nsp.nscb-split.json")).unwrap(),
             manifest_bytes
+        );
+        let journal_path = direct_journal_path(&destination_parent);
+        let journal = super::open_direct_journal_writer(
+            &std::fs::File::open(&destination_parent).unwrap(),
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        let receipt_evidence = journal.record.receipt_evidence.unwrap();
+        assert_eq!(
+            receipt_evidence.issue_result,
+            super::super::JournalReceiptIssueResult::Issued
+        );
+        assert_eq!(
+            receipt_evidence.confirmation,
+            super::super::JournalReceiptConfirmation::Uncertain
         );
         assert_eq!(
             result.retained_storage_bytes(),
@@ -4855,6 +6036,335 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stale_evidence_rejection_is_definite_without_an_active_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"stale predecessor with no active receipt";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let writer = StaleEvidenceRejectingTrustWriter {
+            inner: trust.clone(),
+            issue_calls: AtomicUsize::new(0),
+        };
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::SplitTrustUnavailable)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedUncommitted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(writer.issue_calls.load(Ordering::SeqCst), 1);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let journal = super::open_direct_journal_writer(
+            &std::fs::File::open(&destination_parent).unwrap(),
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            journal.record.phase,
+            super::super::JournalPhase::ReceiptCommitRejected
+        );
+        let receipt_evidence = journal.record.receipt_evidence.unwrap();
+        assert_eq!(
+            receipt_evidence.admission,
+            super::super::JournalReceiptAdmission::Admitted
+        );
+        assert_eq!(
+            receipt_evidence.issue_result,
+            super::super::JournalReceiptIssueResult::StaleEvidence
+        );
+        assert_eq!(
+            receipt_evidence.observed_state,
+            super::super::JournalReceiptObservedState::Absent
+        );
+        assert_eq!(
+            receipt_evidence.confirmation,
+            super::super::JournalReceiptConfirmation::Rejected
+        );
+    }
+
+    #[test]
+    fn attribute_only_finalization_failures_continue_after_verified_sync() {
+        for (failpoint, expected_failure) in [
+            (
+                SplitTestFailpoint::DirectFailArchiveAttributeRead,
+                super::super::JournalArchiveFailure::AttributeReadFailed,
+            ),
+            (
+                SplitTestFailpoint::DirectFailArchiveAttributeSet,
+                super::super::JournalArchiveFailure::AttributeSetFailed,
+            ),
+            (
+                SplitTestFailpoint::DirectFailArchiveAttributeReadback,
+                super::super::JournalArchiveFailure::AttributeReadbackFailed,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let source_bytes = b"archive attribute failure leaves bytes independently qualified";
+            let manifest_bytes = direct_test_manifest(source_bytes);
+            let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let result = super::execute(
+                direct_test_plan_with_failpoint(root.path(), source_bytes, &trust, Some(failpoint)),
+                &OperationSession::new(),
+                None,
+            );
+
+            assert_eq!(result.failure(), None, "{result:?}");
+            assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+            assert_eq!(
+                result.split_archive_attribute_status(),
+                Some(
+                    crate::split_finalization::SplitArchiveAttributeStatus::
+                        ExternalFinalizationRequired
+                )
+            );
+            assert_eq!(
+                result.split_publication_state(),
+                Some(SplitPublicationState::SourceBackedQualified)
+            );
+            let receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+            assert!(!receipt.is_revoked());
+            let destination_parent = root.path().join("destination");
+            let journal_path = direct_journal_path(&destination_parent);
+            let journal = super::open_direct_journal_writer(
+                &std::fs::File::open(&destination_parent).unwrap(),
+                &destination_parent,
+                journal_path.file_name().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                journal.record.archive_outcome,
+                Some(super::super::JournalArchiveOutcome::Failure(
+                    expected_failure
+                ))
+            );
+            assert_eq!(
+                journal.record.receipt_evidence.unwrap().confirmation,
+                super::super::JournalReceiptConfirmation::CurrentAttempt
+            );
+        }
+    }
+
+    #[test]
+    fn production_execution_preserves_unfinished_and_untrusted_journal_artifacts() {
+        #[derive(Clone, Copy, Debug)]
+        enum JournalCase {
+            Unfinished,
+            Malformed,
+            Unbound,
+            IdentityMismatch,
+        }
+
+        for case in [
+            JournalCase::Unfinished,
+            JournalCase::Malformed,
+            JournalCase::Unbound,
+            JournalCase::IdentityMismatch,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let source_bytes = b"preserve recovery evidence from production execution";
+            let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let destination_parent = root.path().join("destination");
+            let bundle_path = destination_parent.join("output.bundle");
+            let journal_path = direct_journal_path(&destination_parent);
+
+            match case {
+                JournalCase::Unfinished | JournalCase::Unbound | JournalCase::IdentityMismatch => {
+                    let failpoint = match case {
+                        JournalCase::Unbound => {
+                            SplitTestFailpoint::DirectInterruptionAfterUnboundJournalSync
+                        }
+                        _ => SplitTestFailpoint::DirectInterruptionAfterJournalCreate,
+                    };
+                    let first = super::execute(
+                        direct_test_plan_with_failpoint(
+                            root.path(),
+                            source_bytes,
+                            &trust,
+                            Some(failpoint),
+                        ),
+                        &OperationSession::new(),
+                        None,
+                    );
+                    assert!(first.failure().is_some(), "{case:?}: {first:?}");
+                    assert!(journal_path.exists());
+                    if matches!(case, JournalCase::IdentityMismatch) {
+                        let original = fs::read(&journal_path).unwrap();
+                        let mut records = original
+                            .split_inclusive(|byte| *byte == b'\n')
+                            .map(<[u8]>::to_vec)
+                            .collect::<Vec<_>>();
+                        let last_record = records.last_mut().unwrap();
+                        let record_bytes = last_record.strip_suffix(b"\n").unwrap_or(last_record);
+                        let mut record: super::super::JournalRecord =
+                            serde_json::from_slice(record_bytes).unwrap();
+                        let identity = record.journal_identity.as_mut().unwrap();
+                        let last = identity.pop().unwrap();
+                        identity.push(if last == '0' { '1' } else { '0' });
+                        *last_record = serde_json::to_vec(&record).unwrap();
+                        last_record.push(b'\n');
+                        let bytes = records.concat();
+                        fs::write(&journal_path, bytes).unwrap();
+                    }
+                }
+                JournalCase::Malformed => {
+                    fs::create_dir_all(bundle_path.join("game.nsp")).unwrap();
+                    fs::write(bundle_path.join("game.nsp/00"), b"partial segment data").unwrap();
+                    fs::write(bundle_path.join("owner.bin"), b"unrelated owner data").unwrap();
+                    fs::write(&journal_path, b"not a journal record\n").unwrap();
+                }
+            }
+
+            let mut observed_paths = vec![journal_path.clone()];
+            if matches!(case, JournalCase::Malformed) {
+                observed_paths.extend([
+                    bundle_path.clone(),
+                    bundle_path.join("game.nsp"),
+                    bundle_path.join("game.nsp/00"),
+                    bundle_path.join("owner.bin"),
+                ]);
+            }
+            let before = observed_paths
+                .iter()
+                .map(|path| {
+                    (
+                        path.clone(),
+                        crate::file_identity::path_identity(path),
+                        fs::symlink_metadata(path)
+                            .ok()
+                            .map(|metadata| metadata.len()),
+                        path.is_file().then(|| fs::read(path).unwrap()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let session = OperationSession::new();
+            let result = super::execute(
+                direct_test_plan(root.path(), source_bytes, &trust),
+                &session,
+                None,
+            );
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(OperationFailureCode::PublicationUncertain),
+                "{case:?}: {result:?}"
+            );
+            assert_eq!(result.state(), crate::JobState::Failed);
+            assert_eq!(result.outcome(), None);
+            assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+            for (path, identity, length, bytes) in before {
+                assert_eq!(
+                    crate::file_identity::path_identity(&path),
+                    identity,
+                    "{case:?} {path:?}"
+                );
+                assert_eq!(
+                    fs::symlink_metadata(&path)
+                        .ok()
+                        .map(|metadata| metadata.len()),
+                    length,
+                    "{case:?} {path:?}"
+                );
+                if let Some(bytes) = bytes.as_ref() {
+                    assert_eq!(
+                        fs::read(&path).unwrap(),
+                        bytes.as_slice(),
+                        "{case:?} {path:?}"
+                    );
+                }
+                let artifact = result
+                    .artifacts()
+                    .iter()
+                    .find(|artifact| {
+                        path.strip_prefix(root.path())
+                            .is_ok_and(|relative| artifact.path().ends_with(relative))
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{case:?}: missing retained artifact {path:?}: {result:?}")
+                    });
+                assert!(artifact.retained(), "{case:?} {path:?}");
+                assert_eq!(
+                    artifact.role(),
+                    if matches!(case, JournalCase::Unfinished) {
+                        crate::operation::OperationArtifactRole::SplitTransactionJournal
+                    } else {
+                        crate::operation::OperationArtifactRole::UncertainEntry
+                    },
+                    "{case:?} {path:?}"
+                );
+                if let Some(bytes) = bytes.as_ref() {
+                    assert_eq!(
+                        artifact
+                            .path_length()
+                            .or(artifact.length())
+                            .or(artifact.recorded_length()),
+                        Some(bytes.len() as u64),
+                        "{case:?} {path:?}"
+                    );
+                }
+            }
+            match case {
+                JournalCase::Unfinished => {
+                    assert_eq!(
+                        result.retained_storage_bytes(),
+                        Some(fs::metadata(&journal_path).unwrap().len())
+                    );
+                }
+                _ => assert_eq!(result.retained_storage_bytes(), None, "{case:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_malformed_journal_does_not_block_a_new_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"new destination beside retained journal";
+        let destination_parent = root.path().join("destination");
+        fs::create_dir_all(&destination_parent).unwrap();
+        let (_, unrelated_name) = super::direct_transaction_names(OsStr::new("unrelated.bundle"));
+        let unrelated_journal = destination_parent.join(unrelated_name);
+        let unrelated_bytes = b"unreadable journal for another bundle\n";
+        fs::write(&unrelated_journal, unrelated_bytes).unwrap();
+
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert!(result.failure().is_none(), "{result:?}");
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(fs::read(&unrelated_journal).unwrap(), unrelated_bytes);
+        assert!(
+            root.path()
+                .join("destination/output.bundle/game.nsp/00")
+                .is_file()
+        );
+    }
+
     struct DirectTestTrustWriter {
         inner: LocalSplitTrustStore,
         session: OperationSession,
@@ -4865,6 +6375,8 @@ mod tests {
         cancel_at_receipt_commit: bool,
         mutate_segment_after_planning_lookup: AtomicBool,
         cancel_after_planning_lookup: AtomicBool,
+        revoke_before_receipt_validation: AtomicBool,
+        fail_after_receipt_validation: AtomicBool,
         replace_segment_after_recovery_lookup: AtomicBool,
         replacement_identity_changed: AtomicBool,
         recovery_lookup_observed_exact_output: AtomicBool,
@@ -4893,6 +6405,8 @@ mod tests {
                 cancel_at_receipt_commit,
                 mutate_segment_after_planning_lookup: AtomicBool::new(false),
                 cancel_after_planning_lookup: AtomicBool::new(false),
+                revoke_before_receipt_validation: AtomicBool::new(false),
+                fail_after_receipt_validation: AtomicBool::new(false),
                 replace_segment_after_recovery_lookup: AtomicBool::new(false),
                 replacement_identity_changed: AtomicBool::new(false),
                 recovery_lookup_observed_exact_output: AtomicBool::new(false),
@@ -4929,6 +6443,16 @@ mod tests {
 
         fn cancel_after_planning_lookup(&self) {
             self.cancel_after_planning_lookup
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn revoke_before_receipt_validation(&self) {
+            self.revoke_before_receipt_validation
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn fail_after_receipt_validation(&self) {
+            self.fail_after_receipt_validation
                 .store(true, Ordering::SeqCst);
         }
     }
@@ -5011,6 +6535,32 @@ mod tests {
             Ok(receipt)
         }
 
+        fn with_receipt_validation(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+            is_cancelled: &dyn Fn() -> bool,
+            action: &mut crate::split_trust::SplitTrustReceiptValidationAction<'_>,
+        ) -> Result<(), SplitTrustStoreError> {
+            if self
+                .revoke_before_receipt_validation
+                .swap(false, Ordering::SeqCst)
+            {
+                self.inner.revoke(manifest_sha256)?;
+            }
+            let result = self
+                .inner
+                .with_receipt_validation(manifest_sha256, is_cancelled, action);
+            if result.is_ok()
+                && self
+                    .fail_after_receipt_validation
+                    .swap(false, Ordering::SeqCst)
+            {
+                Err(SplitTrustStoreError::Unavailable)
+            } else {
+                result
+            }
+        }
+
         fn issue(&self, receipt: SplitTrustReceipt) -> Result<(), SplitTrustStoreError> {
             self.inner.issue(receipt)
         }
@@ -5035,9 +6585,94 @@ mod tests {
         }
     }
 
+    struct RacingDirectTrustWriter {
+        inner: LocalSplitTrustStore,
+        barrier: std::sync::Arc<std::sync::Barrier>,
+    }
+
+    impl SplitTrustStore for RacingDirectTrustWriter {
+        fn lookup(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            self.inner.lookup(manifest_sha256)
+        }
+    }
+
+    impl SplitTrustWriter for RacingDirectTrustWriter {
+        fn lookup_for_recovery(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+            is_cancelled: &dyn Fn() -> bool,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            let receipt = self
+                .inner
+                .lookup_for_recovery(manifest_sha256, is_cancelled)?;
+            self.barrier.wait();
+            Ok(receipt)
+        }
+
+        fn with_receipt_validation(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+            is_cancelled: &dyn Fn() -> bool,
+            action: &mut crate::split_trust::SplitTrustReceiptValidationAction<'_>,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner
+                .with_receipt_validation(manifest_sha256, is_cancelled, action)
+        }
+
+        fn issue(&self, receipt: SplitTrustReceipt) -> Result<(), SplitTrustStoreError> {
+            self.inner.issue(receipt)
+        }
+
+        fn revoke(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner.revoke(manifest_sha256)
+        }
+
+        fn issue_with_commit_state(
+            &self,
+            receipt: SplitTrustReceipt,
+            after_issue: &mut crate::split_trust::SplitTrustCommitAction<'_>,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner.issue_with_commit_state(receipt, after_issue)
+        }
+    }
+
     struct UnserializedDirectTrustWriter {
         inner: LocalSplitTrustStore,
         issue_calls: AtomicUsize,
+    }
+
+    struct StaleEvidenceRejectingTrustWriter {
+        inner: LocalSplitTrustStore,
+        issue_calls: AtomicUsize,
+    }
+
+    impl SplitTrustStore for StaleEvidenceRejectingTrustWriter {
+        fn lookup(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
+            self.inner.lookup(manifest_sha256)
+        }
+    }
+
+    impl SplitTrustWriter for StaleEvidenceRejectingTrustWriter {
+        fn issue(&self, _receipt: SplitTrustReceipt) -> Result<(), SplitTrustStoreError> {
+            self.issue_calls.fetch_add(1, Ordering::SeqCst);
+            Err(SplitTrustStoreError::StaleEvidence)
+        }
+
+        fn revoke(
+            &self,
+            manifest_sha256: &crate::Sha256Digest,
+        ) -> Result<(), SplitTrustStoreError> {
+            self.inner.revoke(manifest_sha256)
+        }
     }
 
     impl UnserializedDirectTrustWriter {

@@ -114,6 +114,17 @@ impl SplitFinalizationError {
             ..self
         }
     }
+
+    #[cfg(test)]
+    pub(crate) const fn for_qualification_test(
+        code: SplitFinalizationErrorCode,
+        manifest_consistency_verified: bool,
+    ) -> Self {
+        Self {
+            code,
+            manifest_consistency_verified,
+        }
+    }
 }
 
 impl fmt::Display for SplitFinalizationError {

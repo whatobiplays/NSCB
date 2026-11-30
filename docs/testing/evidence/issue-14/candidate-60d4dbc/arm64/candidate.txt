@@ -1,0 +1,8 @@
+pr_head_sha=60d4dbcb1e0e86990c1136f18ce0324da76f29c1
+candidate_tree_sha=7145b3b2d3a07a1845a1b5dc21523a05f82bc975
+integration_sha=98735e628d1801c53c1a8a340ca26d8f94600163
+integration_tree_sha=7145b3b2d3a07a1845a1b5dc21523a05f82bc975
+binary_sha256=5aad9e62d3a48cb9948373d237db41cc9538faca7df5dcf34b6635a3850e88f6
+kernel=Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64
+rustc=rustc 1.98.1 (48a229cea 2026-09-01);binary: rustc;commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985;commit-date: 2026-09-01;host: aarch64-unknown-linux-gnu;release: 1.98.1;LLVM version: 22.1.8;
+ordinary_user=runner uid=1001

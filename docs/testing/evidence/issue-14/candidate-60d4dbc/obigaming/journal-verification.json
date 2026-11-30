@@ -1,0 +1,15 @@
+{
+  "alias_failure_code": "destination_conflict",
+  "alias_receipt_commit": "not_attempted",
+  "alias_sentinel_check": "passed in native PowerShell verifier",
+  "all_reported_path_identities_match": true,
+  "archive_attribute_status": "set",
+  "journal": ".nscb-split-direct-fe26cdb0e67d79fab2185525472307d291bd2ba6718db8a174e54ff4930fc04b.journal",
+  "journal_final_phase": "completed",
+  "journal_initial_unbound": true,
+  "journal_records": 17,
+  "manifest_created_after_segments_verified": true,
+  "publication_state": "source_backed_qualified",
+  "receipt_commit": "confirmed_committed",
+  "state": "succeeded"
+}

@@ -114,6 +114,14 @@ pub type SplitTrustCommitAction<'a> = dyn FnMut(
     ) -> Result<(), SplitTrustStoreError>
     + 'a;
 
+/// Runs source-backed completion while the authoritative receipt state is locked.
+pub type SplitTrustReceiptValidationAction<'a> = dyn FnMut(
+        Result<Option<SplitTrustReceipt>, SplitTrustStoreError>,
+        Option<&dyn SplitTrustStore>,
+        bool,
+    ) -> Result<(), SplitTrustStoreError>
+    + 'a;
+
 /// A host-owned write capability for source-backed Split evidence.
 ///
 /// Only a producer that independently observed the original source and
@@ -161,6 +169,29 @@ pub trait SplitTrustWriter: SplitTrustStore {
             return Err(SplitTrustStoreError::Unavailable);
         }
         self.lookup(manifest_sha256)
+    }
+
+    /// Revalidates receipt state while the writer serializes revocation and issuance.
+    ///
+    /// The default keeps existing implementations compatible but reports that
+    /// receipt changes are not serialized. Producers must not qualify output then.
+    /// A serialized writer calls the action once while holding the receipt lock.
+    /// The action can perform final checks and complete the operation before the
+    /// writer releases that lock.
+    fn with_receipt_validation(
+        &self,
+        manifest_sha256: &Sha256Digest,
+        is_cancelled: &dyn Fn() -> bool,
+        action: &mut SplitTrustReceiptValidationAction<'_>,
+    ) -> Result<(), SplitTrustStoreError> {
+        if is_cancelled() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        let receipt = self.lookup_for_recovery(manifest_sha256, is_cancelled);
+        if is_cancelled() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        action(receipt, None, false)
     }
 
     /// Attempts to hold an exclusive lease for cleanup of one exact manifest.
@@ -1065,6 +1096,33 @@ impl SplitTrustWriter for LocalSplitTrustStore {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<SplitTrustReceipt>, SplitTrustStoreError> {
         self.lookup_receipt_for_recovery(manifest_sha256, is_cancelled)
+    }
+
+    fn with_receipt_validation(
+        &self,
+        manifest_sha256: &Sha256Digest,
+        is_cancelled: &dyn Fn() -> bool,
+        action: &mut SplitTrustReceiptValidationAction<'_>,
+    ) -> Result<(), SplitTrustStoreError> {
+        let Some(paths) = self.existing_store_paths()? else {
+            return Err(SplitTrustStoreError::Unavailable);
+        };
+        let Some(lock) = self.acquire_cleanup_store_lock(&paths, is_cancelled)? else {
+            return Err(SplitTrustStoreError::Unavailable);
+        };
+        let result = recover_pending_commit(&paths).and_then(|()| {
+            if is_cancelled() {
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            let receipt = Self::lookup_receipt_locked(&paths, manifest_sha256);
+            let locked_view = LocalSplitTrustLockedView { paths: &paths };
+            action(receipt, Some(&locked_view), true)
+        });
+        let unlock_result = lock.unlock();
+        if unlock_result.is_err() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        result
     }
 
     fn acquire_cleanup_lease(

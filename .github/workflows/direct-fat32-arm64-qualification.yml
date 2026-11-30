@@ -1,4 +1,4 @@
-name: Issue 14 direct FAT32 Linux ARM64 qualification
+name: Direct FAT32 Linux ARM64 qualification
 
 on:
   pull_request:
@@ -9,13 +9,114 @@ on:
       - examples/**
       - scripts/generate_split_qualification_source.py
       - scripts/qualify_direct_fat32_mount_replacement.sh
-      - .github/workflows/issue14-direct-fat32-arm64-qualification.yml
+      - .github/workflows/direct-fat32-arm64-qualification.yml
       - docs/testing/canonical-fat32-split-qualification.md
 
 permissions:
   contents: read
 
 jobs:
+  windows-native-build:
+    name: Windows x86_64 qualification binary
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1-x86_64-pc-windows-msvc
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out candidate
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:PR_HEAD_SHA) { throw "Expected pull request head $env:PR_HEAD_SHA; got $head" }
+          "candidate_commit=$head"
+
+      - name: Install Rust 1.98.1 MSVC
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+
+      - name: Verify Rust host and version
+        shell: pwsh
+        run: |
+          $info = rustup run $env:RUSTUP_TOOLCHAIN rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($info -notcontains "host: x86_64-pc-windows-msvc") { throw "Expected the x86_64 MSVC Rust host" }
+          $version = rustup run $env:RUSTUP_TOOLCHAIN rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($version -notmatch '^rustc 1\.98\.1(\s|$)') { throw "Expected Rust 1.98.1; got $version" }
+          $info
+
+      - name: Build the native qualification binary
+        shell: pwsh
+        run: |
+          cargo build --locked --release --features standalone-job-history --bin nscb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash target/release/nscb.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  nscb.exe" | Set-Content target/release/nscb.exe.sha256 -Encoding ascii
+          $env:PR_HEAD_SHA | Set-Content target/release/nscb.exe.candidate -Encoding ascii
+
+      - name: Upload the candidate-bound binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: direct-fat32-windows-qualification-binary
+          path: |
+            target/release/nscb.exe
+            target/release/nscb.exe.sha256
+            target/release/nscb.exe.candidate
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-x86_64-native-build:
+    name: Linux x86_64 qualification binary
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out candidate
+        run: test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+
+      - name: Install Rust 1.98.1
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Verify Rust host and version
+        run: |
+          set -eu
+          info="$(rustup run "$RUSTUP_TOOLCHAIN" rustc -vV)"
+          printf '%s\n' "$info"
+          printf '%s\n' "$info" | grep -Fxq 'host: x86_64-unknown-linux-gnu'
+          rustup run "$RUSTUP_TOOLCHAIN" rustc --version | grep -Eq '^rustc 1\.98\.1( |$)'
+
+      - name: Build the native qualification binary
+        run: |
+          set -eu
+          cargo build --locked --release --features standalone-job-history --bin nscb
+          sha256sum target/release/nscb > target/release/nscb.sha256
+          printf '%s\n' "$PR_HEAD_SHA" > target/release/nscb.candidate
+
+      - name: Upload the candidate-bound binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: direct-fat32-linux-x86_64-qualification-binary
+          path: |
+            target/release/nscb
+            target/release/nscb.sha256
+            target/release/nscb.candidate
+          if-no-files-found: error
+          retention-days: 14
+
   linux-arm64-production:
     name: Linux ARM64 direct FAT32 production
     runs-on: ubuntu-24.04-arm
@@ -24,10 +125,15 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.98.1
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Check out the pull request merge candidate
+      - name: Check out the pull request head
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+
+      - name: Verify checked-out candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
 
       - name: Preflight native runner and disposable storage
         shell: bash
@@ -35,10 +141,10 @@ jobs:
           set -Eeuo pipefail
           test "$(uname -m)" = aarch64
           test "$(id -u)" -ne 0
-          root="$RUNNER_TEMP/nscb-issue14-direct-fat32"
+          root="$RUNNER_TEMP/nscb-direct-fat32-qualification"
           test ! -e "$root"
           mkdir -p "$root/evidence"
-          printf 'NSCB_D14_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          printf 'NSCB_DIRECT_FAT32_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
           for command in awk basename cat cargo cc cut df find findmnt git head id losetup mkdir mkfs.fat modprobe mount ps python3 rm rmdir rustup sha256sum sleep stat sudo tee touch tr truncate umount; do
             if ! command -v "$command" >/dev/null 2>&1; then
               if [[ "$command" == mkfs.fat ]]; then
@@ -65,7 +171,7 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           cargo build --release --locked --bin nscb --features standalone-job-history
           sha256sum target/release/nscb \
-            | tee "$NSCB_D14_ROOT/evidence/binary-sha256.txt"
+            | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/binary-sha256.txt"
 
       - name: Check space for the source and FAT32 output
         shell: bash
@@ -73,20 +179,20 @@ jobs:
           set -Eeuo pipefail
           available_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')"
           printf 'available_kib_after_build=%s\n' "$available_kib" \
-            | tee "$NSCB_D14_ROOT/evidence/storage.txt"
+            | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/storage.txt"
           test "$available_kib" -ge 9437184
 
       - name: Create the disposable FAT32 image
         shell: bash
         run: |
           set -Eeuo pipefail
-          root="$NSCB_D14_ROOT"
+          root="$NSCB_DIRECT_FAT32_ROOT"
           image="$root/fat32.img"
           mountpoint="$root/mount"
           mkdir "$mountpoint"
           truncate -s 8G "$image"
           loop_device="$(sudo losetup --find --show "$image")"
-          printf 'NSCB_D14_LOOP=%s\n' "$loop_device" >> "$GITHUB_ENV"
+          printf 'NSCB_DIRECT_FAT32_LOOP=%s\n' "$loop_device" >> "$GITHUB_ENV"
           sudo mkfs.fat -F 32 -s 8 "$loop_device"
           sudo mount -t vfat \
             -o "uid=$(id -u),gid=$(id -g),umask=077" \
@@ -106,7 +212,7 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          root="$NSCB_D14_ROOT"
+          root="$NSCB_DIRECT_FAT32_ROOT"
           test_root="$root/mount/unit-test-tmp"
           mkdir "$test_root"
           test "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" = vfat
@@ -121,10 +227,10 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          source="$NSCB_D14_ROOT/qualification-source.nsp"
+          source="$NSCB_DIRECT_FAT32_ROOT/qualification-source.nsp"
           python3 scripts/generate_split_qualification_source.py "$source" \
-            > "$NSCB_D14_ROOT/evidence/source-generator.json"
-          python3 - "$NSCB_D14_ROOT/evidence/source-generator.json" <<'PY'
+            > "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json"
+          python3 - "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json" <<'PY'
           import json
           import sys
 
@@ -138,8 +244,8 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          root="$NSCB_D14_ROOT"
-          bundle="$root/mount/nscb-issue14-arm64.bundle"
+          root="$NSCB_DIRECT_FAT32_ROOT"
+          bundle="$root/mount/direct-fat32-arm64.bundle"
           split_directory="$bundle/qualification-source.nsp"
           binary="$GITHUB_WORKSPACE/target/release/nscb"
 
@@ -175,7 +281,7 @@ jobs:
 
           root = pathlib.Path(sys.argv[1])
           source = root / "qualification-source.nsp"
-          bundle = root / "mount" / "nscb-issue14-arm64.bundle"
+          bundle = root / "mount" / "direct-fat32-arm64.bundle"
           split_directory = bundle / "qualification-source.nsp"
           expected_source = "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"
           expected_segments = {
@@ -268,7 +374,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: issue14-direct-fat32-linux-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/nscb-issue14-direct-fat32/evidence
+          path: ${{ runner.temp }}/nscb-direct-fat32-qualification/evidence
           if-no-files-found: warn
           retention-days: 14
 
@@ -277,11 +383,11 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          root="$NSCB_D14_ROOT"
+          root="$NSCB_DIRECT_FAT32_ROOT"
           image="$root/fat32.img"
           mountpoint="$root/mount"
-          loop_device="$NSCB_D14_LOOP"
-          test "$root" = "$RUNNER_TEMP/nscb-issue14-direct-fat32"
+          loop_device="$NSCB_DIRECT_FAT32_LOOP"
+          test "$root" = "$RUNNER_TEMP/nscb-direct-fat32-qualification"
           test -d "$root"
           mounted_source="$(findmnt --noheadings --output SOURCE --mountpoint "$mountpoint")"
           test "$mounted_source" = "$loop_device"

@@ -1,0 +1,14 @@
+60d4dbcb1e0e86990c1136f18ce0324da76f29c1
+7145b3b2d3a07a1845a1b5dc21523a05f82bc975
+# branch.oid 60d4dbcb1e0e86990c1136f18ce0324da76f29c1
+# branch.head codex/issue-14-direct-fat32-publication
+# branch.upstream origin/codex/issue-14-direct-fat32-publication
+# branch.ab +0 -0
+49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94  target/issue14-native-qualification-20261130/qualification-source.nsp
+Filesystem    1024-blocks Used Available Capacity iused ifree %iused  Mounted on
+/dev/disk19s1     8371220   60   8371160     1%       0     0     -   /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+   Device Identifier:         disk19s1
+   Mount Point:               /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+   File System Personality:   MS-DOS FAT32
+   Volume UUID:               EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F
+   Volume Read-Only:          No
