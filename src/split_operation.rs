@@ -941,12 +941,21 @@ enum SplitTestFailpoint {
     SimulatedAcknowledgementBeforeReceiptJournalUpdate,
     SimulatedFailureAfterJournalCreateBeforeIdentityRecord,
     DirectInterruptionAfterJournalCreate,
+    DirectInterruptionAfterUnboundJournalSync,
     DirectInterruptionAfterOuterDirectorySync,
     DirectInterruptionAfterSegmentsSync,
     DirectInterruptionAfterManifestEntrySync,
     DirectInterruptionAfterManifestVerification,
     DirectInterruptionBeforeReceiptAdmission,
     DirectInterruptionAfterReceiptCommitStarted,
+    DirectFailJournalFileSync,
+    DirectFailJournalDirectorySync,
+    DirectFailSegmentFileSync,
+    DirectFailSegmentDirectorySync,
+    DirectFailManifestFileSync,
+    DirectFailManifestDirectorySync,
+    DirectFailFinalizationDirectorySync,
+    DirectCancelBeforeExistingBundleCompletion,
     DirectCancelBeforeExistingReceiptCompletion,
     DirectCancelAfterExistingReceiptJournalCompletion,
     DirectFailJournalAfterReceiptConfirmed,
@@ -3020,12 +3029,21 @@ fn run_split_transaction(
             | SplitTestFailpoint::SimulatedAcknowledgementBeforeReceiptJournalUpdate
             | SplitTestFailpoint::SimulatedFailureAfterJournalCreateBeforeIdentityRecord
             | SplitTestFailpoint::DirectInterruptionAfterJournalCreate
+            | SplitTestFailpoint::DirectInterruptionAfterUnboundJournalSync
             | SplitTestFailpoint::DirectInterruptionAfterOuterDirectorySync
             | SplitTestFailpoint::DirectInterruptionAfterSegmentsSync
             | SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync
             | SplitTestFailpoint::DirectInterruptionAfterManifestVerification
             | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
             | SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted
+            | SplitTestFailpoint::DirectFailJournalFileSync
+            | SplitTestFailpoint::DirectFailJournalDirectorySync
+            | SplitTestFailpoint::DirectFailSegmentFileSync
+            | SplitTestFailpoint::DirectFailSegmentDirectorySync
+            | SplitTestFailpoint::DirectFailManifestFileSync
+            | SplitTestFailpoint::DirectFailManifestDirectorySync
+            | SplitTestFailpoint::DirectFailFinalizationDirectorySync
+            | SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion
             | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
             | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion
             | SplitTestFailpoint::DirectFailJournalAfterReceiptConfirmed

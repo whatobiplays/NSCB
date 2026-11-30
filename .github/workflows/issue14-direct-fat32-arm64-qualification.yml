@@ -8,6 +8,7 @@ on:
       - src/**
       - examples/**
       - scripts/generate_split_qualification_source.py
+      - scripts/qualify_direct_fat32_mount_replacement.sh
       - .github/workflows/issue14-direct-fat32-arm64-qualification.yml
       - docs/testing/canonical-fat32-split-qualification.md
 
@@ -18,7 +19,7 @@ jobs:
   linux-arm64-production:
     name: Linux ARM64 direct FAT32 production
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       RUSTUP_TOOLCHAIN: 1.98.1
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -38,7 +39,7 @@ jobs:
           test ! -e "$root"
           mkdir -p "$root/evidence"
           printf 'NSCB_D14_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
-          for command in awk cat cargo cc cut df find findmnt git head losetup mount modprobe mkfs.fat python3 rustup sha256sum stat sudo tr truncate umount; do
+          for command in awk basename cat cargo cc cut df find findmnt git head id losetup mkdir mkfs.fat modprobe mount ps python3 rm rmdir rustup sha256sum sleep stat sudo tee touch tr truncate umount; do
             if ! command -v "$command" >/dev/null 2>&1; then
               if [[ "$command" == mkfs.fat ]]; then
                 sudo apt-get update
@@ -56,16 +57,14 @@ jobs:
             | tee "$root/evidence/runner.txt"
           cc --version | head -n 1 | tee -a "$root/evidence/runner.txt"
 
-      - name: Run direct FAT32 unit qualification and build NSCB
+      - name: Build optimized NSCB for native qualification
         shell: bash
         run: |
           set -Eeuo pipefail
           test "$(id -u)" -ne 0
           rustup toolchain install 1.98.1 --profile minimal
-          cargo test --locked --lib --no-default-features \
-            split_operation::direct_fat32::tests -- --quiet
-          cargo build --locked --bin nscb --features standalone-job-history
-          sha256sum target/debug/nscb \
+          cargo build --release --locked --bin nscb --features standalone-job-history
+          sha256sum target/release/nscb \
             | tee "$NSCB_D14_ROOT/evidence/binary-sha256.txt"
 
       - name: Check space for the source and FAT32 output
@@ -103,6 +102,21 @@ jobs:
             sudo losetup --list --noheadings --output NAME,MAJ:MIN,BACK-FILE "$loop_device"
           } | tee "$root/evidence/fixture.txt"
 
+      - name: Run direct FAT32 fault matrix on the native filesystem
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_D14_ROOT"
+          test_root="$root/mount/unit-test-tmp"
+          mkdir "$test_root"
+          test "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" = vfat
+          printf 'test_tmpdir=%s\nfilesystem=%s\n' \
+            "$test_root" "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" \
+            | tee "$root/evidence/native-test-filesystem.txt"
+          TMPDIR="$test_root" cargo test --locked --lib --no-default-features \
+            split_operation::direct_fat32::tests -- --quiet
+          rmdir "$test_root"
+
       - name: Generate and verify the independent 4 GiB source
         shell: bash
         run: |
@@ -127,7 +141,7 @@ jobs:
           root="$NSCB_D14_ROOT"
           bundle="$root/mount/nscb-issue14-arm64.bundle"
           split_directory="$bundle/qualification-source.nsp"
-          binary="$GITHUB_WORKSPACE/target/debug/nscb"
+          binary="$GITHUB_WORKSPACE/target/release/nscb"
 
           git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA"
           candidate_tree="$(git show -s --format=%T "$PR_HEAD_SHA")"
@@ -244,6 +258,10 @@ jobs:
               json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
           )
           PY
+
+      - name: Verify mount replacement fails closed
+        shell: bash
+        run: bash scripts/qualify_direct_fat32_mount_replacement.sh
 
       - name: Upload candidate-bound evidence
         if: always()
