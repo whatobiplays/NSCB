@@ -3564,6 +3564,8 @@ mod tests {
     };
     use std::ffi::OsStr;
     use std::fs;
+    #[cfg(windows)]
+    use std::fs::File;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
