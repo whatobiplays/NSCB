@@ -5308,6 +5308,121 @@ mod tests {
     }
 
     #[test]
+    fn new_output_completion_keeps_active_receipt_ahead_of_concurrent_revocation() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"completion serializes a revocation for new output";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.race_revocation_during_receipt_validation();
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &session,
+            None,
+        );
+
+        assert_eq!(result.failure(), None, "{result:?}");
+        assert_eq!(result.state(), crate::JobState::Succeeded);
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(
+            trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .unwrap()
+                .is_revoked()
+        );
+        assert!(bundle_path.join("game.nsp/00").is_file());
+    }
+
+    #[test]
+    fn already_up_to_date_completion_keeps_active_receipt_ahead_of_concurrent_revocation() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"completion serializes a revocation for an existing output";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.outcome(), Some(OperationOutcome::SplitCreated));
+        let bundle_path = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            OperationSession::new(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.race_revocation_during_receipt_validation();
+        let mut plan = direct_test_plan(root.path(), source_bytes, &writer);
+        plan.state.destination_identity = crate::file_identity::path_identity(&bundle_path);
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(result.failure(), None, "{result:?}");
+        assert_eq!(result.state(), crate::JobState::Succeeded);
+        assert_eq!(result.outcome(), Some(OperationOutcome::AlreadyUpToDate));
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::SourceBackedQualified)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ExistingActiveReceipt)
+        );
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert!(
+            trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .unwrap()
+                .is_revoked()
+        );
+        assert_eq!(
+            fs::read(bundle_path.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+    }
+
+    #[test]
     fn direct_publication_reuses_an_active_receipt_only_after_exact_manifest_installation() {
         let root = tempfile::tempdir().unwrap();
         let source_bytes = b"source-backed direct publication";
@@ -6661,6 +6776,7 @@ mod tests {
         mutate_segment_after_planning_lookup: AtomicBool,
         cancel_after_planning_lookup: AtomicBool,
         revoke_before_receipt_validation: AtomicBool,
+        race_revocation_during_receipt_validation: AtomicBool,
         fail_after_receipt_validation: AtomicBool,
         cancel_before_validation_callback: AtomicBool,
         replace_segment_after_recovery_lookup: AtomicBool,
@@ -6692,6 +6808,7 @@ mod tests {
                 mutate_segment_after_planning_lookup: AtomicBool::new(false),
                 cancel_after_planning_lookup: AtomicBool::new(false),
                 revoke_before_receipt_validation: AtomicBool::new(false),
+                race_revocation_during_receipt_validation: AtomicBool::new(false),
                 fail_after_receipt_validation: AtomicBool::new(false),
                 cancel_before_validation_callback: AtomicBool::new(false),
                 replace_segment_after_recovery_lookup: AtomicBool::new(false),
@@ -6735,6 +6852,11 @@ mod tests {
 
         fn revoke_before_receipt_validation(&self) {
             self.revoke_before_receipt_validation
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn race_revocation_during_receipt_validation(&self) {
+            self.race_revocation_during_receipt_validation
                 .store(true, Ordering::SeqCst);
         }
 
@@ -6837,7 +6959,18 @@ mod tests {
                 .revoke_before_receipt_validation
                 .swap(false, Ordering::SeqCst)
             {
-                self.inner.revoke(manifest_sha256)?;
+                let inner = self.inner.clone();
+                let manifest_sha256 = manifest_sha256.clone();
+                let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                let revoker_barrier = barrier.clone();
+                let revoker = std::thread::spawn(move || {
+                    revoker_barrier.wait();
+                    inner.revoke(&manifest_sha256)
+                });
+                barrier.wait();
+                revoker
+                    .join()
+                    .map_err(|_| SplitTrustStoreError::Unavailable)??;
             }
             if self
                 .cancel_before_validation_callback
@@ -6845,9 +6978,49 @@ mod tests {
             {
                 self.request_cancellation();
             }
-            let result = self
-                .inner
-                .with_receipt_validation(manifest_sha256, is_cancelled, action);
+            let result = if self
+                .race_revocation_during_receipt_validation
+                .swap(false, Ordering::SeqCst)
+            {
+                let inner = self.inner.clone();
+                let callback_inner = inner.clone();
+                let mut revoker = None;
+                let revoker_slot = &mut revoker;
+                let revoker_manifest_sha256 = manifest_sha256.clone();
+                let mut race_action: Box<
+                    crate::split_trust::SplitTrustReceiptValidationAction<'_>,
+                > = Box::new(move |receipt, locked_view, serialized| {
+                    let revoker_inner = callback_inner.clone();
+                    let revoker_manifest_sha256 = revoker_manifest_sha256.clone();
+                    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+                    let revoker_barrier = barrier.clone();
+                    let (attempt_tx, attempt_rx) = std::sync::mpsc::sync_channel(0);
+                    *revoker_slot = Some(std::thread::spawn(move || {
+                        revoker_barrier.wait();
+                        attempt_tx
+                            .send(())
+                            .map_err(|_| SplitTrustStoreError::Unavailable)?;
+                        revoker_inner.revoke(&revoker_manifest_sha256)
+                    }));
+                    barrier.wait();
+                    attempt_rx
+                        .recv()
+                        .map_err(|_| SplitTrustStoreError::Unavailable)?;
+                    action(receipt, locked_view, serialized)
+                });
+                let result =
+                    inner.with_receipt_validation(manifest_sha256, is_cancelled, &mut *race_action);
+                drop(race_action);
+                if let Some(revoker) = revoker {
+                    revoker
+                        .join()
+                        .map_err(|_| SplitTrustStoreError::Unavailable)??;
+                }
+                result
+            } else {
+                self.inner
+                    .with_receipt_validation(manifest_sha256, is_cancelled, action)
+            };
             if result.is_ok()
                 && self
                     .fail_after_receipt_validation
