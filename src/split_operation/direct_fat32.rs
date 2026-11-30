@@ -994,6 +994,11 @@ fn execute_transaction(
                     action_result: Err(result),
                     writer_result: Ok(()),
                 } => return Err(result),
+                ReceiptValidationRun::NotInvoked if is_cancelled() => {
+                    let mut result = failure(OperationFailureCode::Cancelled, false);
+                    result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                    return Err(result);
+                }
                 ReceiptValidationRun::NotInvoked
                 | ReceiptValidationRun::Repeated
                 | ReceiptValidationRun::Invoked {
@@ -1657,7 +1662,10 @@ fn execute_transaction(
             parent_path,
         )
         .map_err(&mut retain_failure)?;
-    if previous_receipt.is_some() {
+    if previous_receipt
+        .as_ref()
+        .is_some_and(|receipt| !receipt.is_revoked())
+    {
         let validation = run_receipt_validation(
             state.trust_store,
             &manifest_sha256,
@@ -1840,6 +1848,12 @@ fn execute_transaction(
                 action_result: Err(result),
                 writer_result: Ok(()),
             } => Err(result),
+            ReceiptValidationRun::NotInvoked if cancellation_probe() => {
+                let mut result = failure(OperationFailureCode::Cancelled, true);
+                result.publication_state = SplitPublicationState::CompleteUnreceipted;
+                result.archive_attribute_status = archive_attribute_status.get();
+                Err(result)
+            }
             ReceiptValidationRun::NotInvoked
             | ReceiptValidationRun::Repeated
             | ReceiptValidationRun::Invoked {
@@ -4606,7 +4620,7 @@ mod tests {
             let destination_parent = root.join("destination");
             let journal_path = direct_journal_path(&destination_parent);
             let journal = super::open_direct_journal_writer(
-                &std::fs::File::open(&destination_parent).unwrap(),
+                &super::open_plan_directory(&destination_parent).unwrap(),
                 &destination_parent,
                 journal_path.file_name().unwrap(),
             )
@@ -4676,11 +4690,13 @@ mod tests {
                 .is_revoked()
         );
         assert!(root.path().join("destination/output.bundle").is_dir());
-        let journal_path = direct_journal_path(root.path().join("destination").as_path());
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
         assert!(journal_path.exists());
+        let parent = super::open_plan_directory(&destination_parent).unwrap();
         let journal = super::open_direct_journal_writer(
-            &std::fs::File::open(root.path().join("destination")).unwrap(),
-            &root.path().join("destination"),
+            &parent,
+            &destination_parent,
             journal_path.file_name().unwrap(),
         )
         .unwrap();
@@ -4700,6 +4716,70 @@ mod tests {
         assert_eq!(
             evidence.confirmation,
             super::super::JournalReceiptConfirmation::Rejected
+        );
+    }
+
+    #[test]
+    fn a_preexisting_revocation_allows_a_new_source_backed_split_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"reauthorize a new direct split after an earlier revocation";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        trust.revoke(&manifest_sha256).unwrap();
+        let revoked_receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        assert!(revoked_receipt.is_revoked());
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(result.state(), crate::JobState::Succeeded);
+        assert_eq!(result.failure(), None);
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+        );
+        let current_receipt = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        assert!(!current_receipt.is_revoked());
+
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let parent = super::open_plan_directory(&destination_parent).unwrap();
+        let journal = super::open_direct_journal_writer(
+            &parent,
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        let evidence = journal.record.receipt_evidence.unwrap();
+        assert_eq!(
+            evidence.predecessor_revision,
+            revoked_receipt.predecessor_revision()
+        );
+        assert_eq!(
+            evidence.predecessor_state,
+            super::super::JournalReceiptPredecessorState::Revoked
+        );
+        assert_eq!(
+            evidence.admission,
+            super::super::JournalReceiptAdmission::Admitted
+        );
+        assert_eq!(
+            evidence.issue_result,
+            super::super::JournalReceiptIssueResult::Issued
+        );
+        assert_eq!(
+            evidence.confirmation,
+            super::super::JournalReceiptConfirmation::CurrentAttempt
         );
     }
 
@@ -4758,7 +4838,7 @@ mod tests {
         let destination_parent = root.path().join("destination");
         let journal_path = direct_journal_path(&destination_parent);
         let journal = super::open_direct_journal_writer(
-            &std::fs::File::open(&destination_parent).unwrap(),
+            &super::open_plan_directory(&destination_parent).unwrap(),
             &destination_parent,
             journal_path.file_name().unwrap(),
         )
@@ -5059,7 +5139,7 @@ mod tests {
                 let path = entry.unwrap().path();
                 (
                     path.file_name().unwrap().to_os_string(),
-                    super::handle_identity(&std::fs::File::open(&path).unwrap()),
+                    crate::file_identity::path_identity(&path),
                 )
             })
             .collect::<Vec<_>>();
@@ -5077,7 +5157,7 @@ mod tests {
                 let path = entry.unwrap().path();
                 (
                     path.file_name().unwrap().to_os_string(),
-                    super::handle_identity(&std::fs::File::open(&path).unwrap()),
+                    crate::file_identity::path_identity(&path),
                 )
             })
             .collect::<Vec<_>>();
@@ -5362,6 +5442,146 @@ mod tests {
             source_bytes
         );
         assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn cancellation_before_new_output_receipt_validation_callback_is_accepted() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"cancel while revalidating receipt for new direct output";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        seed_active_receipt(&trust, source_bytes, &manifest_bytes);
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        let session = OperationSession::new();
+        let bundle_path = root.path().join("destination/output.bundle");
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path.clone(),
+            source_bytes,
+            manifest_bytes,
+            false,
+            false,
+        );
+        writer.cancel_before_receipt_validation_callback();
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &writer),
+            &session,
+            None,
+        );
+
+        assert_eq!(result.state(), crate::JobState::Cancelled);
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert!(writer.cancellation_accepted.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap(),
+            Some(receipt_before)
+        );
+        assert!(bundle_path.join("game.nsp/00").is_file());
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let parent = super::open_plan_directory(&destination_parent).unwrap();
+        let journal = super::open_direct_journal_writer(
+            &parent,
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(journal.record.phase, super::super::JournalPhase::Verified);
+        let evidence = journal.record.receipt_evidence.unwrap();
+        assert_eq!(
+            evidence.admission,
+            super::super::JournalReceiptAdmission::NotAdmitted
+        );
+        assert_eq!(
+            evidence.issue_result,
+            super::super::JournalReceiptIssueResult::NotAttempted
+        );
+    }
+
+    #[test]
+    fn cancellation_before_already_up_to_date_receipt_validation_is_accepted() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"cancel while revalidating an existing direct receipt";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.outcome(), Some(OperationOutcome::SplitCreated));
+        let bundle_path = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let destination_parent = bundle_path.parent().unwrap();
+        let journal_path = direct_journal_path(destination_parent);
+        let journal_before = fs::read(&journal_path).unwrap();
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        let session = OperationSession::new();
+        let writer = DirectTestTrustWriter::new(
+            trust.clone(),
+            session.clone(),
+            bundle_path.clone(),
+            source_bytes,
+            direct_test_manifest(source_bytes),
+            false,
+            false,
+        );
+        writer.cancel_before_receipt_validation_callback();
+        let mut plan = direct_test_plan(root.path(), source_bytes, &writer);
+        plan.state.destination_identity =
+            Some(crate::file_identity::path_identity(&bundle_path).unwrap());
+
+        let result = super::execute(plan, &session, None);
+
+        assert_eq!(result.state(), crate::JobState::Cancelled);
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert!(writer.cancellation_accepted.load(Ordering::SeqCst));
+        assert_eq!(writer.receipt_commit_attempts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap(),
+            Some(receipt_before)
+        );
+        assert_eq!(fs::read(&journal_path).unwrap(), journal_before);
+        assert!(bundle_path.join("game.nsp/00").is_file());
     }
 
     #[test]
@@ -6010,7 +6230,7 @@ mod tests {
         );
         let journal_path = direct_journal_path(&destination_parent);
         let journal = super::open_direct_journal_writer(
-            &std::fs::File::open(&destination_parent).unwrap(),
+            &super::open_plan_directory(&destination_parent).unwrap(),
             &destination_parent,
             journal_path.file_name().unwrap(),
         )
@@ -6076,7 +6296,7 @@ mod tests {
         let destination_parent = root.path().join("destination");
         let journal_path = direct_journal_path(&destination_parent);
         let journal = super::open_direct_journal_writer(
-            &std::fs::File::open(&destination_parent).unwrap(),
+            &super::open_plan_directory(&destination_parent).unwrap(),
             &destination_parent,
             journal_path.file_name().unwrap(),
         )
@@ -6149,7 +6369,7 @@ mod tests {
             let destination_parent = root.path().join("destination");
             let journal_path = direct_journal_path(&destination_parent);
             let journal = super::open_direct_journal_writer(
-                &std::fs::File::open(&destination_parent).unwrap(),
+                &super::open_plan_directory(&destination_parent).unwrap(),
                 &destination_parent,
                 journal_path.file_name().unwrap(),
             )
@@ -6377,6 +6597,7 @@ mod tests {
         cancel_after_planning_lookup: AtomicBool,
         revoke_before_receipt_validation: AtomicBool,
         fail_after_receipt_validation: AtomicBool,
+        cancel_before_validation_callback: AtomicBool,
         replace_segment_after_recovery_lookup: AtomicBool,
         replacement_identity_changed: AtomicBool,
         recovery_lookup_observed_exact_output: AtomicBool,
@@ -6407,6 +6628,7 @@ mod tests {
                 cancel_after_planning_lookup: AtomicBool::new(false),
                 revoke_before_receipt_validation: AtomicBool::new(false),
                 fail_after_receipt_validation: AtomicBool::new(false),
+                cancel_before_validation_callback: AtomicBool::new(false),
                 replace_segment_after_recovery_lookup: AtomicBool::new(false),
                 replacement_identity_changed: AtomicBool::new(false),
                 recovery_lookup_observed_exact_output: AtomicBool::new(false),
@@ -6453,6 +6675,11 @@ mod tests {
 
         fn fail_after_receipt_validation(&self) {
             self.fail_after_receipt_validation
+                .store(true, Ordering::SeqCst);
+        }
+
+        fn cancel_before_receipt_validation_callback(&self) {
+            self.cancel_before_validation_callback
                 .store(true, Ordering::SeqCst);
         }
     }
@@ -6546,6 +6773,12 @@ mod tests {
                 .swap(false, Ordering::SeqCst)
             {
                 self.inner.revoke(manifest_sha256)?;
+            }
+            if self
+                .cancel_before_validation_callback
+                .swap(false, Ordering::SeqCst)
+            {
+                self.request_cancellation();
             }
             let result = self
                 .inner
