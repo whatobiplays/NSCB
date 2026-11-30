@@ -424,7 +424,7 @@ fn acquire_direct_destination_lock(
     }
     match FileExt::try_lock_exclusive(&file) {
         Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+        Err(error) if direct_destination_lock_is_contended(&error) => {
             return Err(OperationFailureCode::DestinationBusy);
         }
         Err(_) => return Err(OperationFailureCode::DestinationUnavailable),
@@ -443,6 +443,11 @@ fn acquire_direct_destination_lock(
     lock.validate(parent, parent_identity, parent_path)?;
     check_cancelled(session)?;
     Ok(lock)
+}
+
+/// Recognizes lock contention reported by the platform locking API.
+fn direct_destination_lock_is_contended(error: &io::Error) -> bool {
+    error.kind() == fs2::lock_contended_error().kind()
 }
 
 impl DirectDestinationLock {
@@ -3448,11 +3453,15 @@ fn identify_linux(directory: &File) -> Result<MountedFilesystem, OperationFailur
     }
     // SAFETY: fstatfs returned success and initialized the complete structure.
     let filesystem = unsafe { filesystem.assume_init() };
+    // `c_long` is narrower than `i64` on 32-bit Linux targets.
+    #[allow(clippy::unnecessary_cast)]
     let f_type = filesystem.f_type as i64;
     if f_type != MSDOS_SUPER_MAGIC {
         return Ok(MountedFilesystem::Other);
     }
     let block_size = u64::try_from(filesystem.f_bsize).unwrap_or(0);
+    // `c_ulong` is narrower than `u64` on 32-bit Linux targets.
+    #[allow(clippy::useless_conversion)]
     let blocks = u64::try_from(filesystem.f_blocks).unwrap_or(0);
     match classify_linux_fat32(f_type, block_size, blocks) {
         LinuxFat32Evidence::Supported => {}
@@ -3554,7 +3563,7 @@ mod tests {
         SplitTrustStoreError, SplitTrustWriter,
     };
     use std::ffi::OsStr;
-    use std::fs::{self, File};
+    use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -4908,7 +4917,7 @@ mod tests {
     #[test]
     fn destination_lock_serializes_the_same_output_name() {
         let root = tempfile::tempdir().unwrap();
-        let parent = File::open(root.path()).unwrap();
+        let parent = super::open_plan_directory(root.path()).unwrap();
         let parent_identity = handle_identity(&parent).unwrap();
         let session = OperationSession::new();
         let first = acquire_direct_destination_lock(

@@ -6581,8 +6581,8 @@ fn decode_os_name(value: &str) -> Option<OsString> {
             return None;
         }
         let wide = bytes
-            .chunks_exact(2)
-            .map(|word| u16::from_le_bytes([word[0], word[1]]))
+            .array_chunks::<2>()
+            .map(|word| u16::from_le_bytes(*word))
             .collect::<Vec<_>>();
         OsString::from_wide(&wide)
     };

@@ -359,7 +359,7 @@ trait ArchiveAttributeBackend {
     ) -> Result<(), SplitFinalizationError>;
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn finalize_with_backend(
     verified: &VerifiedSplitDirectory,
     binding: &SelectedDirectoryBinding,

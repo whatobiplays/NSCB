@@ -64,7 +64,7 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           cargo test --locked --lib --no-default-features \
             split_operation::direct_fat32::tests -- --quiet
-          cargo build --locked --bin nscb
+          cargo build --locked --bin nscb --features standalone-job-history
           sha256sum target/debug/nscb \
             | tee "$NSCB_D14_ROOT/evidence/binary-sha256.txt"
 
