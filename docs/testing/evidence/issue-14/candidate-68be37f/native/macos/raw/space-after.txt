@@ -1,0 +1,2 @@
+Filesystem    1024-blocks    Used Available Capacity  Mounted on
+/dev/disk19s1     8371220 4194472   4176748    51%    /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
