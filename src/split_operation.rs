@@ -948,6 +948,7 @@ enum SplitTestFailpoint {
     DirectInterruptionAfterManifestVerification,
     DirectInterruptionBeforeReceiptAdmission,
     DirectInterruptionAfterReceiptCommitStarted,
+    DirectCancelAfterReceiptCommitAdmission,
     DirectFailJournalFileSync,
     DirectFailJournalDirectorySync,
     DirectFailSegmentFileSync,
@@ -3040,6 +3041,7 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectInterruptionAfterManifestVerification
             | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
             | SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted
+            | SplitTestFailpoint::DirectCancelAfterReceiptCommitAdmission
             | SplitTestFailpoint::DirectFailJournalFileSync
             | SplitTestFailpoint::DirectFailJournalDirectorySync
             | SplitTestFailpoint::DirectFailSegmentFileSync

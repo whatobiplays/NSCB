@@ -1,0 +1,4 @@
+candidate_commit=787845764f25af177ece0598002c9cd859529899
+candidate_tree=8e10381882b18fe4fe17bfa1200b5aef413ded0f
+branch=codex/issue-14-direct-fat32-publication
+binary_sha256=17bd7d0326aa7f89a59c97350f2b54df22025768773242de434278434fbf7048

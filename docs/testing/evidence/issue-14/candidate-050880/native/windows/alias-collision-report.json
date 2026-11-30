@@ -1,0 +1,40 @@
+{
+    "candidate":  "05088066c41e6a4f4afbaaee1d863f630cebaa93",
+    "executable_sha256":  "cdb71b3292284d60f1c2bf760d6245958cf8ce55abfddd3200aee08fc1cccb53",
+    "account":  "OBIGAMING\\nscb-test",
+    "is_administrator":  false,
+    "filesystem":  "FAT32",
+    "volume_serial_before":  " Volume in drive G is NSCB  Volume Serial Number is 1ED8-A8D8",
+    "volume_serial_after":  " Volume in drive G is NSCB  Volume Serial Number is 1ED8-A8D8",
+    "alias_reuse":  {
+                        "destination":  "g:\\NSCB-ISSUE14-68BE37F-WINDOWS.BUNDLE",
+                        "exit_code":  0,
+                        "log":  "case-alias-reuse-result.txt"
+                    },
+    "alias_reuse_outcome":  "already_up_to_date",
+    "alias_reuse_receipt_attribution":  "existing_active_receipt",
+    "alias_reuse_namespace_and_trust_unchanged":  true,
+    "alias_root_snapshot_before":  "dda097c25bd248719844b344fde4697e7681942d04cbfd12c16e504752e3eb14",
+    "alias_root_snapshot_after":  "dda097c25bd248719844b344fde4697e7681942d04cbfd12c16e504752e3eb14",
+    "alias_bundle_snapshot_before":  "b44e621873f87bc62a9bff88851df1bc0251f0f96d8f0002f4c35cd0e8dca1c8",
+    "alias_bundle_snapshot_after":  "b44e621873f87bc62a9bff88851df1bc0251f0f96d8f0002f4c35cd0e8dca1c8",
+    "alias_trust_snapshot_before":  "6c5b98a8702cf7bf471598a0449d4e259581f8e6c3362b6e5e69610ad031d337",
+    "alias_trust_snapshot_after":  "6c5b98a8702cf7bf471598a0449d4e259581f8e6c3362b6e5e69610ad031d337",
+    "collision":  {
+                      "destination":  "g:\\NSCB-ALIAS-COLLISION-68BE37F.BUNDLE",
+                      "exit_code":  4,
+                      "log":  "case-alias-collision-result.txt"
+                  },
+    "collision_failure_code":  "destination_conflict",
+    "sentinel_was_preexisting":  true,
+    "collision_root_snapshot_before":  "dda097c25bd248719844b344fde4697e7681942d04cbfd12c16e504752e3eb14",
+    "collision_root_snapshot_after":  "dda097c25bd248719844b344fde4697e7681942d04cbfd12c16e504752e3eb14",
+    "collision_root_unchanged":  true,
+    "collision_trust_snapshot_before":  "6c5b98a8702cf7bf471598a0449d4e259581f8e6c3362b6e5e69610ad031d337",
+    "collision_trust_snapshot_after":  "6c5b98a8702cf7bf471598a0449d4e259581f8e6c3362b6e5e69610ad031d337",
+    "collision_trust_unchanged":  true,
+    "sentinel_sha256_before":  "2c3d4dc50c5ba2e85b3816006a822291b8634422ea39dc65adb955cd7a8bd2c3",
+    "sentinel_sha256_after":  "2c3d4dc50c5ba2e85b3816006a822291b8634422ea39dc65adb955cd7a8bd2c3",
+    "sentinel_preserved":  true,
+    "free_after":  4076609536
+}

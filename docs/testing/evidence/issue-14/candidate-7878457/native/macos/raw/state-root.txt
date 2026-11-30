@@ -1,0 +1,2 @@
+XDG_STATE_HOME=<implementation-worktree>/target/issue14-native-qualification-7878457/state
+XDG_CONFIG_HOME=<implementation-worktree>/target/issue14-native-qualification-7878457/config

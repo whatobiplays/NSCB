@@ -1913,12 +1913,26 @@ fn execute_transaction(
     {
         return Err(retain_failure(OperationFailureCode::Cancelled));
     }
+    #[cfg(test)]
+    let cancellation_after_admission = cancellation;
+    // The transaction has crossed its cancellation cutoff. Do not let later
+    // validation accidentally poll the caller's handle.
+    let cancellation: Option<&CancellationHandle> = None;
     receipt_evidence.admission = super::JournalReceiptAdmission::Admitted;
     journal
         .append(super::JournalPhase::ReceiptCommitStarted, |record| {
             record.receipt_evidence = Some(receipt_evidence.clone());
         })
         .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+    #[cfg(test)]
+    if direct_test_interruption_requested(
+        state,
+        super::SplitTestFailpoint::DirectCancelAfterReceiptCommitAdmission,
+    ) {
+        cancellation_after_admission
+            .expect("receipt-admission cancellation test requires a handle")
+            .cancel();
+    }
     #[cfg(test)]
     if direct_test_interruption_requested(
         state,
@@ -2045,7 +2059,7 @@ fn execute_transaction(
                 canonical_path,
                 &manifest_bytes,
                 &segments,
-                None,
+                cancellation,
                 session,
                 true,
                 Some(&segment_writers),
@@ -5827,6 +5841,39 @@ mod tests {
     }
 
     #[test]
+    fn caller_cancellation_after_receipt_admission_does_not_abort_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"source-backed direct publication";
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let cancellation = crate::inspection::CancellationHandle::new();
+        let session = OperationSession::new();
+        let plan = direct_test_plan_with_failpoint(
+            root.path(),
+            source_bytes,
+            &trust,
+            Some(super::super::SplitTestFailpoint::DirectCancelAfterReceiptCommitAdmission),
+        );
+
+        let result = super::execute(plan, &session, Some(cancellation.clone()));
+
+        assert!(cancellation.is_cancelled());
+        assert_eq!(result.state(), crate::JobState::Succeeded);
+        assert_eq!(result.failure(), None);
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt)
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+        assert!(!session.cancellation_requested().unwrap());
+    }
+
+    #[test]
     fn cancellation_after_existing_receipt_journal_completion_is_reported() {
         let root = tempfile::tempdir().unwrap();
         let source_bytes = b"source-backed direct publication";
@@ -6960,7 +7007,7 @@ mod tests {
                 .swap(false, Ordering::SeqCst)
             {
                 let inner = self.inner.clone();
-                let manifest_sha256 = manifest_sha256.clone();
+                let manifest_sha256 = *manifest_sha256;
                 let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
                 let revoker_barrier = barrier.clone();
                 let revoker = std::thread::spawn(move || {
@@ -6986,12 +7033,12 @@ mod tests {
                 let callback_inner = inner.clone();
                 let mut revoker = None;
                 let revoker_slot = &mut revoker;
-                let revoker_manifest_sha256 = manifest_sha256.clone();
+                let revoker_manifest_sha256 = *manifest_sha256;
                 let mut race_action: Box<
                     crate::split_trust::SplitTrustReceiptValidationAction<'_>,
                 > = Box::new(move |receipt, locked_view, serialized| {
                     let revoker_inner = callback_inner.clone();
-                    let revoker_manifest_sha256 = revoker_manifest_sha256.clone();
+                    let revoker_manifest_sha256 = revoker_manifest_sha256;
                     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
                     let revoker_barrier = barrier.clone();
                     let (attempt_tx, attempt_rx) = std::sync::mpsc::sync_channel(0);

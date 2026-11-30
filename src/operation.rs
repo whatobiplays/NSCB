@@ -2359,8 +2359,8 @@ impl OperationSession {
         Ok(true)
     }
 
-    /// Applies the cancellation cutoff immediately before a Split receipt
-    /// commit is admitted after output verification and lock acquisition.
+    /// Applies the cancellation cutoff after output verification and lock acquisition.
+    /// Once admitted, the receipt commit no longer follows the caller's cancellation handle.
     pub(crate) fn begin_receipt_commit(&self) -> Result<bool, OperationFailureCode> {
         let mut state = self
             .state
@@ -2374,6 +2374,7 @@ impl OperationSession {
             return Err(OperationFailureCode::SessionUnavailable);
         }
         state.phase = OperationSessionPhase::CommittingReceipt;
+        state.execution_cancellation = None;
         Ok(true)
     }
 

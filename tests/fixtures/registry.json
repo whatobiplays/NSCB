@@ -88,6 +88,68 @@
       },
       "license_basis": "Machine-generated qualification metadata; contains paths, status, and hashes but no user payload bytes.",
       "sha256": "a6fff13393729e476a3c3ed73bba72215330ab2527405915a24c5162fd884332"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46507226334.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the records bind the run, candidate, binary, and disposable fixture."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "51dae892d7b8162d622e778ef3fc2e9f6a1dcc6e1ec5624ec11a832ad2ef7b38"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f961b6b8349261b991a5fb18541370748793c04108dcb4ac08956ff7e61bf7"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f63fe4c1133f417df93c3f013b899cbc60feb971ea7b8e39c088109e94cfbe"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound native ARM64 production and readback records from workflow run 46521274217.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the run, candidate, binary, and disposable fixture are identified in the archive and adjacent record."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "9a229110d8f7d91f72ef599e5e1dfb43e49450f24863b21941c7b7e204c543b1"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "6f8c73115f5e013f91d5dda6230c66d76bebaae8b114fed9ca39c56248559460"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "5ecc5e5eb3980268c072f39c1cf3f53ec63288b8d1bfd71d9a17c3bf22160866"
     }
   ]
 }
