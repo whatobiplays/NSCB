@@ -1,0 +1,8 @@
+original_loop=/dev/loop0
+replacement_loop=/dev/loop1
+mountpoint=/home/runner/work/_temp/nscb-direct-fat32-qualification/mount
+trigger=segment_00_one_mib
+split_state_at_replacement=T
+split_exit_status=4
+watcher_exit_status=0
+ordinary_user=runner uid=1001

@@ -186,17 +186,22 @@ On 2026-11-29, the non-administrator OBIGAMING account `nscb-test` ran `nscb spl
 
 The 65,546-byte Windows journal has SHA-256 `8bd9fc7459b324645fb85b6480661415f6bd3af33f8ee44e9fb4f06261eec985`. Its phases were `prepared`, `provisional_output_visible`, `staging`, `verified`, `receipt_commit_started`, `receipt_committed`, and `completed`, in that order. The journal remains on G: with the earlier 3,365-byte failed-attempt journal, whose SHA-256 `60579cf2ece1205465a504f8d08057d7e6c4f98c1a928f1c100ff74638661d53` is unchanged. Per-file and per-directory `FlushFileBuffers` calls succeeded. A volume-wide flush returned access denied, and the run does not establish power-loss durability. Evidence is under `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/b-validation`.
 
-The inner Split directory reports attribute mask 48, with both Directory and Archive set.
-Read-only postflight hashes of segments `00` and `01` matched the manifest.
+The inner Split directory reports attribute mask 48, with both Directory and Archive set. Read-only postflight hashes of segments `00` and `01` matched the manifest.
 
-| Required target | Qualification environment and fixture | Status |
+### Candidate 68be37f result
+
+Candidate `68be37fe617052aee02aa2754abd296449a94613` (tree `ff5836c4c09cf66ba1450ee03c4cf040b899a7df`) completed fresh 4 GiB direct production on macOS ARM64, Windows x86_64, and Linux ARM64. Those runs used the same independently generated source and expected member hashes above. The durable result records and scripts are in [`candidate-68be37f`](evidence/issue-14/candidate-68be37f/README.md).
+
+| Required target | Candidate-bound environment and evidence | Result |
 | --- | --- | --- |
-| macOS arm64 | Current Mac; identified disposable file-backed FAT32 volume; ordinary-user NSCB execution | NOT QUALIFIED; attempt 3 is historical |
-| Windows x86_64 | OBIGAMING; designated disposable FAT32 fixture mounted as `G:`; ordinary-user `nscb-test` execution | NOT QUALIFIED; attempt 3 is historical |
-| Linux x86_64 | Apex; identified disposable file-backed FAT32 volume; ordinary-user `daniel` execution | NOT QUALIFIED; attempt 2 is historical |
-| Linux aarch64 | Native `ubuntu-24.04-arm` runner; isolated disposable file-backed FAT32 fixture; ordinary runner-user NSCB execution | NOT QUALIFIED; PR #94 run #46277294908 exercised capabilities only |
+| macOS arm64 | Disposable file-backed FAT32 image; `/dev/disk19s1`; UUID `EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F`; ordinary user `daniel`; binary SHA-256 `8d09c37e0af64632cb6c43a43b6553ecdb515508b6a09131c0e3f41220432879` | PASS for candidate `68be37f`: fresh production, independent ordered-stream readback, manifest verification, and receipt confirmation. Archive status `external_finalization_required`. |
+| Windows x86_64 | OBIGAMING `G:` FAT32; volume serial `1ED8-A8D8`; non-administrator `OBIGAMING\\nscb-test`; binary SHA-256 `91d8b6876af872cc0eaa9c521dfa875bf66a06219b746c449e16e6ce242433d8` | PASS for candidate `68be37f`: fresh production and independent readback. Case-alias reuse returned `already_up_to_date` without namespace or trust changes; occupied alias returned `destination_conflict` with sentinel retained. Archive status `set`. |
+| Linux x86_64 | Apex file-backed FAT32; `/dev/loop28`; UUID `6B82-500B`; existing bundle preserved | NOT QUALIFIED for candidate `68be37f`: available space was 4,277,960,704 bytes, below the 4,294,967,822 logical output bytes required before filesystem allocation. No fresh C3 production write was attempted. |
+| Linux aarch64 | Native `ubuntu-24.04-arm`; ordinary runner process; disposable file-backed FAT32 image | PASS for candidate `68be37f`: workflow run `46483032064`, production job `142075148741`, evidence artifact `15408402829`, artifact SHA-256 `b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e`. The artifact was downloaded and preserved in the candidate evidence directory. Archive status `unqualified_platform`. |
 
-Do not substitute a different architecture or fixture. Elevated setup is permitted only to provision an isolated runner fixture; the NSCB process must run as the ordinary account. Physical media, `/boot/efi`, and external consumer tests do not satisfy this matrix. A target remains NOT QUALIFIED if its identity, direct output hashes, receipt result, or synchronization evidence is missing.
+The three successful results include independent ordered-stream readback and source-backed receipt evidence. The macOS and Windows result records do not retain a per-call native synchronization trace; their completed production path reports no required-sync failure, which is an implementation-path inference. None of these results establishes power-loss durability. The native ARM64 workflow also verified mount replacement fails closed. No physical media, `/boot/efi`, or external consumer was used.
+
+The overall four-target gate remains NOT QUALIFIED because Linux x86_64 production and independent readback are missing. Do not substitute a different architecture or fixture. Elevated setup is permitted only to provision an isolated runner fixture; NSCB must run as the ordinary account. Physical media and external-consumer tests remain separate obligations.
 
 ## Physical-device and external-consumer qualification
 

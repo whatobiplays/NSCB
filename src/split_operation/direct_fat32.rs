@@ -1522,6 +1522,14 @@ fn execute_transaction(
                     ),
                 ),
             ),
+            Some(super::SplitTestFailpoint::DirectFailArchiveIntegrity) => Err(
+                crate::split_finalization::CancellableSplitFinalizationError::Finalization(
+                    crate::split_finalization::SplitFinalizationError::for_qualification_test(
+                        crate::split_finalization::SplitFinalizationErrorCode::InvalidSplitSet,
+                        false,
+                    ),
+                ),
+            ),
             _ => crate::split_finalization::finalize_split_directory_with_cancellation(
                 canonical_path,
                 cancellation,
@@ -6385,6 +6393,63 @@ mod tests {
                 super::super::JournalReceiptConfirmation::CurrentAttempt
             );
         }
+    }
+
+    #[test]
+    fn integrity_finalization_failure_blocks_receipt_issuance() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"integrity failure must remain unqualified";
+        let manifest_bytes = direct_test_manifest(source_bytes);
+        let manifest_sha256 = crate::Sha256Digest::digest(&manifest_bytes);
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let result = super::execute(
+            direct_test_plan_with_failpoint(
+                root.path(),
+                source_bytes,
+                &trust,
+                Some(SplitTestFailpoint::DirectFailArchiveIntegrity),
+            ),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::ValidationFailed),
+            "{result:?}"
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_receipt_attribution(),
+            Some(SplitReceiptAttribution::NotAttempted)
+        );
+        assert_eq!(result.split_archive_attribute_status(), None);
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+
+        let destination_parent = root.path().join("destination");
+        let journal_path = direct_journal_path(&destination_parent);
+        let journal = super::open_direct_journal_writer(
+            &super::open_plan_directory(&destination_parent).unwrap(),
+            &destination_parent,
+            journal_path.file_name().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            journal.record.archive_outcome,
+            Some(super::super::JournalArchiveOutcome::Failure(
+                super::super::JournalArchiveFailure::InvalidSplitSet
+            ))
+        );
+        assert!(journal_path.exists());
+        assert!(destination_parent.join("output.bundle").exists());
     }
 
     #[test]

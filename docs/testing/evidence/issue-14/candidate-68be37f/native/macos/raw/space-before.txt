@@ -1,0 +1,2 @@
+Filesystem    1024-blocks Used Available Capacity iused ifree %iused  Mounted on
+/dev/disk19s1     8371220  104   8371116     1%       0     0     -   /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount

@@ -958,6 +958,7 @@ enum SplitTestFailpoint {
     DirectFailArchiveAttributeRead,
     DirectFailArchiveAttributeSet,
     DirectFailArchiveAttributeReadback,
+    DirectFailArchiveIntegrity,
     DirectCancelBeforeExistingBundleCompletion,
     DirectCancelBeforeExistingReceiptCompletion,
     DirectCancelAfterExistingReceiptJournalCompletion,
@@ -3049,6 +3050,7 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectFailArchiveAttributeRead
             | SplitTestFailpoint::DirectFailArchiveAttributeSet
             | SplitTestFailpoint::DirectFailArchiveAttributeReadback
+            | SplitTestFailpoint::DirectFailArchiveIntegrity
             | SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion
             | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
             | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion

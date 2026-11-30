@@ -66,6 +66,28 @@
         "reproduction": "Run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py; it retains the raw output and appends only the declared tail padding."
       },
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46483032064.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify this committed archive against its SHA-256 entry; its extracted records bind the run, candidate, binary, and disposable fixture."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/windows/raw/split-result.json",
+      "source": "PowerShell JSON result from ordinary-user production qualification on the designated disposable G: volume; captured as UTF-16LE.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Candidate Windows qualification script and nscb split --json output.",
+        "reproduction": "Verify the committed bytes against their SHA-256 entry; decode as UTF-16LE to inspect the JSON result."
+      },
+      "license_basis": "Machine-generated qualification metadata; contains paths, status, and hashes but no user payload bytes.",
+      "sha256": "a6fff13393729e476a3c3ed73bba72215330ab2527405915a24c5162fd884332"
     }
   ]
 }
