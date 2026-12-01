@@ -1,0 +1,26 @@
+[
+    {
+        "FullName":  "<fixture-volume>\\NSCB-D14-f2e4b34.bundle\\qualification-source.nsp",
+        "Length":  null,
+        "Attributes":  48,
+        "LastWriteTimeUtc":  "\/Date(1796083172000)\/"
+    },
+    {
+        "FullName":  "<fixture-volume>\\NSCB-D14-f2e4b34.bundle\\qualification-source.nsp.nscb-split.json",
+        "Length":  526,
+        "Attributes":  32,
+        "LastWriteTimeUtc":  "\/Date(1796083216000)\/"
+    },
+    {
+        "FullName":  "<fixture-volume>\\NSCB-D14-f2e4b34.bundle\\qualification-source.nsp\\00",
+        "Length":  4294901760,
+        "Attributes":  32,
+        "LastWriteTimeUtc":  "\/Date(1796083216000)\/"
+    },
+    {
+        "FullName":  "<fixture-volume>\\NSCB-D14-f2e4b34.bundle\\qualification-source.nsp\\01",
+        "Length":  65536,
+        "Attributes":  32,
+        "LastWriteTimeUtc":  "\/Date(1796083216000)\/"
+    }
+]

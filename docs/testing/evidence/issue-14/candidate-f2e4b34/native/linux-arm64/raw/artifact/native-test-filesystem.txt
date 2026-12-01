@@ -1,0 +1,2 @@
+test_tmpdir=<runner-temp>/mount/unit-test-tmp
+filesystem=vfat

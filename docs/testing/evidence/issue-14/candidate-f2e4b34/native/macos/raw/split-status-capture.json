@@ -1,0 +1,10 @@
+{
+  "candidate": "f2e4b3464e615cff609211df2e3b0368d93a0296",
+  "terminal_result_state": "succeeded",
+  "terminal_result_outcome": "split_created",
+  "split_process_exit_status": "not captured",
+  "wrapper_exit_status": 1,
+  "wrapper_error": "After the NSCB command returned, the wrapper tried to assign the captured code to zsh's read-only status variable.",
+  "resolve_process_exit_status": 0,
+  "independent_readback_process_exit_status": 0
+}

@@ -1,0 +1,15 @@
+{
+  "candidate": "f2e4b3464e615cff609211df2e3b0368d93a0296",
+  "device": "/dev/disk19s1",
+  "backing_image": "<implementation-worktree><fixture-image>",
+  "filesystem": "MS-DOS FAT32",
+  "mount_point": "<fixture-mount>",
+  "volume_name": "NSCB-D14",
+  "volume_uuid": "EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F",
+  "disk_size_bytes": 8588886016,
+  "volume_total_bytes": 8572129280,
+  "free_bytes_before": 8572112896,
+  "free_bytes_after": 4277075968,
+  "ordinary_user_uid": 501,
+  "mounted_read_write": true
+}

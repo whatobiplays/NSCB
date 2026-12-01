@@ -2,15 +2,220 @@
   "schema_version": 1,
   "fixtures": [
     {
-      "path": "tests/fixtures/xcz-to-xci/upstream-nsz/source.xci",
-      "sha256": "32f9ceef52681b648bfc296e5603e8fb92a452ea23d9e1f529e9e7e059832573",
-      "source": "Synthetic rights-free XCI built from repository test fixtures.",
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46507226334.",
       "provenance": {
         "kind": "synthetic",
-        "generator": "tests/support/synthetic_xci.rs and tests/support/synthetic_nsp_qualification.rs",
-        "reproduction": "Rebuild with the xcz_to_xci_cli test fixture helper and compare the output byte-for-byte."
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the records bind the run, candidate, binary, and disposable fixture."
       },
-      "license_basis": "Original synthetic test data; no proprietary or user-provided content."
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "51dae892d7b8162d622e778ef3fc2e9f6a1dcc6e1ec5624ec11a832ad2ef7b38"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f961b6b8349261b991a5fb18541370748793c04108dcb4ac08956ff7e61bf7"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f63fe4c1133f417df93c3f013b899cbc60feb971ea7b8e39c088109e94cfbe"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46483032064.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify this committed archive against its SHA-256 entry; its extracted records bind the run, candidate, binary, and disposable fixture."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/windows/raw/split-result.json",
+      "source": "PowerShell JSON result from ordinary-user production qualification on the designated disposable G: volume; captured as UTF-16LE.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Candidate Windows qualification script and nscb split --json output.",
+        "reproduction": "Verify the committed bytes against their SHA-256 entry; decode as UTF-16LE to inspect the JSON result."
+      },
+      "license_basis": "Machine-generated qualification metadata; contains paths, status, and hashes but no user payload bytes.",
+      "sha256": "a6fff13393729e476a3c3ed73bba72215330ab2527405915a24c5162fd884332"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound native ARM64 production and readback records from workflow run 46521274217.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the run, candidate, binary, and disposable fixture are identified in the archive and adjacent record."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "9a229110d8f7d91f72ef599e5e1dfb43e49450f24863b21941c7b7e204c543b1"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "6f8c73115f5e013f91d5dda6230c66d76bebaae8b114fed9ca39c56248559460"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "5ecc5e5eb3980268c072f39c1cf3f53ec63288b8d1bfd71d9a17c3bf22160866"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/coverage.json.gz",
+      "sha256": "6b239afd11a35f430cc781f8924020287bee3b19a2234c7805f0712eadbd63bd",
+      "source": "Compressed LLVM coverage export for candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The recorded serial cargo-llvm-cov run with Rust 1.98.1 at the candidate commit.",
+        "reproduction": "Decompress the gzip stream and compare its SHA-256 with coverage/profile-archive-manifest.json."
+      },
+      "license_basis": "The export contains repository coverage metadata and file paths, not third-party payloads."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.00",
+      "sha256": "c42270f455cc0f5f138032d75e6746048cd75e038f0c6be2e29f5ad294179bf2",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.01",
+      "sha256": "c2474a9d17a1f5b547cd3daa61a9f154fd3d1a2fd2af31fd754357cb66495321",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.02",
+      "sha256": "694f61f1c489922c6d76752bf7f8b4c5c55295f265b58dae7e06d75fc889994e",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-arm64/raw/direct-fat32-linux-arm64-qualification-46536741140-1.zip",
+      "sha256": "8ce68e1543489d6f13397212dff4a28c20d6f93f07fd2b1bde808ed2fb22c0a2",
+      "source": "Native ARM64 qualification artifact retained from the candidate-bound GitHub Actions run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The direct FAT32 ARM64 qualification workflow for candidate f2e4b3464e615cff609211df2e3b0368d93a0296, run 46536741140.",
+        "reproduction": "Download the recorded workflow artifact for the same run and compare the archive SHA-256."
+      },
+      "license_basis": "The archive contains repository-generated qualification results and build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-x86_64/raw/nscb",
+      "sha256": "249be87d1ad791be9cb05cba4ea7c4b1fdc86301e52def468891be17fa391520",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "667d0a3b051216f8a1c7327bf40b82887e980674584b9aa6d18acf523b6ad8b3",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/nscb",
+      "sha256": "0a2be1c9f980e08917dd0549a82902f41b24b45ed77716570677d00cd2f05877",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/transaction-journal-reuse.bin",
+      "sha256": "819749881e6d777a9142786aac90d598c07fa7eb96c59e3a227c395464c43465",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/transaction-journal.bin",
+      "sha256": "d8122ca92d59da66a2f2718ca162dcc936a9ff44da3c6ffbe99737c3e0f03a5c",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/windows-x86_64/raw/nscb.exe",
+      "sha256": "1387ac48ea4c1ec36b22cec4c39219a01d43ba470abefa9df846f0cb612b2707",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "cd99198917847a957dee21c3b93fd16d167a1fb788e57605c0fc8b44c9a4f2c7",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
     },
     {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/meta.nca",
@@ -46,6 +251,17 @@
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
     },
     {
+      "path": "tests/fixtures/xcz-to-xci/upstream-nsz/source.xci",
+      "sha256": "32f9ceef52681b648bfc296e5603e8fb92a452ea23d9e1f529e9e7e059832573",
+      "source": "Synthetic rights-free XCI built from repository test fixtures.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "tests/support/synthetic_xci.rs and tests/support/synthetic_nsp_qualification.rs",
+        "reproduction": "Rebuild with the xcz_to_xci_cli test fixture helper and compare the output byte-for-byte."
+      },
+      "license_basis": "Original synthetic test data; no proprietary or user-provided content."
+    },
+    {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/upstream-raw.xcz",
       "sha256": "7cd4b1890666d573426b08d834da788b30cd630f7014acdbb14d4e2eed5434c3",
       "source": "Raw XCZ produced by the pinned upstream NSZ solid XCI compressor.",
@@ -66,90 +282,6 @@
         "reproduction": "Run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py; it retains the raw output and appends only the declared tail padding."
       },
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/linux-arm64/raw/qualification-artifact.zip",
-      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46483032064.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
-        "reproduction": "Verify this committed archive against its SHA-256 entry; its extracted records bind the run, candidate, binary, and disposable fixture."
-      },
-      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
-      "sha256": "b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/windows/raw/split-result.json",
-      "source": "PowerShell JSON result from ordinary-user production qualification on the designated disposable G: volume; captured as UTF-16LE.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "Candidate Windows qualification script and nscb split --json output.",
-        "reproduction": "Verify the committed bytes against their SHA-256 entry; decode as UTF-16LE to inspect the JSON result."
-      },
-      "license_basis": "Machine-generated qualification metadata; contains paths, status, and hashes but no user payload bytes.",
-      "sha256": "a6fff13393729e476a3c3ed73bba72215330ab2527405915a24c5162fd884332"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-arm64/raw/qualification-artifact.zip",
-      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46507226334.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
-        "reproduction": "Verify the committed archive against its SHA-256 entry; the records bind the run, candidate, binary, and disposable fixture."
-      },
-      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
-      "sha256": "51dae892d7b8162d622e778ef3fc2e9f6a1dcc6e1ec5624ec11a832ad2ef7b38"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-x86_64/raw/qualification-binary.zip",
-      "source": "Candidate-bound Linux x86_64 qualification binary artifact from run 46507226334.",
-      "provenance": {
-        "kind": "redistributable",
-        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
-      },
-      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
-      "sha256": "07f961b6b8349261b991a5fb18541370748793c04108dcb4ac08956ff7e61bf7"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-050880/native/windows-x86_64/raw/qualification-binary.zip",
-      "source": "Candidate-bound Windows x86_64 qualification binary artifact from run 46507226334.",
-      "provenance": {
-        "kind": "redistributable",
-        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
-      },
-      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
-      "sha256": "07f63fe4c1133f417df93c3f013b899cbc60feb971ea7b8e39c088109e94cfbe"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-arm64/raw/qualification-artifact.zip",
-      "source": "Candidate-bound native ARM64 production and readback records from workflow run 46521274217.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
-        "reproduction": "Verify the committed archive against its SHA-256 entry; the run, candidate, binary, and disposable fixture are identified in the archive and adjacent record."
-      },
-      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
-      "sha256": "9a229110d8f7d91f72ef599e5e1dfb43e49450f24863b21941c7b7e204c543b1"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-x86_64/raw/qualification-binary.zip",
-      "source": "Candidate-bound Linux x86_64 build artifact from workflow run 46521274217.",
-      "provenance": {
-        "kind": "redistributable",
-        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
-      },
-      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
-      "sha256": "6f8c73115f5e013f91d5dda6230c66d76bebaae8b114fed9ca39c56248559460"
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/windows-x86_64/raw/qualification-binary.zip",
-      "source": "Candidate-bound Windows x86_64 build artifact from workflow run 46521274217.",
-      "provenance": {
-        "kind": "redistributable",
-        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
-      },
-      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
-      "sha256": "5ecc5e5eb3980268c072f39c1cf3f53ec63288b8d1bfd71d9a17c3bf22160866"
     }
   ]
 }

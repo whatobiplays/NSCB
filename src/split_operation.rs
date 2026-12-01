@@ -964,6 +964,7 @@ enum SplitTestFailpoint {
     DirectCancelBeforeExistingReceiptCompletion,
     DirectCancelAfterExistingReceiptJournalCompletion,
     DirectFailJournalAfterReceiptConfirmed,
+    DirectFailJournalAfterReceiptRejected,
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -1392,17 +1393,13 @@ fn resolve_split_bundle_at(
 fn bundle_is_qualified_at(
     bundle_directory: &Path,
     canonical_directory: &Path,
-    trust_store: &dyn SplitTrustWriter,
+    trust_store: &dyn crate::split_trust::SplitTrustStore,
     cancellation: Option<&CancellationHandle>,
 ) -> bool {
-    let planning_trust_store = PlanningSplitTrustStore {
-        writer: trust_store,
-        cancellation,
-    };
     let Some(resolved) = resolve_split_bundle_at(
         bundle_directory,
         canonical_directory,
-        &planning_trust_store,
+        trust_store,
         cancellation,
     ) else {
         return false;
@@ -1418,67 +1415,142 @@ fn bundle_contains_one_qualified_split_set(
     trust_store: &dyn SplitTrustWriter,
     cancellation: Option<&CancellationHandle>,
 ) -> bool {
-    let Ok(entries) = fs::read_dir(&snapshot.bundle_directory) else {
-        return false;
+    qualified_split_manifest(snapshot, trust_store, cancellation).is_some()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct QualifiedSplitManifest {
+    canonical_directory: PathBuf,
+    sha256: Sha256Digest,
+}
+
+fn qualified_split_manifest(
+    snapshot: &SplitPlanSnapshot,
+    trust_store: &dyn SplitTrustWriter,
+    cancellation: Option<&CancellationHandle>,
+) -> Option<QualifiedSplitManifest> {
+    let planning_trust_store = PlanningSplitTrustStore {
+        writer: trust_store,
+        cancellation,
     };
-    has_one_qualified_candidate(
+    qualified_split_manifest_with_store(snapshot, &planning_trust_store, cancellation)
+}
+
+fn qualified_split_manifest_with_store(
+    snapshot: &SplitPlanSnapshot,
+    trust_store: &dyn crate::split_trust::SplitTrustStore,
+    cancellation: Option<&CancellationHandle>,
+) -> Option<QualifiedSplitManifest> {
+    let Ok(entries) = fs::read_dir(&snapshot.bundle_directory) else {
+        return None;
+    };
+    value_for_one_qualified_candidate(
         entries.map(|entry| entry.map(|entry| entry.path())),
         cancellation,
         |canonical_directory| {
             let Ok(file_type) = fs::symlink_metadata(canonical_directory) else {
-                return false;
+                return None;
             };
             if !file_type.file_type().is_dir() {
-                return false;
+                return None;
             }
-            let Some(canonical_name) = canonical_directory.file_name() else {
-                return false;
-            };
+            let canonical_name = canonical_directory.file_name()?;
             let manifest_name = append_suffix(canonical_name, ".nscb-split.json");
-            bundle_has_exact_shape(&snapshot.bundle_directory, canonical_name, &manifest_name)
-                && bundle_is_qualified_at(
+            if !bundle_has_exact_shape(&snapshot.bundle_directory, canonical_name, &manifest_name)
+                || !bundle_is_qualified_at(
                     &snapshot.bundle_directory,
                     canonical_directory,
                     trust_store,
                     cancellation,
                 )
+            {
+                return None;
+            }
+            Some(QualifiedSplitManifest {
+                canonical_directory: canonical_directory.to_path_buf(),
+                sha256: split_manifest_sha256_at(&snapshot.bundle_directory, canonical_directory)?,
+            })
         },
     )
 }
 
+/// Reads the manifest for one exact inner directory without relying on directory order.
+fn split_manifest_sha256_at(
+    bundle_directory: &Path,
+    canonical_directory: &Path,
+) -> Option<Sha256Digest> {
+    let canonical_name = canonical_directory.file_name()?;
+    let manifest_name = append_suffix(canonical_name, ".nscb-split.json");
+    if !bundle_has_exact_shape(bundle_directory, canonical_name, &manifest_name) {
+        return None;
+    }
+    let manifest_path = bundle_directory.join(&manifest_name);
+    match fs::symlink_metadata(&manifest_path) {
+        Ok(metadata)
+            if metadata.file_type().is_file() && metadata.len() <= MAX_SPLIT_MANIFEST_BYTES => {}
+        _ => return None,
+    }
+    let bytes = read_bounded_split_manifest(fs::File::open(manifest_path).ok()?)?;
+    Some(Sha256Digest::digest(&bytes))
+}
+
+/// Reads at most one byte beyond the manifest limit before rejecting oversized data.
+fn read_bounded_split_manifest(reader: impl std::io::Read) -> Option<Vec<u8>> {
+    let read_limit = MAX_SPLIT_MANIFEST_BYTES.checked_add(1)?;
+    let mut reader = std::io::Read::take(reader, read_limit);
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_SPLIT_MANIFEST_BYTES).then_some(bytes)
+}
+
 /// Returns true only when one candidate qualifies and cancellation stays clear.
+#[cfg(test)]
 fn has_one_qualified_candidate(
     candidates: impl IntoIterator<Item = io::Result<PathBuf>>,
     cancellation: Option<&CancellationHandle>,
     mut is_qualified: impl FnMut(&Path) -> bool,
 ) -> bool {
+    value_for_one_qualified_candidate(candidates, cancellation, |candidate| {
+        is_qualified(candidate).then_some(())
+    })
+    .is_some()
+}
+
+/// Returns a value for one qualifying candidate unless cancellation or ambiguity prevents it.
+fn value_for_one_qualified_candidate<T>(
+    candidates: impl IntoIterator<Item = io::Result<PathBuf>>,
+    cancellation: Option<&CancellationHandle>,
+    mut qualifying_value: impl FnMut(&Path) -> Option<T>,
+) -> Option<T> {
     let mut candidates = candidates.into_iter();
-    let mut found_qualified_candidate = false;
+    let mut found_value = None;
     loop {
         if cancellation.is_some_and(CancellationHandle::is_cancelled) {
-            return false;
+            return None;
         }
         let Some(candidate) = candidates.next() else {
             break;
         };
         if cancellation.is_some_and(CancellationHandle::is_cancelled) {
-            return false;
+            return None;
         }
-        let Ok(candidate) = candidate else {
-            return false;
-        };
-        if !is_qualified(&candidate) {
+        let candidate = candidate.ok()?;
+        let Some(value) = qualifying_value(&candidate) else {
             continue;
-        }
+        };
         if cancellation.is_some_and(CancellationHandle::is_cancelled) {
-            return false;
+            return None;
         }
-        if found_qualified_candidate {
-            return false;
+        if found_value.is_some() {
+            return None;
         }
-        found_qualified_candidate = true;
+        found_value = Some(value);
     }
-    found_qualified_candidate && !cancellation.is_some_and(CancellationHandle::is_cancelled)
+    if cancellation.is_some_and(CancellationHandle::is_cancelled) {
+        None
+    } else {
+        found_value
+    }
 }
 
 fn bundle_has_exact_shape(bundle: &Path, canonical_name: &OsStr, manifest_name: &OsStr) -> bool {
@@ -3057,6 +3129,7 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
             | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion
             | SplitTestFailpoint::DirectFailJournalAfterReceiptConfirmed
+            | SplitTestFailpoint::DirectFailJournalAfterReceiptRejected
             | SplitTestFailpoint::MutateSourceAfterRecognition
             | SplitTestFailpoint::MutateSourceAfterRecognitionWithUnchangedSnapshot,
         )
@@ -3700,6 +3773,31 @@ impl JournalWriter {
         phase: JournalPhase,
         update: impl FnOnce(&mut JournalRecord),
     ) -> Result<(), OperationFailureCode> {
+        #[cfg(test)]
+        {
+            self.append_inner(phase, update, false)
+        }
+        #[cfg(not(test))]
+        {
+            self.append_inner(phase, update)
+        }
+    }
+
+    #[cfg(test)]
+    fn append_with_file_sync_failure_for_test(
+        &mut self,
+        phase: JournalPhase,
+        update: impl FnOnce(&mut JournalRecord),
+    ) -> Result<(), OperationFailureCode> {
+        self.append_inner(phase, update, true)
+    }
+
+    fn append_inner(
+        &mut self,
+        phase: JournalPhase,
+        update: impl FnOnce(&mut JournalRecord),
+        #[cfg(test)] fail_file_sync: bool,
+    ) -> Result<(), OperationFailureCode> {
         if self.poisoned {
             return Err(OperationFailureCode::WriteFailed);
         }
@@ -3737,7 +3835,13 @@ impl JournalWriter {
         let result = self
             .file
             .write_all(&encoded)
-            .and_then(|()| self.file.sync_all())
+            .and_then(|()| {
+                #[cfg(test)]
+                if fail_file_sync {
+                    return Err(std::io::Error::other("injected journal file sync failure"));
+                }
+                self.file.sync_all()
+            })
             .and_then(|()| self.parent.sync_all());
         if result.is_err() {
             self.poisoned = true;
@@ -12224,6 +12328,109 @@ mod producer_tests {
 
         assert!(!result);
         assert_eq!(qualification_checks, 1);
+    }
+
+    #[test]
+    fn split_skip_manifest_digest_comes_from_the_only_qualified_candidate() {
+        let candidates = [
+            Ok(PathBuf::from("unqualified")),
+            Ok(PathBuf::from("qualified")),
+        ];
+
+        let result = super::value_for_one_qualified_candidate(candidates, None, |candidate| {
+            (candidate.file_name() == Some(OsStr::new("qualified")))
+                .then(|| candidate.to_path_buf())
+        });
+
+        assert_eq!(result, Some(PathBuf::from("qualified")));
+    }
+
+    #[test]
+    fn split_skip_never_binds_unqualified_manifest_bytes_to_a_qualified_candidate() {
+        struct MutatingTrustStore {
+            inner: LocalSplitTrustStore,
+            manifest_path: PathBuf,
+            replacement: Vec<u8>,
+            changed: std::sync::atomic::AtomicBool,
+        }
+
+        impl crate::split_trust::SplitTrustStore for MutatingTrustStore {
+            fn lookup(
+                &self,
+                manifest_sha256: &crate::Sha256Digest,
+            ) -> Result<
+                Option<crate::split_trust::SplitTrustReceipt>,
+                crate::split_trust::SplitTrustStoreError,
+            > {
+                let receipt = self.inner.lookup(manifest_sha256)?;
+                if !self.changed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    fs::write(&self.manifest_path, &self.replacement)
+                        .map_err(|_| crate::split_trust::SplitTrustStoreError::Unavailable)?;
+                }
+                Ok(receipt)
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let (source, bundle, state_path) = setup(root.path(), b"prior qualified source");
+        let trust = LocalSplitTrustStore::new(state_path);
+        let original = run_with_size(&source, &bundle, &trust, 4);
+        let manifest_path = original
+            .split_output_paths()
+            .unwrap()
+            .manifest_path()
+            .to_path_buf();
+        let qualified_bytes = fs::read(&manifest_path).unwrap();
+        let qualified_digest = crate::Sha256Digest::digest(&qualified_bytes);
+        assert!(trust.lookup(&qualified_digest).unwrap().is_some());
+        let mut replacement_value: serde_json::Value =
+            serde_json::from_slice(&qualified_bytes).unwrap();
+        replacement_value["source"]["sha256"] = serde_json::Value::String(
+            crate::Sha256Digest::digest(b"different unqualified source").to_hex(),
+        );
+        let replacement = serde_json::to_vec_pretty(&replacement_value).unwrap();
+        let replacement_digest = crate::Sha256Digest::digest(&replacement);
+        assert_ne!(qualified_digest, replacement_digest);
+
+        fs::write(&source, b"new source bytes").unwrap();
+        let plan = plan_split_for_tests(
+            SplitRequest::new(&source, &bundle).with_conflict_policy(crate::ConflictPolicy::Skip),
+            &trust,
+            4,
+            None,
+        )
+        .unwrap();
+        let mutating_trust = MutatingTrustStore {
+            inner: trust.clone(),
+            manifest_path: manifest_path.clone(),
+            replacement,
+            changed: std::sync::atomic::AtomicBool::new(false),
+        };
+
+        let selected =
+            super::qualified_split_manifest_with_store(&plan.snapshot, &mutating_trust, None);
+
+        assert!(
+            mutating_trust
+                .changed
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(
+            selected.is_none(),
+            "a bundle changed to different manifest bytes cannot remain qualified: {selected:?}"
+        );
+        assert_eq!(
+            fs::read(&manifest_path).unwrap(),
+            mutating_trust.replacement
+        );
+    }
+
+    #[test]
+    fn split_manifest_digest_rejects_a_stream_that_grows_past_its_limit() {
+        let oversized_reader =
+            std::io::Read::take(std::io::repeat(0), super::MAX_SPLIT_MANIFEST_BYTES + 64);
+
+        assert!(super::read_bounded_split_manifest(oversized_reader).is_none());
     }
 
     #[test]

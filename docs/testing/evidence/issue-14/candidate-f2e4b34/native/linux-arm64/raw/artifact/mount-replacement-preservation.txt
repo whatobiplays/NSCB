@@ -1,0 +1,4 @@
+retained_journal=.nscb-split-direct-1f1c05201427e1db002b9d954a20ca5204ec495f1d648be6190ebe6c60696d17.journal
+retained_partial_segment_bytes=1310720
+manifest_present=false
+receipt_issued=false

@@ -1,0 +1,14 @@
+2026-11-30T15:47:54-08:00
+x86_64
+uid=1000(daniel) gid=1000(daniel) groups=1000(daniel),4(adm),24(cdrom),27(sudo),30(dip),44(video),46(plugdev),100(users),111(lpadmin),114(lxd),990(render)
+/dev/loop28 vfat 6B82-500B                            <fixture-mount>
+     Avail  1B-blocks
+8573140992 8573161472
+7:1c /dev/loop28
+/sys/devices/virtual/block/loop28
+<fixture-image>
+/dev/nvme1n1p2 ext4 /
+       Avail     1B-blocks
+546983137280 1005867986944
+249be87d1ad791be9cb05cba4ea7c4b1fdc86301e52def468891be17fa391520  <qualification-workspace>/nscb
+49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94  <qualification-workspace>/qualification-source.nsp

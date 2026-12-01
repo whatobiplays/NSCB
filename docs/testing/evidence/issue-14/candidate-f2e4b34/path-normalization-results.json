@@ -1,0 +1,238 @@
+{
+  "candidate_commit": "f2e4b3464e615cff609211df2e3b0368d93a0296",
+  "candidate_tree": "7a3c52a2c5486bfb2c4837a0fef6dd843663064e",
+  "normalizations": {
+    "implementation_worktree": "<implementation-worktree>",
+    "fixture_mount": "<fixture-mount>",
+    "fixture_image": "<fixture-image>",
+    "fixture_volume": "<fixture-volume>",
+    "source_volume": "<source-volume>",
+    "runner_workspace": "<runner-workspace>",
+    "runner_temp": "<runner-temp>",
+    "user_home": "<user-home>"
+  },
+  "changes": [
+    {
+      "path": "coverage/coverage.json.gz",
+      "before_sha256": "d87bf516c6a6f57238cf82ec425adc6b10cea5728058bdd62ae7a92a9843d7ad",
+      "after_sha256": "bf68d8bd8b25c226b48a3dda93abd61d0764ef73a5beb63090467954b40043d9",
+      "replacements": 1,
+      "representation": "decompressed JSON payload"
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/fixture.txt",
+      "before_sha256": "f419344f4d969b50e94556c8d63821a2537b7a42b9809f85d44f085502b9b087",
+      "after_sha256": "0ea190b2f3936c5e5ec3acd5a1ad0418c0ac373161307b88bece744d89d49d22",
+      "replacements": 3
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/mount-replacement-mounts.txt",
+      "before_sha256": "c70d057839e1a1b067327f391efc05109789ffabde734a35ac8b4d866f36c411",
+      "after_sha256": "a65c5512304f7457ed0c572624465a41c5756c6ac797a4dbede61748a1119d56",
+      "replacements": 1
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/mount-replacement-result.json",
+      "before_sha256": "48a3f664fd5921572c4004022c778f34300bada59e7a6fdb7976d7905750969e",
+      "after_sha256": "f2eaae88d066bd569bdcbef5ca2093e531420a3c9f8c82da85abd332c3df1e7b",
+      "replacements": 5
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/native-test-filesystem.txt",
+      "before_sha256": "86f9d52e292d39c56c08cffbe3735bb63b12a585ef52ccc56e4725240fc62122",
+      "after_sha256": "a74b3214e041be7b908b05bfbecbff81fe6778921b2d9469e65a0b1ef32d23dd",
+      "replacements": 1
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/resolve-result.json",
+      "before_sha256": "f354307aeab67a504a6d70b882112fa5d3f3fa193ff54e39866ebf908d138b8e",
+      "after_sha256": "4fd6c3c23ba6bc90e663ab96a1b7aacc2bbe2d06b0248bdeab146b5ef63bd2df",
+      "replacements": 3
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/source-generator.json",
+      "before_sha256": "7859a8147c66f691028a308fbd42e28876319642e03f5899e45988bd99595d23",
+      "after_sha256": "e91f581b3b42edb5dea02f4304b13864115b4c44bdcbcc8e97ab539a63666c3b",
+      "replacements": 1
+    },
+    {
+      "path": "native/linux-arm64/raw/artifact/split-result.json",
+      "before_sha256": "ac1ea627b1e06daa430ffa7c015dee5c5af8306c0ea4714b807c4143529628a3",
+      "after_sha256": "b1150fb82b93536497c5128847002781190ba01d33eac29862fa626512ee9d11",
+      "replacements": 9
+    },
+    {
+      "path": "native/linux-x86_64/raw/output-inventory.txt",
+      "before_sha256": "40b66c61cfa9960626fd60ef0d2e131897cc6b2453a8de70554ecffd36b3fe54",
+      "after_sha256": "1530e8782de71d278f5bc0b5a280a1952534aaa9b8fa8a2fc5f71faa2cf9890c",
+      "replacements": 2
+    },
+    {
+      "path": "native/linux-x86_64/raw/postflight.txt",
+      "before_sha256": "e2e82ccfc3050e99f2bb75b27f0a42394c2be9cbd3de59c25b7f3a72d5eaae76",
+      "after_sha256": "e4069932284b80315f092d5d3ff1f7bf0bbb442cd859b4f95178577a746abc49",
+      "replacements": 2
+    },
+    {
+      "path": "native/linux-x86_64/raw/preflight.txt",
+      "before_sha256": "1eec0ef1284daf8050930380bfffa159ce76db431bfb65946d348cf2b8c65b60",
+      "after_sha256": "01695c4d0495dbdd367f763efdc935f8c98281bdf019f6f7255fb68fee8123d5",
+      "replacements": 4
+    },
+    {
+      "path": "native/linux-x86_64/raw/resolve-result.json",
+      "before_sha256": "feb54890118a351126bfc48b45ba7849d06cb2a6590504163f0c4a9e76b46082",
+      "after_sha256": "504dc125da2a23e8a0acb210107c444a967e8885737b2bad8694dcefe1b5bfb7",
+      "replacements": 4
+    },
+    {
+      "path": "native/linux-x86_64/raw/source-generator.json",
+      "before_sha256": "ba4f24ab42cba8afa9fd3fe89980a7ef60f6babdb5b13fcc57d0f1b14b6b817a",
+      "after_sha256": "73313a6a41f52086b73a208732cfe780783be441686fad9fd56cc475949e3ad2",
+      "replacements": 1
+    },
+    {
+      "path": "native/linux-x86_64/raw/split-result.json",
+      "before_sha256": "4223d449efc5f47d2913272910c19d59348dccf365b1f9f3d006efb996208474",
+      "after_sha256": "0f973cd8de85572c802b8c1a1aa9c7673b10d37710b1548efbeb355c3beb1904",
+      "replacements": 9
+    },
+    {
+      "path": "native/linux-x86_64/raw/trust-state/NSCB/config.toml",
+      "before_sha256": "2234da4214f5c7ca4644aa61c3415f2f1526e4d1716c4d48c516ef0287aa7812",
+      "after_sha256": "843b43a07aa94f69bec6b64e208ba5d2fdbfe141fba1bad2040c0e11e2c7a652",
+      "replacements": 1
+    },
+    {
+      "path": "native/linux-x86_64/raw/trust-state/NSCB/config.toml",
+      "before_sha256": "843b43a07aa94f69bec6b64e208ba5d2fdbfe141fba1bad2040c0e11e2c7a652",
+      "after_sha256": "7e8a6c899ac6530bc698e2b18812b2c03f9f12239755f725ac4196b656977a93",
+      "replacements": 1
+    },
+    {
+      "path": "native/macos/raw/diskutil-info.txt",
+      "before_sha256": "de210f894fec66c1835e6882ad84ad20a0912de04c02b4c1763e2047c301d3a6",
+      "after_sha256": "51816a31376276ee2abee8b09c6b18ee44e096505e1cba51312f9aef693aa783",
+      "replacements": 1
+    },
+    {
+      "path": "native/macos/raw/fixture.json",
+      "before_sha256": "330c39dd0fbe4de61f40d8d23003427cbb47849585bc04865b2c6af05e420211",
+      "after_sha256": "7df4898dc8e7070d5114fc070f9e48b01618993586527ca74e562661e53e4d25",
+      "replacements": 1
+    },
+    {
+      "path": "native/macos/raw/input-sha256.txt",
+      "before_sha256": "62031e34f550e834a5678fe02b7255d551f1b8a18361c413e212d37a2a1b7fa1",
+      "after_sha256": "3176b6d7c9f2821930b223cda19a217361f59ba77bf67c6f265908b61efc1fec",
+      "replacements": 2
+    },
+    {
+      "path": "native/macos/raw/output-inventory.txt",
+      "before_sha256": "c1a451a4e9f8db194e57c2fbee255a86e70f670dd4456d90b7d7e31b95fb2451",
+      "after_sha256": "8e03fbba0c8d3411529ed3338de4a347d09502a0db83fbed35d0f8d284846651",
+      "replacements": 3
+    },
+    {
+      "path": "native/macos/raw/resolve-result.json",
+      "before_sha256": "6f8ab6e2bde0fb8ca699f9d52957cd3d85c854b32947672c0f7154249582fd96",
+      "after_sha256": "504dc125da2a23e8a0acb210107c444a967e8885737b2bad8694dcefe1b5bfb7",
+      "replacements": 4
+    },
+    {
+      "path": "native/macos/raw/reuse-output-inventory.txt",
+      "before_sha256": "3a276519a97c26cc8112b6c43f6989d787a42c2cc6dfd60e62fae2080c302e7a",
+      "after_sha256": "ff5e4b288983c665a96222e4e6ad0ca6d91fe9ad7c0ba22268e551fb30acf6b1",
+      "replacements": 3
+    },
+    {
+      "path": "native/macos/raw/reuse-resolve-result.json",
+      "before_sha256": "4f5d90731bfb0a39609f4621b8afbc946987e826caa4c28d279b5de10537d351",
+      "after_sha256": "c230be965147985451987fe227d11b504613d63f8427a4acd0cd45d052def612",
+      "replacements": 4
+    },
+    {
+      "path": "native/macos/raw/reuse-split-result.json",
+      "before_sha256": "1d84c93aec6861e06af36f2232357ebfe06288a0bd51eb9532d9b664bf6a0922",
+      "after_sha256": "3507a6ce7845d74eb1db7940676fa0d5d3dfb0c35f8044767188cd11df6e7377",
+      "replacements": 9
+    },
+    {
+      "path": "native/macos/raw/space-after.txt",
+      "before_sha256": "14aa256164b782870a017b5bea63893660e782521277b1658e2bfc2bf3c1459d",
+      "after_sha256": "e6bab350f62b19b65c379af38088cf665fb7ef04126ff745bbfeeb736f34c95f",
+      "replacements": 1
+    },
+    {
+      "path": "native/macos/raw/split-result.json",
+      "before_sha256": "6c1ef0e80d80dc9c1c24212e9a5fd4b97f6a3c55dfb6437c16e4a8c972993e2d",
+      "after_sha256": "16f87d6fcd4ad2b5a0d4399d785fee94417754323976d445697d901354bb8bff",
+      "replacements": 9
+    },
+    {
+      "path": "native/macos/raw/trust-state-after-reuse/config.toml",
+      "before_sha256": "a760d9958111a295783ca5ec472df5119856caf8d92217c74f7b6fc1f55dad12",
+      "after_sha256": "94bd64afb87d63fad01af1fccbc2fe883e366a8151554d99bb9502e4837392b3",
+      "replacements": 2
+    },
+    {
+      "path": "native/macos/raw/trust-state-after-reuse/config.toml",
+      "before_sha256": "94bd64afb87d63fad01af1fccbc2fe883e366a8151554d99bb9502e4837392b3",
+      "after_sha256": "9635a186264299aad31269133ed9b986e86d9046360b3db6d92ca9eb47717565",
+      "replacements": 2
+    },
+    {
+      "path": "native/macos/raw/trust-state/Library/Application Support/NSCB/config.toml",
+      "before_sha256": "a760d9958111a295783ca5ec472df5119856caf8d92217c74f7b6fc1f55dad12",
+      "after_sha256": "94bd64afb87d63fad01af1fccbc2fe883e366a8151554d99bb9502e4837392b3",
+      "replacements": 2
+    },
+    {
+      "path": "native/macos/raw/trust-state/Library/Application Support/NSCB/config.toml",
+      "before_sha256": "94bd64afb87d63fad01af1fccbc2fe883e366a8151554d99bb9502e4837392b3",
+      "after_sha256": "9635a186264299aad31269133ed9b986e86d9046360b3db6d92ca9eb47717565",
+      "replacements": 2
+    },
+    {
+      "path": "native/windows-x86_64/raw/output-inventory.json",
+      "before_sha256": "85997cc4719c5924a9cee97c7606686cd1e943635e258f68e1991ca454f25b5b",
+      "after_sha256": "c3ce7b2738ac2f14ea35590c9f95aa0a006c2315a868dc12ecf135084ba1d8af",
+      "replacements": 4
+    },
+    {
+      "path": "native/windows-x86_64/raw/postflight.json",
+      "before_sha256": "7f85fe24660516198803e2cd0e55d69162c85c82539d408f734965e5cde58e5a",
+      "after_sha256": "e2a3978c0263518ec05163ad7b1c11184133463d62d52bbbba1b0fee0169bb7a",
+      "replacements": 1
+    },
+    {
+      "path": "native/windows-x86_64/raw/preflight.json",
+      "before_sha256": "1f210ef132dbeae7cf221b7c2c4c6e4ed41632bbd8e1862e54d2a78e70d62266",
+      "after_sha256": "af41644c1c75ec9be29d5a9319f0bb7ea433edd5fe07f3b46aa3e3f98a3933c6",
+      "replacements": 2
+    },
+    {
+      "path": "native/windows-x86_64/raw/resolve-result.json",
+      "before_sha256": "5ec5cf3458f730e01b878a391468f760cf904ae6436fbcf072296c4d09b2007d",
+      "after_sha256": "28f403d7351687f8ecc7daeea6b122fe3501c035b4c71c8652a53ff7c9a1b8cf",
+      "replacements": 4
+    },
+    {
+      "path": "native/windows-x86_64/raw/split-result.json",
+      "before_sha256": "fb518bca999e084c01a485fed9378be81718e03383f27940dd77341dbcdb4c52",
+      "after_sha256": "27f2c7765b7c3a8cfa058b1137ac64ba88c6b76e22f6c98137589e589f1e9f36",
+      "replacements": 9
+    }
+  ],
+  "replacement_count": 113,
+  "retained_paths": [
+    {
+      "path": "native/linux-x86_64/run-qualification.sh",
+      "reason": "The runnable qualification script retains its fixture coordinates as procedure inputs."
+    },
+    {
+      "path": "native/windows-x86_64/run-qualification.ps1",
+      "reason": "The runnable qualification script retains its fixture coordinates as procedure inputs."
+    }
+  ]
+}

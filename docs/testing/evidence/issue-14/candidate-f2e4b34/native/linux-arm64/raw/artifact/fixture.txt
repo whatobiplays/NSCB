@@ -1,0 +1,6 @@
+fixture_image=<runner-temp>/fat32.img
+loop_device=/dev/loop0
+mountpoint=<runner-temp>/mount
+ID SOURCE     FSTYPE OPTIONS
+63 /dev/loop0 vfat   rw,relatime,uid=1001,gid=1001,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+/dev/loop0   7:0   <runner-temp>/fat32.img

@@ -1,0 +1,7 @@
+{
+  "candidate": "f2e4b3464e615cff609211df2e3b0368d93a0296",
+  "generator": "scripts/generate_split_qualification_source.py",
+  "generator_sha256": "6423480a9db4b3f4e44623be41a95882e361c784394b59debbc4e553241492d7",
+  "source_size_bytes": 4294967296,
+  "source_sha256": "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"
+}

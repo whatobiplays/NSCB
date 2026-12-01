@@ -22,3 +22,17 @@ Candidate records introduced with this correction contained local absolute paths
 | `docs/testing/evidence/issue-14/candidate-7878457/native/macos/raw/state-root.txt` | `82068b1e4d072e26501a091e4f14c671094eb874ab9e04e239d2cd41044e4719` | `6573c985c4be78c218ed6c5212bab0c7e93ac872a0250dff12be421ac8c78f8e` | 2 |
 
 The transformations replace the approved implementation worktree with `<implementation-worktree>`, the local home with `<user-home>`, and the mounted qualification/state roots with `<fixture-mount>` and `<empty-state-root>`. The original absolute path values are not needed to reproduce the synthetic fixture or verify the recorded digests.
+
+## Candidate f2e4b34
+
+The machine record at
+[`candidate-f2e4b34/path-normalization-results.json`](candidate-f2e4b34/path-normalization-results.json)
+lists 113 path replacements across 35 evidence files. It retains two runnable
+qualification scripts with fixture coordinates as procedure inputs. The
+compressed coverage payload was normalized after decompression: the payload
+SHA-256 changed from
+`d87bf516c6a6f57238cf82ec425adc6b10cea5728058bdd62ae7a92a9843d7ad` to
+`bf68d8bd8b25c226b48a3dda93abd61d0764ef73a5beb63090467954b40043d9`.
+The recompressed file is 4,352,646 bytes with SHA-256
+`6b239afd11a35f430cc781f8924020287bee3b19a2234c7805f0712eadbd63bd`.
+The profile archive manifest records the payload and archive-part hashes.
