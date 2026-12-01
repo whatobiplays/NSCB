@@ -1,5 +1,7 @@
 # F486 native FAT32 reruns
 
+> **Historical three-target snapshot.** This record was written before ARM64 qualification completed, so its final sentence about ARM64 being pending is no longer current. The follow-up run completed successfully on 2026-12-01: workflow run `46635908226`, job `142602215504`, artifact `15481454657`, bound to candidate `9231eb110ff59c2aa26527be9c9feb6df495f597`. Its independent readback matched the source, ordered stream, both segments, and manifest. The retained report is [`independent-readback.json`](../rerun-9231eb110ff59c2/linux-arm64/artifact/independent-readback.json); the verified ZIP and checksum are in that directory.
+
 The production binary remained candidate `f486ec06e1380d7ff135932ff05f788aac0ccf18`. Its SHA-256 matched the maintained value on each target. All three runs used the same independently generated 4 GiB source, SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`.
 
 | Target | Fixture identity | Split and resolve | Receipt and archive result | Independent readback |
