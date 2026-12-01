@@ -9,7 +9,7 @@
 | Production implementation | F486, commit `f486ec06e1380d7ff135932ff05f788aac0ccf18`, tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb` |
 | Native ARM64 qualification | Commit `9231eb110ff59c2aa26527be9c9feb6df495f597`, tree `1836167b13c6d125f7301f45fc440f636c6f79c0` |
 | Test and coverage candidate | Commit `685550488006d60d52bd0c71717eff2a80f627c9`, tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa` |
-| Latest evidence candidate reviewed | Commit `d3b5e6be5253c74a8882eac71b2b9045ad5c4bc2`, tree `8cce980b228857829a9e348673ac83c9dcdffdc6` |
+| Latest evidence candidate reviewed | Commit `5a01548c6bc77bdbc70db982a8b723f7f62d863d`, tree `4cccc92245117398f2810f7eb94bec90dc9a2c1e` |
 | Branch | `codex/issue-14-direct-fat32-publication` |
 | Policy pin | Release `2026.11.27`, revision `a536fa90a473c346ac5df8b12125a6d2e877ee78` |
 
@@ -24,6 +24,7 @@
 | Umbreon (tool nickname Dalton) | Candidate `a084a88`, source and test claims, PAC-D/TAC-D mapping, readback gaps | [`umbreon-cumulative-review.md`](umbreon-cumulative-review.md) |
 | Espeon (tool nickname Hume) | Candidate `a084a88`, evidence integrity, candidate bindings, purges, naming, and status claims | [`espeon-evidence-audit.md`](espeon-evidence-audit.md) |
 | Umbreon and Espeon | Candidate `d3b5e6b`, correction delta and evidence claims | [`c3-correction-delta-review.md`](c3-correction-delta-review.md) |
+| Umbreon and Espeon | Candidate `5a01548`, resolution of the C3 correction findings | [`c4-correction-delta-review.md`](c4-correction-delta-review.md) |
 
 All reviews were read-only. Reviewers did not run tests, builds, GitHub actions, or GitHub/Cubic review requests.
 
