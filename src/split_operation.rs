@@ -1504,7 +1504,7 @@ fn read_bounded_split_manifest(reader: impl std::io::Read) -> Option<Vec<u8>> {
 }
 
 /// Returns true only when one candidate qualifies and cancellation stays clear.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn has_one_qualified_candidate(
     candidates: impl IntoIterator<Item = io::Result<PathBuf>>,
     cancellation: Option<&CancellationHandle>,
