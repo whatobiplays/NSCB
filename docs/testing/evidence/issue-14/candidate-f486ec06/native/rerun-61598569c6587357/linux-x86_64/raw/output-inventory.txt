@@ -1,0 +1,13 @@
+/home/daniel/nscb-fat32-a2.7q6co7/mount/nscb-f486ec06.bundle:
+total 16
+drwx------ 3 daniel daniel 4096 Dec  1 01:36 .
+drwx------ 5 daniel daniel 4096 Dec 31  1969 ..
+drwx------ 2 daniel daniel 4096 Dec  1 01:36 qualification-source.nsp
+-rwx------ 1 daniel daniel  526 Dec  1 01:36 qualification-source.nsp.nscb-split.json
+
+/home/daniel/nscb-fat32-a2.7q6co7/mount/nscb-f486ec06.bundle/qualification-source.nsp:
+total 4194312
+drwx------ 2 daniel daniel       4096 Dec  1 01:36 .
+drwx------ 3 daniel daniel       4096 Dec  1 01:36 ..
+-rwx------ 1 daniel daniel 4294901760 Dec  1 01:36 00
+-rwx------ 1 daniel daniel      65536 Dec  1 01:36 01

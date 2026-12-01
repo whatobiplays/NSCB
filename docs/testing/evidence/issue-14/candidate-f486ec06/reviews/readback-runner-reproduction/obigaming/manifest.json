@@ -1,0 +1,18 @@
+{
+  "source": {
+    "size_bytes": 23,
+    "sha256": "32a44e41d17ed4dc59587e3e7cc43c1159ac562c0dd02674828b78f5cf8f97ef"
+  },
+  "segments": [
+    {
+      "name": "00",
+      "size_bytes": 14,
+      "sha256": "9d73af95b769390d9005897a6e4726d23f9d9e6f9c4d84e7eb168c7039f5c9e4"
+    },
+    {
+      "name": "01",
+      "size_bytes": 6,
+      "sha256": "dca83e717b1f64eb141057a7415a330ad1361f51703efa2e4776f40047898a04"
+    }
+  ]
+}

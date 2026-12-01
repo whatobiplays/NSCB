@@ -5398,6 +5398,91 @@ mod tests {
     }
 
     #[test]
+    fn transferred_bundle_skip_fails_closed_without_serialized_receipt_validation() {
+        let source_root = tempfile::tempdir().unwrap();
+        let destination_root = tempfile::tempdir().unwrap();
+        let source_bytes = b"skip requires serialized receipt validation";
+        let trust = LocalSplitTrustStore::new(source_root.path().join("state"));
+        let first = super::execute(
+            direct_test_plan(source_root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+        assert_eq!(first.outcome(), Some(OperationOutcome::SplitCreated));
+        let source_bundle = first
+            .split_output_paths()
+            .unwrap()
+            .bundle_directory()
+            .to_path_buf();
+        let destination_parent = destination_root.path().join("destination");
+        fs::create_dir_all(&destination_parent).unwrap();
+        let destination_bundle = destination_parent.join("output.bundle");
+        fs::create_dir_all(destination_bundle.join("game.nsp")).unwrap();
+        fs::copy(
+            source_bundle.join("game.nsp/00"),
+            destination_bundle.join("game.nsp/00"),
+        )
+        .unwrap();
+        fs::copy(
+            source_bundle.join("game.nsp.nscb-split.json"),
+            destination_bundle.join("game.nsp.nscb-split.json"),
+        )
+        .unwrap();
+        let entries_before = fs::read_dir(&destination_parent)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let receipt_before = trust.lookup(&manifest_sha256).unwrap().unwrap();
+        let writer = UnserializedDirectTrustWriter {
+            inner: trust.clone(),
+            issue_calls: AtomicUsize::new(0),
+        };
+        let mut plan = direct_test_plan(destination_root.path(), source_bytes, &writer);
+        plan.state.destination_identity = crate::file_identity::path_identity(&destination_bundle);
+        plan.snapshot.conflict_policy = super::super::ConflictPolicy::Skip;
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().unwrap().code(),
+            OperationFailureCode::PublicationUncertain
+        );
+        assert_eq!(result.outcome(), None);
+        assert_eq!(writer.issue_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            trust.lookup(&manifest_sha256).unwrap().unwrap(),
+            receipt_before
+        );
+        let entries_after = fs::read_dir(&destination_parent)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(entries_after, entries_before);
+        assert!(
+            !destination_parent
+                .join(super::super::SPLIT_LOCK_DIRECTORY_NAME)
+                .exists()
+        );
+        assert_eq!(
+            fs::read(destination_bundle.join("game.nsp/00")).unwrap(),
+            source_bytes
+        );
+    }
+
+    #[test]
     fn nonmatching_qualified_bundle_skip_does_not_mutate_destination_namespace() {
         let source_root = tempfile::tempdir().unwrap();
         let destination_root = tempfile::tempdir().unwrap();
@@ -7517,6 +7602,20 @@ mod tests {
             let source_bytes = b"preserve recovery evidence from production execution";
             let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
             let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let prior_output_root = root.path().join("prior-output");
+            let prior_result = super::execute(
+                direct_test_plan(&prior_output_root, source_bytes, &trust),
+                &OperationSession::new(),
+                None,
+            );
+            assert!(
+                prior_result.failure().is_none(),
+                "{case:?}: {prior_result:?}"
+            );
+            let prior_receipt = trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .expect("seed a previously active receipt");
             let destination_parent = root.path().join("destination");
             let bundle_path = destination_parent.join("output.bundle");
             let journal_path = direct_journal_path(&destination_parent);
@@ -7561,22 +7660,22 @@ mod tests {
                     }
                 }
                 JournalCase::Malformed => {
-                    fs::create_dir_all(bundle_path.join("game.nsp")).unwrap();
-                    fs::write(bundle_path.join("game.nsp/00"), b"partial segment data").unwrap();
-                    fs::write(bundle_path.join("owner.bin"), b"unrelated owner data").unwrap();
+                    fs::create_dir_all(&destination_parent).unwrap();
                     fs::write(&journal_path, b"not a journal record\n").unwrap();
                 }
             }
 
-            let mut observed_paths = vec![journal_path.clone()];
-            if matches!(case, JournalCase::Malformed) {
-                observed_paths.extend([
-                    bundle_path.clone(),
-                    bundle_path.join("game.nsp"),
-                    bundle_path.join("game.nsp/00"),
-                    bundle_path.join("owner.bin"),
-                ]);
-            }
+            fs::create_dir_all(bundle_path.join("game.nsp")).unwrap();
+            fs::write(bundle_path.join("game.nsp/00"), b"partial segment data").unwrap();
+            fs::write(bundle_path.join("owner.bin"), b"unrelated owner data").unwrap();
+
+            let observed_paths = [
+                journal_path.clone(),
+                bundle_path.clone(),
+                bundle_path.join("game.nsp"),
+                bundle_path.join("game.nsp/00"),
+                bundle_path.join("owner.bin"),
+            ];
             let before = observed_paths
                 .iter()
                 .map(|path| {
@@ -7603,7 +7702,11 @@ mod tests {
             );
             assert_eq!(result.state(), crate::JobState::Failed);
             assert_eq!(result.outcome(), None);
-            assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+            let receipt_after = trust
+                .lookup(&manifest_sha256)
+                .unwrap()
+                .expect("recovery must preserve the pre-existing active receipt");
+            assert_eq!(receipt_after, prior_receipt);
             for (path, identity, length, bytes) in before {
                 assert_eq!(
                     crate::file_identity::path_identity(&path),
@@ -7624,27 +7727,35 @@ mod tests {
                         "{case:?} {path:?}"
                     );
                 }
+                let relative_path = path.strip_prefix(root.path()).unwrap();
                 let artifact = result
                     .artifacts()
                     .iter()
-                    .find(|artifact| {
-                        path.strip_prefix(root.path())
-                            .is_ok_and(|relative| artifact.path().ends_with(relative))
+                    .find(|artifact| artifact.path().ends_with(relative_path))
+                    .or_else(|| {
+                        path.strip_prefix(&bundle_path).ok().and_then(|_| {
+                            let relative_bundle = bundle_path.strip_prefix(root.path()).unwrap();
+                            result
+                                .artifacts()
+                                .iter()
+                                .find(|artifact| artifact.path().ends_with(relative_bundle))
+                        })
                     })
                     .unwrap_or_else(|| {
                         panic!("{case:?}: missing retained artifact {path:?}: {result:?}")
                     });
                 assert!(artifact.retained(), "{case:?} {path:?}");
+                let artifact_matches_path = artifact.path().ends_with(relative_path);
                 assert_eq!(
                     artifact.role(),
-                    if matches!(case, JournalCase::Unfinished) {
+                    if path == journal_path && matches!(case, JournalCase::Unfinished) {
                         crate::operation::OperationArtifactRole::SplitTransactionJournal
                     } else {
                         crate::operation::OperationArtifactRole::UncertainEntry
                     },
                     "{case:?} {path:?}"
                 );
-                if let Some(bytes) = bytes.as_ref() {
+                if artifact_matches_path && let Some(bytes) = bytes.as_ref() {
                     assert_eq!(
                         artifact
                             .path_length()
@@ -7655,15 +7766,7 @@ mod tests {
                     );
                 }
             }
-            match case {
-                JournalCase::Unfinished => {
-                    assert_eq!(
-                        result.retained_storage_bytes(),
-                        Some(fs::metadata(&journal_path).unwrap().len())
-                    );
-                }
-                _ => assert_eq!(result.retained_storage_bytes(), None, "{case:?}"),
-            }
+            assert_eq!(result.retained_storage_bytes(), None, "{case:?}");
         }
     }
 

@@ -1,0 +1,11 @@
+# NSCB standalone configuration
+# This file is versioned. NSCB preserves unknown values during edits.
+schema_version = 1
+
+# Absolute path to a complete key file used by inspect and verify.
+# When omitted, NSCB uses the conventional ~/.switch/prod.keys file.
+# keys_path = "/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-20261130/home/.switch/prod.keys"
+
+# Absolute directory used when copy omits its destination.
+# When omitted, NSCB uses Documents/NSCB_output.
+# output_dir = "/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-20261130/home/Documents/NSCB_output"

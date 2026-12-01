@@ -1,0 +1,42 @@
+2026-12-01T09:36:00Z
+   Device Identifier:         disk19s1
+   Device Node:               /dev/disk19s1
+   Whole:                     No
+   Part of Whole:             disk19
+
+   Volume Name:               NSCB-D14
+   Mounted:                   Yes
+   Mount Point:               /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+
+   Partition Type:            DOS_FAT_32
+   File System Personality:   MS-DOS FAT32
+   Type (Bundle):             msdos
+   Name (User Visible):       MS-DOS (FAT32)
+
+   OS Can Be Installed:       No
+   Media Type:                Generic
+   Protocol:                  Disk Image
+   SMART Status:              Not Supported
+   Volume UUID:               EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F
+   Partition Offset:          1048576 Bytes (2048 512-Byte-Device-Blocks)
+
+   Disk Size:                 8.6 GB (8588886016 Bytes) (exactly 16775168 512-Byte-Units)
+   Device Block Size:         512 Bytes
+
+   Volume Total Space:        8.6 GB (8572129280 Bytes) (exactly 16742440 512-Byte-Units)
+   Volume Used Space:         4.3 GB (4295102464 Bytes) (exactly 8388872 512-Byte-Units) (50.1%)
+   Volume Free Space:         4.3 GB (4277026816 Bytes) (exactly 8353568 512-Byte-Units) (49.9%)
+   Allocation Block Size:     4096 Bytes
+
+   Media OS Use Only:         No
+   Media Read-Only:           No
+   Volume Read-Only:          No
+
+   Device Location:           External
+   Removable Media:           Removable
+   Media Removal:             Software-Activated
+
+   Solid State:               Info not available
+
+Filesystem    1024-blocks    Used Available Capacity  Mounted on
+/dev/disk19s1     8371220 4194436   4176784    51%    /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount

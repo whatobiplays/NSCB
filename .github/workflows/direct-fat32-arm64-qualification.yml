@@ -316,20 +316,79 @@ jobs:
               "qualification-source.nsp", "qualification-source.nsp.nscb-split.json"
           ]
           assert sorted(entry.name for entry in split_directory.iterdir()) == ["00", "01"]
+          segment_results = []
           for name, (size, expected_digest) in expected_segments.items():
               path = split_directory / name
-              assert path.stat().st_size == size, (name, path.stat().st_size)
-              assert digest(path) == expected_digest, name
+              actual_size = path.stat().st_size
+              actual_digest = digest(path)
+              assert actual_size == size, (name, actual_size)
+              assert actual_digest == expected_digest, name
+              segment_results.append({
+                  "name": name,
+                  "length": actual_size,
+                  "manifest_length": size,
+                  "sha256": actual_digest,
+                  "expected_sha256": expected_digest,
+                  "matches_manifest": actual_size == size and actual_digest == expected_digest,
+              })
           manifest = bundle / "qualification-source.nsp.nscb-split.json"
-          assert manifest.stat().st_size == 526
-          assert digest(manifest) == expected_manifest
+          manifest_length = manifest.stat().st_size
+          manifest_digest = digest(manifest)
+          assert manifest_length == 526
+          assert manifest_digest == expected_manifest
+          with manifest.open(encoding="utf-8") as stream:
+              manifest_document = json.load(stream)
+          assert manifest_document["source"] == {
+              "size_bytes": 4_294_967_296,
+              "sha256": expected_source,
+          }, manifest_document
+          assert [
+              (segment["name"], segment["size_bytes"], segment["sha256"])
+              for segment in manifest_document["segments"]
+          ] == [
+              (name, size, expected_digest)
+              for name, (size, expected_digest) in expected_segments.items()
+          ], manifest_document
           stream_digest = hashlib.sha256()
+          stream_length = 0
           for name in ("00", "01"):
               with (split_directory / name).open("rb") as stream:
                   for block in iter(lambda: stream.read(1024 * 1024), b""):
                       stream_digest.update(block)
-          assert stream_digest.hexdigest() == expected_source
+                      stream_length += len(block)
+          reconstructed_digest = stream_digest.hexdigest()
+          assert stream_length == 4_294_967_296
+          assert reconstructed_digest == expected_source
           assert digest(source) == expected_source
+
+          independent_readback = {
+              "candidate": os.environ["PR_HEAD_SHA"],
+              "source_length": source.stat().st_size,
+              "source_sha256": digest(source),
+              "reconstructed_length": stream_length,
+              "reconstructed_sha256": reconstructed_digest,
+              "reconstructed_matches_source": stream_length == source.stat().st_size
+              and reconstructed_digest == expected_source,
+              "segments_match_manifest": all(item["matches_manifest"] for item in segment_results),
+              "manifest_matches_source": manifest_document["source"] == {
+                  "size_bytes": source.stat().st_size,
+                  "sha256": expected_source,
+              },
+              "manifest_length": manifest_length,
+              "manifest_sha256": manifest_digest,
+              "segments": segment_results,
+              "method": "Independent ordered-stream readback with Python standard-library hashing",
+          }
+          independent_readback["matches"] = all((
+              independent_readback["reconstructed_matches_source"],
+              independent_readback["segments_match_manifest"],
+              independent_readback["manifest_matches_source"],
+          ))
+          assert independent_readback["matches"], independent_readback
+          (root / "evidence" / "independent-readback.json").write_text(
+              json.dumps(independent_readback, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
 
           with (root / "evidence" / "resolve-result.json").open(encoding="utf-8") as stream:
               resolved = json.load(stream)
@@ -353,10 +412,11 @@ jobs:
               "archive_attribute_status": result["split_archive_attribute_status"],
               "source_size_bytes": source.stat().st_size,
               "source_sha256": expected_source,
+              "independent_readback": "matches",
               "segment_hashes": {name: value[1] for name, value in expected_segments.items()},
               "manifest_sha256": expected_manifest,
-              "manifest_size_bytes": manifest.stat().st_size,
-              "reconstructed_sha256": stream_digest.hexdigest(),
+              "manifest_size_bytes": manifest_length,
+              "reconstructed_sha256": reconstructed_digest,
               "journal_phase": records[-1]["phase"],
               "external_consumer_visibility": "not tested",
               "power_loss_durability": "not established",

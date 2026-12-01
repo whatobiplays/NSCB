@@ -1,0 +1,19 @@
+   Compiling nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.89s
+     Running unittests src/lib.rs (target/debug/build/nscb/933cfd70aac06a16/out/nscb-933cfd70aac06a16)
+
+running 1 test
+test split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts ... 
+thread 'split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts' (121068019) panicked at src/split_operation/direct_fat32.rs:7660:73:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 792 filtered out; finished in 0.45s
+
+error: test failed, to rerun pass `--lib`

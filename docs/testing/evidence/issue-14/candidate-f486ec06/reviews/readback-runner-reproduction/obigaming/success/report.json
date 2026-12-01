@@ -1,0 +1,32 @@
+{
+    "candidate":  "repro-success",
+    "source_length":  26,
+    "source_sha256":  "6e749cd68ce7ec9d5857936ee2edbdf4ba3039bc369fa3e83d9b81fe551957f6",
+    "reconstructed_length":  26,
+    "reconstructed_sha256":  "6e749cd68ce7ec9d5857936ee2edbdf4ba3039bc369fa3e83d9b81fe551957f6",
+    "reconstructed_matches_source":  true,
+    "segments_match_manifest":  true,
+    "manifest_matches_source":  true,
+    "manifest_length":  425,
+    "manifest_sha256":  "ce9914fd1107ead082b90bf6325d6abd9bb3a178f7c29363bc602a72d0dd7cfc",
+    "segments":  [
+                     {
+                         "name":  "00",
+                         "length":  12,
+                         "manifest_length":  12,
+                         "sha256":  "68a2c7e75a3c3555b5f445601bf2980be25a7282a1a7ea977ae3177d9996eed4",
+                         "manifest_sha256":  "68a2c7e75a3c3555b5f445601bf2980be25a7282a1a7ea977ae3177d9996eed4",
+                         "matches_manifest":  true
+                     },
+                     {
+                         "name":  "01",
+                         "length":  14,
+                         "manifest_length":  14,
+                         "sha256":  "387a4620db6e2792257a44ad94c024d3ed6c72b83dad2d81993e961acc8313c2",
+                         "manifest_sha256":  "387a4620db6e2792257a44ad94c024d3ed6c72b83dad2d81993e961acc8313c2",
+                         "matches_manifest":  true
+                     }
+                 ],
+    "method":  "Independent ordered stream readback with PowerShell and .NET IncrementalHash",
+    "matches":  true
+}

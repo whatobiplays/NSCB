@@ -218,6 +218,94 @@
       "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
     },
     {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/nscb",
+      "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
+      "source": "Candidate f486ec06 Linux x86_64 executable retained for native FAT32 qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build from candidate f486ec06 on Linux x86_64.",
+        "reproduction": "Rebuild the candidate release binary and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "d1d895c4bcf8744661b543d9e5f03419a86bb07613ab0e4f7c0beeb58c11f136",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 Linux x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on Apex's disposable file-backed FAT32 volume.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/macos/raw/transaction-journal.bin",
+      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 macOS arm64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on the designated disposable FAT32 disk image.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/nscb.exe",
+      "sha256": "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+      "source": "Candidate f486ec06 Windows x86_64 executable retained for native FAT32 qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build from candidate f486ec06 on Windows x86_64.",
+        "reproduction": "Rebuild the candidate release binary and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "04070442ee92a91a7d198a76928a4eec3ade1f4d2573a1d895c2d706815000c9",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 Windows x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on OBIGAMING's disposable G: FAT32 volume.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/skip/raw/source.nsp",
+      "sha256": "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be",
+      "source": "Small synthetic source used in the candidate-bound Windows Skip qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate Skip qualification script generated deterministic UTF-8 text bytes.",
+        "reproduction": "Compare the source digest with this registry entry and the Skip qualification report."
+      },
+      "license_basis": "The source contains synthetic text and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/source.bin",
+      "sha256": "32a44e41d17ed4dc59587e3e7cc43c1159ac562c0dd02674828b78f5cf8f97ef",
+      "source": "Synthetic input used to reproduce the Windows readback runner exit-handling failure.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The runner reproduction script wrote deterministic bytes on OBIGAMING.",
+        "reproduction": "Compare the source digest with this entry and the adjacent mismatch report."
+      },
+      "license_basis": "The source contains synthetic test bytes and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/success/source.bin",
+      "sha256": "6e749cd68ce7ec9d5857936ee2edbdf4ba3039bc369fa3e83d9b81fe551957f6",
+      "source": "Synthetic input used to verify the Windows readback runner success path.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The runner reproduction script wrote deterministic bytes on OBIGAMING.",
+        "reproduction": "Compare the source digest with this entry and the adjacent success report."
+      },
+      "license_basis": "The source contains synthetic test bytes and no user payload."
+    },
+    {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/meta.nca",
       "sha256": "87bfa1629b651e3f49a9ba053fb3842c5c34e31c9303e6e1807703cd84e68e7f",
       "source": "Synthetic rights-free Meta NCA generated by the repository qualification helper.",
@@ -282,6 +370,94 @@
         "reproduction": "Run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py; it retains the raw output and appends only the declared tail padding."
       },
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage-before-artifact-recovery-expansion.json.gz",
+      "sha256": "7ee9e90f124baba5a52caee782ddfa22ffcac07926092bf37b03b4e3f79ca206",
+      "source": "Earlier pinned LLVM coverage report for candidate F486, before the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Earlier cargo llvm-cov all-features run using Rust 1.98.1; see coverage/coverage-pinned.log.",
+        "reproduction": "Decompress and compare the report digest with coverage/coverage-before-artifact-recovery-expansion.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage.json.gz",
+      "sha256": "138ccaf4c5ef5e518afd67b6b2c818aa8f551e8c088b64fbae3c4cda241b8939",
+      "source": "Pinned LLVM coverage report for candidate F486 including the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "cargo llvm-cov all-features and all-targets using Rust 1.98.1; see coverage/coverage-pinned-final.log.",
+        "reproduction": "Decompress to coverage.json and verify its SHA-256 against coverage/coverage.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/nscb",
+      "sha256": "e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f",
+      "source": "Candidate F486 macOS executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 macOS qualification script.",
+        "reproduction": "Compare the executable digest with the fresh macOS preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/nscb",
+      "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
+      "source": "Candidate F486 Linux x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 Linux x86_64 qualification script.",
+        "reproduction": "Compare the executable digest with the fresh Linux preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/nscb.exe",
+      "sha256": "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+      "source": "Candidate F486 Windows x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 Windows qualification script.",
+        "reproduction": "Compare the executable digest with the fresh Windows preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/transaction-journal.bin",
+      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 macOS run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the disposable macOS FAT32 image.",
+        "reproduction": "Compare the journal digest with the adjacent split result and this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "f6667b1d7061b65018ebfa9e3db20a82b06ebbc72e4dd651be8abfb3fc5bd14d",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Linux x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the Apex file-backed FAT32 image.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "f2e59b17e24d5ed2fee1b36f3fed9d91015aeae532bef58f9c4ec28eb744947f",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Windows x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on OBIGAMING G:.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
     }
   ]
 }

@@ -599,15 +599,15 @@ mod copy_subprocess {
     }
 
     #[cfg(unix)]
-    fn pipe_capacity() -> usize {
-        let (reader, writer) = empty_pipe();
-        let capacity = fill_pipe_writer(writer.as_raw_fd());
+    fn pipe_capacity(reader: std::os::fd::RawFd, writer: std::os::fd::RawFd) -> usize {
+        // Pipe capacity can vary between pipes, so measure the descriptor the test will fill.
+        let capacity = fill_pipe_writer(writer);
         let mut drained = 0;
         let mut buffer = [0_u8; 4096];
         while drained < capacity {
             let count = unsafe {
                 libc::read(
-                    reader.as_raw_fd(),
+                    reader,
                     buffer.as_mut_ptr().cast(),
                     buffer.len().min(capacity - drained),
                 )
@@ -1250,8 +1250,8 @@ mod copy_subprocess {
             .lock_exclusive()
             .expect("hold source checkpoint");
 
-        let pipe_capacity = pipe_capacity();
         let (stdout_reader, stdout_writer) = empty_pipe();
+        let pipe_capacity = pipe_capacity(stdout_reader.as_raw_fd(), stdout_writer.as_raw_fd());
         let (stderr_reader, stderr_writer) = full_pipe();
         let mut child = nscb()
             .args(["copy"])

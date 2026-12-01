@@ -1,0 +1,122 @@
+{
+    "observed_at":  "2026-12-01T07:06:41.9335142Z",
+    "preflight":  {
+                      "candidate":  "f486ec06e1380d7ff135932ff05f788aac0ccf18",
+                      "user":  "obigaming\\nscb-test",
+                      "is_administrator":  false,
+                      "os_architecture":  "X64",
+                      "destination_format":  "FAT32",
+                      "destination_label":  "NSCB",
+                      "destination_serial":  " Volume in drive G is NSCB\n Volume Serial Number is 1ED8-A8D8",
+                      "free_bytes":  4076756992,
+                      "binary_sha256":  "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+                      "source_length":  63,
+                      "source_sha256":  "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be"
+                  },
+    "seed_split_exit":  0,
+    "seed_outcome":  "split_created",
+    "seed_publication_state":  "source_backed_qualified",
+    "transferred_resolve_exit":  0,
+    "transferred_qualification":  "local_split_receipt",
+    "manifest_sha256":  "b9a8cf17c74f24d1f031f9683d6d92ec461ba12096f5427e1c35b80a47a33cf0",
+    "active_receipt_sha256_before":  "e8b46cbc4989a1bdb08f6f3bcb28d47bfb60c899fc5e08f39dc7ef8d8405be2d",
+    "skip_exit":  0,
+    "skip_outcome":  "skipped",
+    "skip_publication_state":  "source_backed_qualified",
+    "destination_namespace_before":  [
+                                         {
+                                             "path":  "output.bundle",
+                                             "kind":  "directory",
+                                             "length":  null,
+                                             "sha256":  null,
+                                             "attributes":  "Directory",
+                                             "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                         },
+                                         {
+                                             "path":  "output.bundle\\source.nsp",
+                                             "kind":  "directory",
+                                             "length":  null,
+                                             "sha256":  null,
+                                             "attributes":  "Directory",
+                                             "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                         },
+                                         {
+                                             "path":  "output.bundle\\source.nsp.nscb-split.json",
+                                             "kind":  "file",
+                                             "length":  367,
+                                             "sha256":  "b9a8cf17c74f24d1f031f9683d6d92ec461ba12096f5427e1c35b80a47a33cf0",
+                                             "attributes":  "Archive",
+                                             "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                         },
+                                         {
+                                             "path":  "output.bundle\\source.nsp\\00",
+                                             "kind":  "file",
+                                             "length":  63,
+                                             "sha256":  "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be",
+                                             "attributes":  "Archive",
+                                             "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                         }
+                                     ],
+    "destination_namespace_after":  [
+                                        {
+                                            "path":  "output.bundle",
+                                            "kind":  "directory",
+                                            "length":  null,
+                                            "sha256":  null,
+                                            "attributes":  "Directory",
+                                            "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                        },
+                                        {
+                                            "path":  "output.bundle\\source.nsp",
+                                            "kind":  "directory",
+                                            "length":  null,
+                                            "sha256":  null,
+                                            "attributes":  "Directory",
+                                            "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                        },
+                                        {
+                                            "path":  "output.bundle\\source.nsp.nscb-split.json",
+                                            "kind":  "file",
+                                            "length":  367,
+                                            "sha256":  "b9a8cf17c74f24d1f031f9683d6d92ec461ba12096f5427e1c35b80a47a33cf0",
+                                            "attributes":  "Archive",
+                                            "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                        },
+                                        {
+                                            "path":  "output.bundle\\source.nsp\\00",
+                                            "kind":  "file",
+                                            "length":  63,
+                                            "sha256":  "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be",
+                                            "attributes":  "Archive",
+                                            "last_write_utc":  "2026-12-01T07:06:40.0000000Z"
+                                        }
+                                    ],
+    "destination_namespace_unchanged":  true,
+    "destination_lock_namespace_absent":  true,
+    "active_receipts_unchanged":  true,
+    "direct_journals_unchanged":  true,
+    "direct_journals_before":  [
+                                   {
+                                       "name":  ".nscb-split-direct-46e465e73285fbe36ea8fb8649e83d51d0b296b88f4279885ce9bd05d7ae887c.journal",
+                                       "length":  45100,
+                                       "sha256":  "ecb138b55275497e53fda93de9befa4ea9a86198eef5a1157a2c794459630a69"
+                                   },
+                                   {
+                                       "name":  ".nscb-split-direct-7cc261bbf4928132619876e5505c351cac7101f94aff15651622fdb71351b596.journal",
+                                       "length":  57928,
+                                       "sha256":  "04070442ee92a91a7d198a76928a4eec3ade1f4d2573a1d895c2d706815000c9"
+                                   }
+                               ],
+    "direct_journals_after":  [
+                                  {
+                                      "name":  ".nscb-split-direct-46e465e73285fbe36ea8fb8649e83d51d0b296b88f4279885ce9bd05d7ae887c.journal",
+                                      "length":  45100,
+                                      "sha256":  "ecb138b55275497e53fda93de9befa4ea9a86198eef5a1157a2c794459630a69"
+                                  },
+                                  {
+                                      "name":  ".nscb-split-direct-7cc261bbf4928132619876e5505c351cac7101f94aff15651622fdb71351b596.journal",
+                                      "length":  57928,
+                                      "sha256":  "04070442ee92a91a7d198a76928a4eec3ade1f4d2573a1d895c2d706815000c9"
+                                  }
+                              ]
+}

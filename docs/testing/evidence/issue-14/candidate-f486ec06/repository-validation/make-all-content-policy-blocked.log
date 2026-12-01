@@ -1,0 +1,3 @@
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+ERROR RESOURCE_LIMIT path="docs/testing/evidence/issue-14/candidate-050880/native/windows-x86_64/raw/qualification-binary.zip"
+make: *** [content-policy] Error 2

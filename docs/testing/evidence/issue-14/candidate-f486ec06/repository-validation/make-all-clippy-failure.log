@@ -1,0 +1,63 @@
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+Content policy passed for the Git index and working tree.
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --all-targets --all-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.94s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --lib --no-default-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.74s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo fmt --all -- --check
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo clippy --locked --all-targets --all-features -- -D warnings
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+error: this `if` statement can be collapsed
+    --> src/split_operation/direct_fat32.rs:7758:17
+     |
+7758 | /                 if artifact_matches_path {
+7759 | |                     if let Some(bytes) = bytes.as_ref() {
+7760 | |                         assert_eq!(
+7761 | |                             artifact
+...    |
+7769 | |                 }
+     | |_________________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#collapsible_if
+     = note: `-D clippy::collapsible-if` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+     |
+7758 ~                 if artifact_matches_path
+7759 ~                     && let Some(bytes) = bytes.as_ref() {
+7760 |                         assert_eq!(
+ ...
+7767 |                         );
+7768 ~                     }
+     |
+
+error: useless use of `vec!`
+    --> src/split_operation/direct_fat32.rs:7672:34
+     |
+7672 |               let observed_paths = vec![
+     |  __________________________________^
+7673 | |                 journal_path.clone(),
+7674 | |                 bundle_path.clone(),
+7675 | |                 bundle_path.join("game.nsp"),
+7676 | |                 bundle_path.join("game.nsp/00"),
+7677 | |                 bundle_path.join("owner.bin"),
+7678 | |             ];
+     | |_____________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#useless_vec
+     = note: `-D clippy::useless-vec` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::useless_vec)]`
+help: you can use an array directly
+     |
+7672 ~             let observed_paths = [journal_path.clone(),
+7673 +                 bundle_path.clone(),
+7674 +                 bundle_path.join("game.nsp"),
+7675 +                 bundle_path.join("game.nsp/00"),
+7676 ~                 bundle_path.join("owner.bin")];
+     |
+
+error: could not compile `nscb` (lib test) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+make: *** [lint] Error 101

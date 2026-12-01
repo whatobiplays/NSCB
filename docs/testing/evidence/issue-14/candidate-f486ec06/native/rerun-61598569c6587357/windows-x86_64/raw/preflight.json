@@ -1,0 +1,23 @@
+{
+    "observed_at":  "2026-12-01T09:36:06.4757502Z",
+    "candidate":  "f486ec06e1380d7ff135932ff05f788aac0ccf18",
+    "user":  "obigaming\\nscb-test",
+    "is_administrator":  false,
+    "os_architecture":  "X64",
+    "source_volume":  {
+                          "name":  "C:\\",
+                          "format":  "NTFS",
+                          "free_bytes":  3780366336
+                      },
+    "destination_volume":  {
+                               "name":  "G:\\",
+                               "format":  "FAT32",
+                               "label":  "NSCB",
+                               "total_bytes":  8371830784,
+                               "free_bytes":  8371650560,
+                               "required_free_bytes":  5368709120
+                           },
+    "volume_serial":  " Volume in drive G is NSCB\n Volume Serial Number is 1ED8-A8D8",
+    "binary_sha256":  "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+    "source_sha256":  "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"
+}

@@ -218,6 +218,21 @@ The ARM64 workflow's separate Python verifier read the source, segments `00` and
 
 Candidate `05088066` has not completed the four-target matrix. Fresh direct production and independent readback remain outstanding on macOS arm64, Windows x86_64, and Linux x86_64. Previous candidate results remain preserved and are not counted toward this gate. Issue #47's physical-device and external-consumer obligations are unchanged.
 
+### Current candidate F486 direct-production result
+
+Candidate `f486ec06e1380d7ff135932ff05f788aac0ccf18` (tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb`) completed direct production of the maintained 4 GiB source on all four native targets. Each run used the ordinary production process, the canonical Split layout, and an independently generated source with SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`.
+
+| Required target | Candidate-bound fixture and executable | Result |
+| --- | --- | --- |
+| macOS arm64 | Disposable file-backed FAT32 volume `/dev/disk19s1`, UUID `EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F`; binary SHA-256 `e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched the source, segments, and manifest. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `external_finalization_required`. |
+| Windows x86_64 | OBIGAMING `G:` FAT32, volume serial `1ED8-A8D8`; non-administrator `OBIGAMING\scb-test`; binary SHA-256 `04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `set`. A separate small Skip run preserved the destination namespace, receipts, and direct journals. |
+| Linux x86_64 | Apex file-backed FAT32, `/dev/loop28`, UUID `6B82-500B`; binary SHA-256 `8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `unqualified_platform`. |
+| Linux arm64 | Native `ubuntu-24.04-arm`, ordinary runner account; run `46591116909`, job `142448906924`, artifact `15458879229`; binary SHA-256 `204186ba756eda4e718d95d862155365a2ba16219b31f15f710f5ea9276ce131`. | PASS for the positive 4 GiB run. The workflow independently compared source and ordered output bytes, and its assertions passed. The retained artifact lacks a standalone readback report. The updated workflow now emits that report; fresh native qualification is pending. Archive status was `unqualified_platform`. |
+
+The expected segment sizes are 4,294,901,760 bytes and 65,536 bytes. Their SHA-256 values are `7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d` and `eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed`. The 526-byte manifest SHA-256 is `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3`.
+
+The full PAC-D/TAC-D matrix remains incomplete. These positive runs do not qualify native negative identification, the complete alias and conflict matrix, all cancellation and interruption boundaries, capacity or short-write injection, readback-mismatch injection, process loss or disconnection, or power-loss durability. The ARM64 report refresh and final-head CI must pass. Candidate-bound results and the full reconciliation are in [`candidate-f486ec06`](evidence/issue-14/candidate-f486ec06/README.md) and `acceptance-reconciliation.md`. Issue #47's physical-device and external-consumer obligations remain separate and unchanged.
+
 ## Physical-device and external-consumer qualification
 
 This procedure records two separate results. Physical-device evidence covers medium identity, transfer integrity, and preservation. External-consumer evidence covers Horizon's exact readback of the split stream and rejection of the corrupted control. Neither result qualifies direct production or any row in the four-target matrix. Physical-device work remains a separate release gate.

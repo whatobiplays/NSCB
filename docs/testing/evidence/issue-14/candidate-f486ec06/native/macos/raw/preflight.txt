@@ -1,0 +1,52 @@
+2026-12-01T06:55:40Z
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B8132
+Darwin MacBook-Pro.obicloud.net 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 28 21:51:24 PDT 2026; root:xnu-13432.41.4~62/RELEASE_ARM64_T6050 arm64
+uid=501(daniel) gid=20(staff) groups=20(staff),12(everyone),61(localaccounts),79(_appserverusr),80(admin),81(_appserveradm),98(_lpadmin),33(_appstore),100(_lpoperator),204(_developer),250(_analyticsusers),395(com.apple.access_ftp),398(com.apple.access_screensharing),399(com.apple.access_ssh),400(com.apple.access_remote_ae)
+   Device Identifier:         disk19s1
+   Device Node:               /dev/disk19s1
+   Whole:                     No
+   Part of Whole:             disk19
+
+   Volume Name:               NSCB-D14
+   Mounted:                   Yes
+   Mount Point:               /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+
+   Partition Type:            DOS_FAT_32
+   File System Personality:   MS-DOS FAT32
+   Type (Bundle):             msdos
+   Name (User Visible):       MS-DOS (FAT32)
+
+   OS Can Be Installed:       No
+   Media Type:                Generic
+   Protocol:                  Disk Image
+   SMART Status:              Not Supported
+   Volume UUID:               EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F
+   Partition Offset:          1048576 Bytes (2048 512-Byte-Device-Blocks)
+
+   Disk Size:                 8.6 GB (8588886016 Bytes) (exactly 16775168 512-Byte-Units)
+   Device Block Size:         512 Bytes
+
+   Volume Total Space:        8.6 GB (8572129280 Bytes) (exactly 16742440 512-Byte-Units)
+   Volume Used Space:         24.6 KB (24576 Bytes) (exactly 48 512-Byte-Units) (0.0%)
+   Volume Free Space:         8.6 GB (8572104704 Bytes) (exactly 16742392 512-Byte-Units) (100.0%)
+   Allocation Block Size:     4096 Bytes
+
+   Media OS Use Only:         No
+   Media Read-Only:           No
+   Volume Read-Only:          No
+
+   Device Location:           External
+   Removable Media:           Removable
+   Media Removal:             Software-Activated
+
+   Solid State:               Info not available
+
+Filesystem    1024-blocks       Used Available Capacity  Mounted on
+/dev/disk3s5   3902409360 3082946332 775536364    80%    /System/Volumes/Data
+/dev/disk19s1     8371220         24   8371196     1%    /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+4294967296 /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-20261130/qualification-source.nsp
+49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94  /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-20261130/qualification-source.nsp
+e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f  /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/release/nscb
+nscb 0.1.0

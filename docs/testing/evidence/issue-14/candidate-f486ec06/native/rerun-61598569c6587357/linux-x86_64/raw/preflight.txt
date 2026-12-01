@@ -1,0 +1,14 @@
+2026-12-01T01:36:01-08:00
+x86_64
+uid=1000(daniel) gid=1000(daniel) groups=1000(daniel),4(adm),24(cdrom),27(sudo),30(dip),44(video),46(plugdev),100(users),111(lpadmin),114(lxd),990(render)
+/dev/loop28 vfat 6B82-500B                            /home/daniel/nscb-fat32-a2.7q6co7/mount
+     Avail  1B-blocks
+8573083648 8573161472
+7:1c /dev/loop28
+/sys/devices/virtual/block/loop28
+/home/daniel/nscb-fat32-a2.7q6co7/fixture.img
+/dev/nvme1n1p2 ext4 /
+       Avail     1B-blocks
+542980067328 1005867986944
+8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478  /home/daniel/nscb-fat32-a2.7q6co7/qualification-f486ec06/nscb
+49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94  /home/daniel/nscb-fat32-a2.7q6co7/qualification-f486ec06/qualification-source.nsp

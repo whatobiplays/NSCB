@@ -1,0 +1,7 @@
+2026-11-30T22:49:16-08:00
+/dev/loop28 vfat 6B82-500B                            /home/daniel/nscb-fat32-a2.7q6co7/mount
+     Avail  1B-blocks
+4278104064 8573161472
+7:1c /dev/loop28
+/sys/devices/virtual/block/loop28
+/home/daniel/nscb-fat32-a2.7q6co7/fixture.img
