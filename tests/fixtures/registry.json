@@ -218,6 +218,28 @@
       "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
     },
     {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage-before-artifact-recovery-expansion.json.gz",
+      "sha256": "7ee9e90f124baba5a52caee782ddfa22ffcac07926092bf37b03b4e3f79ca206",
+      "source": "Earlier pinned LLVM coverage report for candidate F486, before the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Earlier cargo llvm-cov all-features run using Rust 1.98.1; see coverage/coverage-pinned.log.",
+        "reproduction": "Decompress and compare the report digest with coverage/coverage-before-artifact-recovery-expansion.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage.json.gz",
+      "sha256": "138ccaf4c5ef5e518afd67b6b2c818aa8f551e8c088b64fbae3c4cda241b8939",
+      "source": "Pinned LLVM coverage report for candidate F486 including the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "cargo llvm-cov all-features and all-targets using Rust 1.98.1; see coverage/coverage-pinned-final.log.",
+        "reproduction": "Decompress to coverage.json and verify its SHA-256 against coverage/coverage.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
       "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/nscb",
       "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
       "source": "Candidate f486ec06 Linux x86_64 executable retained for native FAT32 qualification.",
@@ -249,6 +271,193 @@
         "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
       },
       "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/nscb",
+      "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
+      "source": "Candidate F486 Linux x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 Linux x86_64 qualification script.",
+        "reproduction": "Compare the executable digest with the fresh Linux preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "f6667b1d7061b65018ebfa9e3db20a82b06ebbc72e4dd651be8abfb3fc5bd14d",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Linux x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the Apex file-backed FAT32 image.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/nscb",
+      "sha256": "e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f",
+      "source": "Candidate F486 macOS executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 macOS qualification script.",
+        "reproduction": "Compare the executable digest with the fresh macOS preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/transaction-journal.bin",
+      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 macOS run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the disposable macOS FAT32 image.",
+        "reproduction": "Compare the journal digest with the adjacent split result and this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/blocked-pipes-targeted-coverage.log.gz",
+      "sha256": "d5e7334ff4c14c27aee74ff00e0786e8af69abdcb1de0348d98a77d51f525b41",
+      "source": "Targeted blocked-pipe coverage log retained from the initial toolchain selection attempt.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/cli-subprocess-full-target-coverage.log.gz",
+      "sha256": "5d416493035699a4e28fb52bc0d13b444023f99acbd354e363365ea15187851c",
+      "source": "Full CLI subprocess coverage log for correction candidate 9231eb1 using the initial Homebrew Rust toolchain.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-correction-9231eb110ff59c2.log.gz",
+      "sha256": "d5efcf806b79250e2fc2bec8b5f36e8125758dcc6452a57ad3d32f20b8cf3ed1",
+      "source": "Parallel coverage attempt for correction candidate 9231eb1; one subprocess test failed and the run is retained as diagnostic evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-9231eb110ff59c2.log.gz",
+      "sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
+      "source": "All-features/all-targets coverage run for candidate 9231eb1 using Rust 1.98.1 and LLVM 22.1.8; the associated summary records the passing test counts.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-serial-correction-9231eb110ff59c2.log.gz",
+      "sha256": "b3735f52c414419a4038d73c1afdde5fab14803ad6f6f8dc1f1e46234b06eebb",
+      "source": "Serial coverage attempt for correction candidate 9231eb1; tests passed but profile merge failed because the selected LLVM tool path was unavailable.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage.log.gz",
+      "sha256": "d125fb9263af770472786ab2c8476b83ab46ef4d1acba6b1e16e5cd96ef79051",
+      "source": "Earlier parallel coverage attempt retained with its subprocess failure for comparison against the later passing runs.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all-correction.log.gz",
+      "sha256": "2993a3fd4b258e38c9567fb1527a6bfc93e06b1ff37afa28389b4acc74f444f9",
+      "source": "Full local make all validation log retained for the direct FAT32 correction worktree.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository build and test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all.log.gz",
+      "sha256": "b551bf63faa7650aa1239358099daa110b82761e987181d9579629366668dbc6",
+      "source": "Earlier full local make all validation log retained as qualification history.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository build and test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/stalled-stderr-coverage-correction.log.gz",
+      "sha256": "58d0ed3642376230c560a310d89447120a0b287630db557be0f288a702531552",
+      "source": "Focused stalled-stderr subprocess test run retained after increasing the outer liveness watchdog.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/stalled-stderr-coverage-repro.log.gz",
+      "sha256": "a38b404525efc83299ff16e0c101c9dc07792122958a34f1830f293cf7e1924e",
+      "source": "Focused stalled-stderr subprocess test reproduction retained from the initial watchdog investigation.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/nscb.exe",
+      "sha256": "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+      "source": "Candidate F486 Windows x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 Windows qualification script.",
+        "reproduction": "Compare the executable digest with the fresh Windows preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "f2e59b17e24d5ed2fee1b36f3fed9d91015aeae532bef58f9c4ec28eb744947f",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Windows x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on OBIGAMING G:.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-9231eb110ff59c2/linux-arm64/artifact.zip",
+      "sha256": "785ef6cfb653bcfa3ee5b10e9c7319bc82541677d8407201cbbe6941038cf808",
+      "source": "Native Linux ARM64 qualification artifact from workflow run 46635908226, candidate 9231eb1. It contains result records and an independent readback report.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The archive contains generated test metadata and verification reports, not the 4 GiB source payload."
     },
     {
       "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/nscb.exe",
@@ -370,94 +579,6 @@
         "reproduction": "Run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py; it retains the raw output and appends only the declared tail padding."
       },
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage-before-artifact-recovery-expansion.json.gz",
-      "sha256": "7ee9e90f124baba5a52caee782ddfa22ffcac07926092bf37b03b4e3f79ca206",
-      "source": "Earlier pinned LLVM coverage report for candidate F486, before the expanded recovery-artifact regression.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "Earlier cargo llvm-cov all-features run using Rust 1.98.1; see coverage/coverage-pinned.log.",
-        "reproduction": "Decompress and compare the report digest with coverage/coverage-before-artifact-recovery-expansion.json.sha256."
-      },
-      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage.json.gz",
-      "sha256": "138ccaf4c5ef5e518afd67b6b2c818aa8f551e8c088b64fbae3c4cda241b8939",
-      "source": "Pinned LLVM coverage report for candidate F486 including the expanded recovery-artifact regression.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "cargo llvm-cov all-features and all-targets using Rust 1.98.1; see coverage/coverage-pinned-final.log.",
-        "reproduction": "Decompress to coverage.json and verify its SHA-256 against coverage/coverage.json.sha256."
-      },
-      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/nscb",
-      "sha256": "e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f",
-      "source": "Candidate F486 macOS executable retained for the 2026-12-01 FAT32 rerun.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "Production release binary used by the candidate F486 macOS qualification script.",
-        "reproduction": "Compare the executable digest with the fresh macOS preflight record and this registry entry."
-      },
-      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/nscb",
-      "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
-      "source": "Candidate F486 Linux x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "Production release binary used by the candidate F486 Linux x86_64 qualification script.",
-        "reproduction": "Compare the executable digest with the fresh Linux preflight record and this registry entry."
-      },
-      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/nscb.exe",
-      "sha256": "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
-      "source": "Candidate F486 Windows x86_64 executable retained for the 2026-12-01 FAT32 rerun.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "Production release binary used by the candidate F486 Windows qualification script.",
-        "reproduction": "Compare the executable digest with the fresh Windows preflight record and this registry entry."
-      },
-      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/transaction-journal.bin",
-      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
-      "source": "Direct FAT32 transaction journal from the fresh candidate F486 macOS run.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "F486 production Split on the disposable macOS FAT32 image.",
-        "reproduction": "Compare the journal digest with the adjacent split result and this registry entry."
-      },
-      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/transaction-journal.bin",
-      "sha256": "f6667b1d7061b65018ebfa9e3db20a82b06ebbc72e4dd651be8abfb3fc5bd14d",
-      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Linux x86_64 run.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "F486 production Split on the Apex file-backed FAT32 image.",
-        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
-      },
-      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
-    },
-    {
-      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/transaction-journal.bin",
-      "sha256": "f2e59b17e24d5ed2fee1b36f3fed9d91015aeae532bef58f9c4ec28eb744947f",
-      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Windows x86_64 run.",
-      "provenance": {
-        "kind": "synthetic",
-        "generator": "F486 production Split on OBIGAMING G:.",
-        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
-      },
-      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
     }
   ]
 }

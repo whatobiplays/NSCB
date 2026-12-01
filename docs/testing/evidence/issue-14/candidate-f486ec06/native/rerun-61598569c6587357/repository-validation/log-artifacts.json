@@ -2,49 +2,104 @@
   "format": "gzip",
   "logs": [
     {
-      "source_name": "coverage.log",
-      "gzip_name": "coverage.log.gz",
-      "source_bytes": 108586,
-      "source_sha256": "56de8c52f0aa2521fb69e67f2a9c4958ed9d5154019639ccc24aec82ad5b8454",
+      "gzip_bytes": 534,
+      "gzip_name": "blocked-pipes-targeted-coverage.log.gz",
+      "gzip_sha256": "d5e7334ff4c14c27aee74ff00e0786e8af69abdcb1de0348d98a77d51f525b41",
+      "round_trip_verified": true,
+      "source_bytes": 844,
+      "source_name": "blocked-pipes-targeted-coverage.log",
+      "source_revision": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+      "source_sha256": "84cd79a89aafa62725342d8340f582bb7d764d30c2f96de43f79d8bb91dc642b",
+      "toolchain_note": "Homebrew Rust 1.100.0 was selected before explicit toolchain paths were applied"
+    },
+    {
+      "gzip_bytes": 1281,
+      "gzip_name": "cli-subprocess-full-target-coverage.log.gz",
+      "gzip_sha256": "5d416493035699a4e28fb52bc0d13b444023f99acbd354e363365ea15187851c",
+      "round_trip_verified": true,
+      "source_bytes": 3333,
+      "source_name": "cli-subprocess-full-target-coverage.log",
+      "source_revision": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+      "source_sha256": "22db7a046d1768b5ea646f5d81c80b36cec30937502944384e3ff567b01182f9",
+      "toolchain_note": "Homebrew Rust 1.100.0 was selected before explicit toolchain paths were applied"
+    },
+    {
+      "gzip_bytes": 21971,
+      "gzip_name": "coverage-correction-9231eb110ff59c2.log.gz",
+      "gzip_sha256": "d5efcf806b79250e2fc2bec8b5f36e8125758dcc6452a57ad3d32f20b8cf3ed1",
+      "round_trip_verified": true,
+      "source_bytes": 104511,
+      "source_name": "coverage-correction-9231eb110ff59c2.log",
+      "source_revision": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+      "source_sha256": "943c1e699ed7defd8e630d9507aef87b8945f0ef67da232221ba9cc0cdf1c5d0",
+      "toolchain_note": "Homebrew Rust 1.100.0 was selected before explicit toolchain paths were applied"
+    },
+    {
+      "gzip_bytes": 31904,
+      "gzip_name": "coverage-rust1.98-9231eb110ff59c2.log.gz",
+      "gzip_sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
+      "round_trip_verified": true,
+      "source_bytes": 151548,
+      "source_name": "coverage-rust1.98-9231eb110ff59c2.log",
+      "source_revision": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+      "source_sha256": "0596000cb4aec48af65e9548db2e2f622649b731f563515e7ed7eb78d0ec407a",
+      "toolchain_note": "Rust 1.98.1 explicitly selected"
+    },
+    {
+      "gzip_bytes": 31000,
+      "gzip_name": "coverage-serial-correction-9231eb110ff59c2.log.gz",
+      "gzip_sha256": "b3735f52c414419a4038d73c1afdde5fab14803ad6f6f8dc1f1e46234b06eebb",
+      "round_trip_verified": true,
+      "source_bytes": 149398,
+      "source_name": "coverage-serial-correction-9231eb110ff59c2.log",
+      "source_revision": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+      "source_sha256": "956e7d6dd42f342b4854845e987ee831e32848d0d09c93f797326952ce095cfa",
+      "toolchain_note": "tests passed; merge failed because the Homebrew Rust 1.100.0 llvm-profdata path was missing"
+    },
+    {
       "gzip_bytes": 23252,
+      "gzip_name": "coverage.log.gz",
       "gzip_sha256": "d125fb9263af770472786ab2c8476b83ab46ef4d1acba6b1e16e5cd96ef79051",
-      "round_trip_verified": true
+      "round_trip_verified": true,
+      "source_bytes": 108586,
+      "source_name": "coverage.log",
+      "source_sha256": "56de8c52f0aa2521fb69e67f2a9c4958ed9d5154019639ccc24aec82ad5b8454"
     },
     {
-      "source_name": "make-all-correction.log",
-      "gzip_name": "make-all-correction.log.gz",
-      "source_bytes": 233348,
-      "source_sha256": "6be383b229b7909b123c6c8d143123279365343d4d1373f7a3e09b0056309c8f",
       "gzip_bytes": 47332,
+      "gzip_name": "make-all-correction.log.gz",
       "gzip_sha256": "2993a3fd4b258e38c9567fb1527a6bfc93e06b1ff37afa28389b4acc74f444f9",
-      "round_trip_verified": true
+      "round_trip_verified": true,
+      "source_bytes": 233348,
+      "source_name": "make-all-correction.log",
+      "source_sha256": "6be383b229b7909b123c6c8d143123279365343d4d1373f7a3e09b0056309c8f"
     },
     {
-      "source_name": "make-all.log",
-      "gzip_name": "make-all.log.gz",
-      "source_bytes": 233063,
-      "source_sha256": "3a9b2a747c5c50aab16989dd7c05547c02490b586b993f1c709c346e171d41cc",
       "gzip_bytes": 47249,
+      "gzip_name": "make-all.log.gz",
       "gzip_sha256": "b551bf63faa7650aa1239358099daa110b82761e987181d9579629366668dbc6",
-      "round_trip_verified": true
+      "round_trip_verified": true,
+      "source_bytes": 233063,
+      "source_name": "make-all.log",
+      "source_sha256": "3a9b2a747c5c50aab16989dd7c05547c02490b586b993f1c709c346e171d41cc"
     },
     {
-      "source_name": "stalled-stderr-coverage-correction.log",
-      "gzip_name": "stalled-stderr-coverage-correction.log.gz",
-      "source_bytes": 912,
-      "source_sha256": "bbd2f38c3643d4e3b72f80205bd3272c427e2db2f6ef9d69efe970ab3a416e19",
       "gzip_bytes": 562,
+      "gzip_name": "stalled-stderr-coverage-correction.log.gz",
       "gzip_sha256": "58d0ed3642376230c560a310d89447120a0b287630db557be0f288a702531552",
-      "round_trip_verified": true
+      "round_trip_verified": true,
+      "source_bytes": 912,
+      "source_name": "stalled-stderr-coverage-correction.log",
+      "source_sha256": "bbd2f38c3643d4e3b72f80205bd3272c427e2db2f6ef9d69efe970ab3a416e19"
     },
     {
-      "source_name": "stalled-stderr-coverage-repro.log",
-      "gzip_name": "stalled-stderr-coverage-repro.log.gz",
-      "source_bytes": 815,
-      "source_sha256": "99900161691a1f10838a0182735826c053b2a7e9930e0629151b34065ba6b5c8",
       "gzip_bytes": 518,
+      "gzip_name": "stalled-stderr-coverage-repro.log.gz",
       "gzip_sha256": "a38b404525efc83299ff16e0c101c9dc07792122958a34f1830f293cf7e1924e",
-      "round_trip_verified": true
+      "round_trip_verified": true,
+      "source_bytes": 815,
+      "source_name": "stalled-stderr-coverage-repro.log",
+      "source_sha256": "99900161691a1f10838a0182735826c053b2a7e9930e0629151b34065ba6b5c8"
     }
   ]
 }

@@ -1,0 +1,83 @@
+{
+  "artifact_id": 15481454657,
+  "artifact_sha256": "785ef6cfb653bcfa3ee5b10e9c7319bc82541677d8407201cbbe6941038cf808",
+  "head_sha": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+  "members": [
+    {
+      "bytes": 86,
+      "name": "binary-sha256.txt",
+      "sha256": "fe02227b161616391c16ba03b01303165d1e5087ff4f4ac7d89e4a1531726a7b"
+    },
+    {
+      "bytes": 432,
+      "name": "fixture.txt",
+      "sha256": "784009572aac1ab96425276cf8fbc0e0216a99450941b61c13db22bea1a1121d"
+    },
+    {
+      "bytes": 643,
+      "name": "candidate.txt",
+      "sha256": "e638112e46d3020211edac3573ab92a78670770bc12d07035b96669b2db4aff0"
+    },
+    {
+      "bytes": 1266,
+      "name": "independent-readback.json",
+      "sha256": "ff37eb929bf10adadb622064e0bdc04fd5ee15a932ccf0e7dc2950ff8260e969"
+    },
+    {
+      "bytes": 254,
+      "name": "mount-replacement-mounts.txt",
+      "sha256": "c70d057839e1a1b067327f391efc05109789ffabde734a35ac8b4d866f36c411"
+    },
+    {
+      "bytes": 192,
+      "name": "mount-replacement-preservation.txt",
+      "sha256": "dbf17b45f786745feae32dc1657ce7f83e68b79ae28162bdadaffde3ff69a8f4"
+    },
+    {
+      "bytes": 2138,
+      "name": "mount-replacement-result.json",
+      "sha256": "2aa9bfda0d7c2f57ac6129ddfb920ff4521a681dd59851be1f9a6159abaff2e3"
+    },
+    {
+      "bytes": 0,
+      "name": "mount-replacement-stderr.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "bytes": 104,
+      "name": "native-test-filesystem.txt",
+      "sha256": "86f9d52e292d39c56c08cffbe3735bb63b12a585ef52ccc56e4725240fc62122"
+    },
+    {
+      "bytes": 947,
+      "name": "qualification-result.json",
+      "sha256": "dca86fabee9b6ff22af7b57bb56bf11e7c77a4af6e99a2c3cf95bdc2f22e3751"
+    },
+    {
+      "bytes": 787,
+      "name": "resolve-result.json",
+      "sha256": "f354307aeab67a504a6d70b882112fa5d3f3fa193ff54e39866ebf908d138b8e"
+    },
+    {
+      "bytes": 79,
+      "name": "runner.txt",
+      "sha256": "0371d0664d3d2bfa159b0f191fe12f833db8bb2d1daa732c9819eb66a5410b5f"
+    },
+    {
+      "bytes": 204,
+      "name": "source-generator.json",
+      "sha256": "7859a8147c66f691028a308fbd42e28876319642e03f5899e45988bd99595d23"
+    },
+    {
+      "bytes": 4476,
+      "name": "split-result.json",
+      "sha256": "2cef1b86349b4ce8574391549abab87296a34dea89372eb5730530cc07ea6626"
+    },
+    {
+      "bytes": 36,
+      "name": "storage.txt",
+      "sha256": "988426f4991bb9218e343cf45b0f9450cbb5e89f3f3d4a7e9499d27f4bb30221"
+    }
+  ],
+  "run_id": 46635908226
+}
