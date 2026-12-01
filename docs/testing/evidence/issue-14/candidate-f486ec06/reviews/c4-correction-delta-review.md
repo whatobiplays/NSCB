@@ -19,7 +19,7 @@ Espeon found no correction-delta issue in the updated readback wording. The C4 R
 
 ### Retained PR status snapshot, P3
 
-Umbreon found no blocking issue and accepted C4 for publication, but noted that the GitHub state snapshot was not yet retained as a standalone record. The read-only `whatobiplays` fetch has now been recorded in [`github-state-observation-20261201.md`](github-state-observation-20261201.md): PR #95 was open and draft, and Issue #14 was open, before C4 publication. Umbreon confirmed this resolves the P3 finding. The final post-push state must still be fetched separately.
+Umbreon found no blocking issue and accepted C4 for publication, but noted that the GitHub state snapshot was not yet retained as a standalone record. The read-only `whatobiplays` fetch has now been recorded in [`github-state-observation-20261201.md`](github-state-observation-20261201.md): PR #95 was open and draft, and Issue #14 was open, before C4 publication. Umbreon confirmed this resolves the P3 finding. A separate post-push fetch for C5 confirmed PR #95 remains open and draft, Issue #14 remains open, and the remote branch points to C5. Any subsequent head change still requires a fresh state check.
 
 ## 3. Disposition
 
