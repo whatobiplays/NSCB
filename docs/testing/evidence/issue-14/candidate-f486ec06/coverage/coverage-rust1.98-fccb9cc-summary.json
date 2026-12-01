@@ -1,0 +1,159 @@
+{
+  "candidate_commit": "fccb9cc177f5db8b97977ac292094fb6eead1e8d",
+  "source_tree": "3bd1101df9f436a3238c6951eb4802fa648ef467",
+  "policy_release": "2026.11.27",
+  "policy_revision": "a536fa90a473c346ac5df8b12125a6d2e877ee78",
+  "repository_validation": {
+    "command": "make all",
+    "exit_code": 0,
+    "source_revision": "fccb9cc177f5db8b97977ac292094fb6eead1e8d",
+    "rust_test_summaries": 37,
+    "rust_passed": 2353,
+    "rust_failed": 0,
+    "rust_ignored": 8,
+    "python_suites": 4,
+    "python_passed": 74,
+    "python_failed": 0,
+    "log": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/make-all.log",
+    "log_bytes": 233838,
+    "log_sha256": "28192beb548e9326536d856f86a7bf98e5887139690510d3082dac08e662a6d9",
+    "content_policy_recheck_after_profile_relocation": {
+      "status": "passed",
+      "log": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/content-policy-after-profile-relocation.log",
+      "bytes": 58,
+      "sha256": "bbc22239ec32b8b8d73ebb1f1008ed73b59d0627f18a973debf80eee649cc402"
+    }
+  },
+  "coverage": {
+    "scope": [
+      "all-features",
+      "all-targets"
+    ],
+    "command": "env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=<1.98.1>/bin/rustc RUSTDOC=<1.98.1>/bin/rustdoc RUSTFMT=<1.98.1>/bin/rustfmt PATH=<1.98.1>/bin:$PATH CARGO_TARGET_DIR=<durable-evidence-dir>/coverage-target-pinned <1.98.1>/bin/cargo llvm-cov --locked --all-features --all-targets --json --output-path coverage-rust1.98.1.json -- --test-threads=1",
+    "toolchain": {
+      "cargo": "1.98.1",
+      "rustc": "1.98.1",
+      "rustdoc": "1.98.1",
+      "llvm": "22.1.8",
+      "cargo_llvm_cov": {
+        "version": "0.9.2",
+        "manifest_path": "/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/Cargo.toml"
+      }
+    },
+    "test_harness_threads": 1,
+    "test_result_summaries": 34,
+    "tests_passed": 1502,
+    "tests_failed": 0,
+    "tests_ignored": 4,
+    "coverage_totals": {
+      "branches": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "functions": {
+        "count": 6254,
+        "covered": 5230,
+        "percent": 83.62647905340583
+      },
+      "instantiations": {
+        "count": 82823,
+        "covered": 12930,
+        "percent": 15.611605471909977
+      },
+      "lines": {
+        "count": 80714,
+        "covered": 72214,
+        "percent": 89.46898927075848
+      },
+      "mcdc": {
+        "count": 0,
+        "covered": 0,
+        "notcovered": 0,
+        "percent": 0
+      },
+      "regions": {
+        "count": 126130,
+        "covered": 111745,
+        "notcovered": 14385,
+        "percent": 88.59510029334812
+      }
+    },
+    "direct_fat32_module": {
+      "filename": "/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/src/split_operation/direct_fat32.rs",
+      "summary": {
+        "branches": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0.0
+        },
+        "mcdc": {
+          "count": 0,
+          "covered": 0,
+          "notcovered": 0,
+          "percent": 0.0
+        },
+        "functions": {
+          "count": 445,
+          "covered": 358,
+          "percent": 80.4494382022472
+        },
+        "instantiations": {
+          "count": 689,
+          "covered": 361,
+          "percent": 52.39477503628447
+        },
+        "lines": {
+          "count": 6671,
+          "covered": 6108,
+          "percent": 91.5604856843052
+        },
+        "regions": {
+          "count": 10421,
+          "covered": 9531,
+          "notcovered": 890,
+          "percent": 91.45955282602436
+        }
+      }
+    },
+    "report": {
+      "json_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage-rust1.98.1.json",
+      "json_bytes": 98756335,
+      "json_sha256": "a96387eb116c134f5740b8f03e3bedf4438cf5739457bdc79adcb13ee8a864b6",
+      "gzip_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage-rust1.98.1.json.gz",
+      "gzip_bytes": 4602210,
+      "gzip_sha256": "404d2d594e06eb2ac9759c670178f91e801ab0fbf02b36a225dd4a82cf392117"
+    },
+    "merged_profile_inputs": {
+      "path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage-target-pinned/llvm-cov-target",
+      "manifest": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage-rust1.98.1-profile-manifest.json",
+      "manifest_sha256": "d3e17d752967b244d4e3a86ecdc8af125468c02224cedf110772347a2f519333",
+      "profile_count": 437,
+      "total_bytes": 448012296
+    },
+    "child_process_profiles_not_merged": {
+      "count": 76,
+      "total_bytes": 51367488,
+      "manifest": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/root-process-profiles/root-profraw-manifest.json",
+      "manifest_sha256": "ba7f568a7e137f22968213d5da538fc48130a4d26f32068a7e20cad0b9fefef6"
+    },
+    "log": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage-rust1.98.1.log",
+    "log_bytes": 151841,
+    "log_sha256": "d46b5e40e054ebae7ea0962dbee01bff1baea0d83e2836b25efa26106a091272"
+  },
+  "failed_coverage_attempt": {
+    "effective_rustc": "1.100.1 (Homebrew)",
+    "effective_llvm": "23.1.6",
+    "merge_toolchain": "Rust 1.98.1, LLVM 22.1.8",
+    "result": "test processes completed with 1,502 passed, 0 failed, 4 ignored; raw profile merge failed because raw format 11 did not match expected format 10; no coverage report was produced",
+    "log": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/coverage.log",
+    "log_bytes": 313713,
+    "log_sha256": "776bae521988fdc4a2d0c8d4b0c5bfee936d2cc92a566817956d41a64a4e496c",
+    "profile_manifest": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-fccb9cc/failed-homebrew-profile-manifest.json",
+    "profile_manifest_sha256": "309aa89a2b0e2150587ee29588151b2e726bebfa6b8d68fa84335191df75cb0a",
+    "root_profile_group": "homebrew-rust-1.100.1-failed",
+    "root_profile_manifest_sha256": "ba7f568a7e137f22968213d5da538fc48130a4d26f32068a7e20cad0b9fefef6"
+  }
+}

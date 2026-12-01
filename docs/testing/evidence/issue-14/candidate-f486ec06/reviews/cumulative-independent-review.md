@@ -9,7 +9,8 @@
 | Production implementation | F486, commit `f486ec06e1380d7ff135932ff05f788aac0ccf18`, tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb` |
 | Native ARM64 qualification | Commit `9231eb110ff59c2aa26527be9c9feb6df495f597`, tree `1836167b13c6d125f7301f45fc440f636c6f79c0` |
 | Test and coverage candidate | Commit `685550488006d60d52bd0c71717eff2a80f627c9`, tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa` |
-| Latest evidence candidate reviewed | Commit `f7ab373c6cf8e31d44c98c0cef5e590a3f7e6b65`, tree `997ed8a2f6f77ffeeef0793f29e0886d9d7d75ab` |
+| Latest source candidate reviewed | Commit `f7ab373c6cf8e31d44c98c0cef5e590a3f7e6b65`, tree `997ed8a2f6f77ffeeef0793f29e0886d9d7d75ab` |
+| Latest evidence snapshot reviewed | Parent `fccb9cc177f5db8b97977ac292094fb6eead1e8d`; staged tree `7b017ee46dbb99e9d0f9d7cf4ee7739faafcf052`; diff SHA-256 `edd12e98ce89c130b26ab97ad15e38b6a0cf50c9bc778169aee14456da8ec386` |
 | Branch | `codex/issue-14-direct-fat32-publication` |
 | Policy pin | Release `2026.11.27`, revision `a536fa90a473c346ac5df8b12125a6d2e877ee78` |
 
@@ -26,6 +27,8 @@
 | Umbreon and Espeon | Candidate `d3b5e6b`, correction delta and evidence claims | [`c3-correction-delta-review.md`](c3-correction-delta-review.md) |
 | Umbreon and Espeon | Candidate `5a01548`, resolution of the C3 correction findings | [`c4-correction-delta-review.md`](c4-correction-delta-review.md) |
 | Umbreon | Candidate `f7ab373`, Linux Clippy dead-code correction | [`c7-correction-delta-review.md`](c7-correction-delta-review.md) |
+| Charmander (tool nickname Locke) | Evidence correction snapshot over `fccb9cc`; coverage log reference and commit attribution | [`charmander-evidence-correction-review.md`](charmander-evidence-correction-review.md) |
+| Charmander (tool nickname Locke) | Evidence correction snapshot over `fccb9cc`; ARM64 workflow job attribution | [`charmander-job-attribution-review.md`](charmander-job-attribution-review.md) |
 
 All reviews were read-only. Reviewers did not run tests, builds, GitHub actions, or GitHub/Cubic review requests.
 
@@ -53,7 +56,7 @@ The independent Python verifier hashes the source, reads the manifest-declared s
 
 ### Native evidence and retained history
 
-Four ordinary-user 4 GiB production runs passed on macOS ARM64, Linux x86_64, Windows x86_64, and Linux ARM64. ARM64 run `46635908226`, job `142602215504`, artifact `15481454657`, is bound to `9231eb1`; its readback passed and its verified artifact copy is retained in the repository. Candidate F486 remains the production implementation. Later correction candidates add tests, workflow naming, and qualification records without changing production behavior.
+Four ordinary-user 4 GiB production runs passed on macOS ARM64, Linux x86_64, Windows x86_64, and Linux ARM64. ARM64 run `46635908226`, job `142602215504`, artifact `15481454657`, is bound to `9231eb1`; its readback passed and its verified artifact copy is retained in the repository. The test-only compile guard was added in `f7ab373`, which scopes the helper to its macOS-only caller. Candidate F486 remains the production implementation. Later evidence commit `fccb9cc` includes that correction; final-head CI run `46658219186` and Linux ARM64 run `46658219247`, job `142680354214` (`Linux ARM64 direct FAT32 production`), artifact `15494605639`, both passed on that commit. GitHub's recorded job details confirm the ARM64 job name and successful conclusion.
 
 The earlier three-target `run-summary.md` still said ARM64 was pending. It is now labeled as a historical snapshot and links the completed follow-up. The earlier Eevee entry lacked a retained review identity; it is now explicitly marked unbound. The `a084a88` review and evidence audit are preserved in the linked records above.
 
@@ -67,7 +70,7 @@ Rust 1.98.1 and LLVM 22.1.8 all-target coverage completed on `6855504`: 34 targe
 
 CI run `46635907766` failed content policy in jobs `142602215463` and `142602215507`. Both listed the same five unregistered compressed logs. Their paths and failure excerpts are retained in [`../ci/ci-run-46635907766-content-policy-failure.md`](../ci/ci-run-46635907766-content-policy-failure.md), and the registry now includes those paths. Local content-policy validation passed for the current index and working tree. Final-head CI is a separate required PR gate; results are attached to the matching PR head revision.
 
-The later final-head run `46656174967` failed Linux Clippy because the test-only `has_one_qualified_candidate` helper was compiled on Linux although its only caller was in the macOS-only producer test module. C7 scopes that helper to macOS test builds. Its correction record includes the exact CI job, local test and Clippy results, and independent review. Final-head CI for the published correction head remains the acceptance check.
+The earlier final-head run `46656174967` failed Linux Clippy because the test-only `has_one_qualified_candidate` helper was compiled on Linux although its only caller was in the macOS-only producer test module. C7 scopes that helper to macOS test builds. Its correction record includes the exact CI job, local test and Clippy results, and independent review. Final-head CI run `46658219186` then passed, including `validate` and the macOS full-repository validation job.
 
 The pinned naming supplement is applied to the maintained ARM64 workflow and implementation-owned names. The naming audit found no task-number-specific names in permanent workflow or implementation infrastructure; task identifiers remain in qualification records.
 
