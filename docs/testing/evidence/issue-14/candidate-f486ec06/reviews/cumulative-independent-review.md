@@ -9,7 +9,7 @@
 | Production implementation | F486, commit `f486ec06e1380d7ff135932ff05f788aac0ccf18`, tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb` |
 | Native ARM64 qualification | Commit `9231eb110ff59c2aa26527be9c9feb6df495f597`, tree `1836167b13c6d125f7301f45fc440f636c6f79c0` |
 | Test and coverage candidate | Commit `685550488006d60d52bd0c71717eff2a80f627c9`, tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa` |
-| Latest evidence candidate reviewed | Commit `a084a888ad2495493ff8d55781b1f50c3a5e4cff`, tree `2297e4996fdd0cea1f453ce6727a089b0d79af44` |
+| Latest evidence candidate reviewed | Commit `d3b5e6be5253c74a8882eac71b2b9045ad5c4bc2`, tree `8cce980b228857829a9e348673ac83c9dcdffdc6` |
 | Branch | `codex/issue-14-direct-fat32-publication` |
 | Policy pin | Release `2026.11.27`, revision `a536fa90a473c346ac5df8b12125a6d2e877ee78` |
 
@@ -23,6 +23,7 @@
 | Pikachu (tool nickname Heisenberg) | Candidate `6855504`, implementation, correction records, acceptance matrix, and native evidence | [`pikachu-cumulative-review.md`](pikachu-cumulative-review.md) |
 | Umbreon (tool nickname Dalton) | Candidate `a084a88`, source and test claims, PAC-D/TAC-D mapping, readback gaps | [`umbreon-cumulative-review.md`](umbreon-cumulative-review.md) |
 | Espeon (tool nickname Hume) | Candidate `a084a88`, evidence integrity, candidate bindings, purges, naming, and status claims | [`espeon-evidence-audit.md`](espeon-evidence-audit.md) |
+| Umbreon and Espeon | Candidate `d3b5e6b`, correction delta and evidence claims | [`c3-correction-delta-review.md`](c3-correction-delta-review.md) |
 
 All reviews were read-only. Reviewers did not run tests, builds, GitHub actions, or GitHub/Cubic review requests.
 
@@ -46,7 +47,7 @@ Typed archive outcomes keep attribute-only failures separate from integrity fail
 
 ### Independent logical-stream readback
 
-The independent Python verifier hashes the source, reads the destination segments in the manifest's canonical order, reconstructs the stream, checks each segment and the manifest, and reports exact lengths and hashes. The Windows verifier uses PowerShell and .NET `IncrementalHash`. All four retained reports match the 4 GiB source hash, ordered stream, both segments, and the 526-byte manifest. The reports establish the recorded positive readback path; they do not establish external-consumer visibility or power-loss durability.
+The independent Python verifier hashes the source, reads the manifest-declared segments in order, reconstructs the stream, and checks each declared segment and source metadata. It does not enumerate the inner directory for unmanifested files. The Windows verifier uses PowerShell and .NET `IncrementalHash` and checks for exactly `00` and `01`. All four retained reports match the 4 GiB source hash, ordered stream, both declared segments, and the 526-byte manifest. The reports establish the recorded positive logical-stream readback path; they do not establish exact inner-directory contents on Python targets, external-consumer visibility, or power-loss durability.
 
 ### Native evidence and retained history
 
@@ -62,7 +63,7 @@ The test reporting timer begins after child spawn; the five-second production re
 
 Rust 1.98.1 and LLVM 22.1.8 all-target coverage completed on `6855504`: 34 targets, 1,502 passed, 0 failed, and 4 ignored. Overall coverage was 89.47% of lines and 88.60% of regions; these values are measurements, not a threshold pass. The summary records tool paths, versions, report checksums, and all 76 raw profile inputs. The full compressed report remains outside the repository because the uncompressed report exceeds the content-policy scan budget.
 
-CI run `46635907766` failed content policy in jobs `142602215463` and `142602215507`. Both listed the same five unregistered compressed logs. Their paths and failure excerpts are retained in [`../ci/ci-run-46635907766-content-policy-failure.md`](../ci/ci-run-46635907766-content-policy-failure.md), and the registry now includes those paths. Local content-policy validation passed for the current index and working tree. Final-head CI remains pending.
+CI run `46635907766` failed content policy in jobs `142602215463` and `142602215507`. Both listed the same five unregistered compressed logs. Their paths and failure excerpts are retained in [`../ci/ci-run-46635907766-content-policy-failure.md`](../ci/ci-run-46635907766-content-policy-failure.md), and the registry now includes those paths. Local content-policy validation passed for the current index and working tree. Final-head CI is a separate required PR gate; results are attached to the matching PR head revision.
 
 The pinned naming supplement is applied to the maintained ARM64 workflow and implementation-owned names. The naming audit found no task-number-specific names in permanent workflow or implementation infrastructure; task identifiers remain in qualification records.
 
@@ -74,4 +75,4 @@ The reviewers noted the size and responsibilities of `src/split_operation/direct
 
 The pinned policy revision exists in the local `development-process` repository, but its `docs/PROCESS.md` does not contain release string `2026.11.27`. The approved pin remains unchanged; the release-to-revision association is not independently confirmed by retained local policy bytes.
 
-Issue #14 and PR #95 were observed open through the `whatobiplays` GitHub connection. PR draft state was not checked in that read; no state transition was made. No merge or GitHub review request was made.
+The initial status fetch showed Issue #14 and PR #95 open but did not expose PR draft state. A follow-up `whatobiplays` PR fetch on 2026-12-01 confirmed PR #95 is open and draft; Issue #14 remained open. No state transition, merge, or GitHub review request was made.

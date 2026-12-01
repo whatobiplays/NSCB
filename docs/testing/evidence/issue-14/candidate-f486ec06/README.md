@@ -5,11 +5,11 @@
 | Property | Value |
 | --- | --- |
 | Repository | whatobiplays/NSCB |
-| Issue and pull request | Issue #14, draft PR #95 |
+| Issue and pull request | Issue #14 open; PR #95 open and draft, observed through the `whatobiplays` connection on 2026-12-01 |
 | Production candidate commit | f486ec06e1380d7ff135932ff05f788aac0ccf18 |
 | Production candidate tree | ab57139c9f15838bfbd319f0ec53a6ae805b94cb |
 | Native ARM64 qualification revision | 9231eb110ff59c2aa26527be9c9feb6df495f597, tree 1836167b13c6d125f7301f45fc440f636c6f79c0 |
-| Latest repository correction candidate | 685550488006d60d52bd0c71717eff2a80f627c9, tree ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa |
+| Test and coverage candidate | 685550488006d60d52bd0c71717eff2a80f627c9, tree ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa |
 | Implementation branch | codex/issue-14-direct-fat32-publication |
 | Approved baseline | 2a0627fed6fb7af1761e51c4d36ccfdb08ebbc44 |
 | Policy release and revision | 2026.11.27, a536fa90a473c346ac5df8b12125a6d2e877ee78 |
@@ -40,7 +40,7 @@ Windows also passed the ordinary-user Skip check in a previously unused destinat
 3. production_execution_preserves_unfinished_and_untrusted_journal_artifacts invokes production execution with unfinished, malformed, unbound, and identity-mismatched journals, each alongside a partial bundle tree. It checks journal and output identities, file contents, the prior active receipt, no outcome, and terminal operation state Failed. Recovery reports the bundle root as retained uncertainty where child enumeration is incomplete; the aggregate retained byte count is unknown for all four cases. Durable standalone history persistence across process restart remains untested.
 4. Attribute-only archive failures continue only after exact content rechecks and required synchronization. integrity_finalization_failure_blocks_receipt_issuance and direct_injected_sync_errors_preserve_unqualified_output_without_issuing_receipts keep integrity and synchronization failures separate and prevent new trust when required sync fails.
 5. transferred_bundle_skips_without_mutating_destination_namespace covers successful Skip on a clean parent. The new transferred_bundle_skip_fails_closed_without_serialized_receipt_validation case confirms an untrustworthy receipt writer cannot cause Skip to mutate that parent.
-6. The independent logical-stream verifier reads source bytes, destination segments in canonical order, and the manifest. Windows runs it as a child process and captures its exit status. Its durable reproduction records mismatch status 1 and success status 0. The ARM64 run emitted `independent-readback.json`; all source, stream, segment, and manifest comparisons matched. See `native/rerun-9231eb110ff59c2/linux-arm64/artifact/` and `reviews/readback-runner-reproduction/obigaming/`.
+6. The independent logical-stream verifier hashes the source, reads manifest-declared destination segments in order, reconstructs the stream, and checks the segment and source metadata. Windows runs it as a child process and captures its exit status. Its durable reproduction records mismatch status 1 and success status 0. The ARM64 run emitted `independent-readback.json`; all source, stream, segment, and manifest comparisons matched. The Python verifier does not enumerate the Split directory for extra unmanifested files; Windows separately requires the directory to contain exactly `00` and `01`. See `native/rerun-9231eb110ff59c2/linux-arm64/artifact/` and `reviews/readback-runner-reproduction/obigaming/`.
 
 The detailed criterion-by-criterion status and missing cases are in acceptance-reconciliation.md. The source regression changes and repository results are recorded separately from native production evidence.
 
@@ -62,4 +62,4 @@ On 2026-12-01, the prior F486 output bundles were removed from the Mac FAT32 ima
 
 ## Remaining qualification limits
 
-All four targets have fresh positive 4 GiB production results and independent readback reports. The PAC-D/TAC-D matrix remains incomplete: native negative filesystem identification, alias and competing-writer cases, the full interruption and cancellation matrix, capacity exhaustion, short writes, injected readback mismatch, process loss and disconnection at durable boundaries, and per-call synchronization tracing remain open. External-consumer visibility and power-loss durability are unproven. Final-head CI remains pending the evidence and review-record commits. Issue #47's physical-device and external-consumer obligations are unchanged. Issue #14 remains open and PR #95 remains draft.
+All four targets have fresh positive 4 GiB production results and logical-stream readback reports. The Python verifier does not check for unmanifested directory entries, so the readback evidence does not establish an exact inner-directory entry set on macOS or Linux. The PAC-D/TAC-D matrix remains incomplete: native negative filesystem identification, alias and competing-writer cases, the full interruption and cancellation matrix, capacity exhaustion, short writes, injected readback mismatch, process loss and disconnection at durable boundaries, and per-call synchronization tracing remain open. External-consumer visibility and power-loss durability are unproven. Final-head CI is a required PR gate; its result is attached to the matching PR head revision. Issue #47's physical-device and external-consumer obligations are unchanged. Issue #14 was observed open and PR #95 open and draft through the `whatobiplays` connection on 2026-12-01.
