@@ -35,6 +35,19 @@
       "toolchain_note": "Homebrew Rust 1.100.0 was selected before explicit toolchain paths were applied"
     },
     {
+      "gzip_bytes": 32225,
+      "gzip_name": "coverage-rust1.98-6855504.log.gz",
+      "gzip_sha256": "91ad8913f4b83a993eb9594b3d4dcc9b587fa0a0cf30872097a557bb87ee2a0f",
+      "round_trip_verified": true,
+      "source_bytes": 152522,
+      "source_name": "coverage.log",
+      "source_revision": "685550488006d60d52bd0c71717eff2a80f627c9",
+      "source_sha256": "dba0d5732482bf619ec2aca3fe1efbd4b694b430f269b600dab245cf33ad0aa6",
+      "source_tree": "ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa",
+      "toolchain_note": "Rust 1.98.1, LLVM 22.1.8; executable paths and versions are in the run header and summary.",
+      "result_note": "Rust 1.98.1 all-features/all-targets coverage on candidate 6855504; 1,502 passed, 0 failed, 4 ignored."
+    },
+    {
       "gzip_bytes": 31904,
       "gzip_name": "coverage-rust1.98-9231eb110ff59c2.log.gz",
       "gzip_sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
@@ -64,6 +77,19 @@
       "source_bytes": 108586,
       "source_name": "coverage.log",
       "source_sha256": "56de8c52f0aa2521fb69e67f2a9c4958ed9d5154019639ccc24aec82ad5b8454"
+    },
+    {
+      "gzip_bytes": 47597,
+      "gzip_name": "make-all-candidate-6855504.log.gz",
+      "gzip_sha256": "1b800e771f43c3a3e77a463608fa739bc7f6fe27de37e1fa5ba33f4edd83230b",
+      "round_trip_verified": true,
+      "source_bytes": 233970,
+      "source_name": "make-all.log",
+      "source_revision": "685550488006d60d52bd0c71717eff2a80f627c9",
+      "source_sha256": "c83acadaf52c5b6526db48f0130499f101be83c0c6e1875d52869a9a9509f6f6",
+      "source_tree": "ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa",
+      "toolchain_note": "Rust 1.98.1 selected by explicit cargo, rustc, rustdoc, and rustfmt paths recorded in the run header.",
+      "result_note": "Pinned make all repository validation on candidate 6855504; all Rust and Python test summaries passed."
     },
     {
       "gzip_bytes": 47332,

@@ -224,6 +224,8 @@ Candidate `f486ec06e1380d7ff135932ff05f788aac0ccf18` (tree `ab57139c9f15838bfbd3
 
 The refreshed Linux ARM64 run used correction candidate `9231eb110ff59c2aa26527be9c9feb6df495f597` (tree `1836167b13c6d125f7301f45fc440f636c6f79c0`). Its correction delta changes tests and qualification reporting; the F486 production implementation and binary are unchanged.
 
+Repository correction candidate `685550488006d60d52bd0c71717eff2a80f627c9` (tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa`) raised the stalled-stderr test watchdog from 10 to 15 seconds and refreshed candidate-bound validation and coverage records. It changes no production source. The pinned `make all` and all-target coverage results are recorded in [`candidate-f486ec06/README.md`](evidence/issue-14/candidate-f486ec06/README.md).
+
 | Required target | Candidate-bound fixture and executable | Result |
 | --- | --- | --- |
 | macOS arm64 | Disposable file-backed FAT32 volume `/dev/disk19s1`, UUID `EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F`; binary SHA-256 `e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched the source, segments, and manifest. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `external_finalization_required`. |

@@ -350,6 +350,17 @@
       "license_basis": "The log records repository test output and contains no user payload."
     },
     {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-6855504.log.gz",
+      "sha256": "91ad8913f4b83a993eb9594b3d4dcc9b587fa0a0cf30872097a557bb87ee2a0f",
+      "source": "Rust 1.98.1 all-features/all-targets coverage on candidate 6855504; 1,502 passed, 0 failed, 4 ignored.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Pinned repository validation and LLVM coverage commands recorded in the adjacent run log and manifest.",
+        "reproduction": "Decompress the registered gzip file and compare its digest with the adjacent log-artifacts.json entry."
+      },
+      "license_basis": "The log contains repository test and validation output with no user payload."
+    },
+    {
       "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-9231eb110ff59c2.log.gz",
       "sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
       "source": "All-features/all-targets coverage run for candidate 9231eb1 using Rust 1.98.1 and LLVM 22.1.8; the associated summary records the passing test counts.",
@@ -381,6 +392,17 @@
         "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
       },
       "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all-candidate-6855504.log.gz",
+      "sha256": "1b800e771f43c3a3e77a463608fa739bc7f6fe27de37e1fa5ba33f4edd83230b",
+      "source": "Pinned make all repository validation on candidate 6855504; all Rust and Python test summaries passed.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Pinned repository validation and LLVM coverage commands recorded in the adjacent run log and manifest.",
+        "reproduction": "Decompress the registered gzip file and compare its digest with the adjacent log-artifacts.json entry."
+      },
+      "license_basis": "The log contains repository test and validation output with no user payload."
     },
     {
       "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all-correction.log.gz",
