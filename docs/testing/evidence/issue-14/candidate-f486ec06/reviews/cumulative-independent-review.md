@@ -9,7 +9,7 @@
 | Production implementation | F486, commit `f486ec06e1380d7ff135932ff05f788aac0ccf18`, tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb` |
 | Native ARM64 qualification | Commit `9231eb110ff59c2aa26527be9c9feb6df495f597`, tree `1836167b13c6d125f7301f45fc440f636c6f79c0` |
 | Test and coverage candidate | Commit `685550488006d60d52bd0c71717eff2a80f627c9`, tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa` |
-| Latest evidence candidate reviewed | Commit `5a01548c6bc77bdbc70db982a8b723f7f62d863d`, tree `4cccc92245117398f2810f7eb94bec90dc9a2c1e` |
+| Latest evidence candidate reviewed | Commit `f7ab373c6cf8e31d44c98c0cef5e590a3f7e6b65`, tree `997ed8a2f6f77ffeeef0793f29e0886d9d7d75ab` |
 | Branch | `codex/issue-14-direct-fat32-publication` |
 | Policy pin | Release `2026.11.27`, revision `a536fa90a473c346ac5df8b12125a6d2e877ee78` |
 
@@ -25,6 +25,7 @@
 | Espeon (tool nickname Hume) | Candidate `a084a88`, evidence integrity, candidate bindings, purges, naming, and status claims | [`espeon-evidence-audit.md`](espeon-evidence-audit.md) |
 | Umbreon and Espeon | Candidate `d3b5e6b`, correction delta and evidence claims | [`c3-correction-delta-review.md`](c3-correction-delta-review.md) |
 | Umbreon and Espeon | Candidate `5a01548`, resolution of the C3 correction findings | [`c4-correction-delta-review.md`](c4-correction-delta-review.md) |
+| Umbreon | Candidate `f7ab373`, Linux Clippy dead-code correction | [`c7-correction-delta-review.md`](c7-correction-delta-review.md) |
 
 All reviews were read-only. Reviewers did not run tests, builds, GitHub actions, or GitHub/Cubic review requests.
 
@@ -65,6 +66,8 @@ The test reporting timer begins after child spawn; the five-second production re
 Rust 1.98.1 and LLVM 22.1.8 all-target coverage completed on `6855504`: 34 targets, 1,502 passed, 0 failed, and 4 ignored. Overall coverage was 89.47% of lines and 88.60% of regions; these values are measurements, not a threshold pass. The summary records tool paths, versions, report checksums, and all 76 raw profile inputs. The full compressed report remains outside the repository because the uncompressed report exceeds the content-policy scan budget.
 
 CI run `46635907766` failed content policy in jobs `142602215463` and `142602215507`. Both listed the same five unregistered compressed logs. Their paths and failure excerpts are retained in [`../ci/ci-run-46635907766-content-policy-failure.md`](../ci/ci-run-46635907766-content-policy-failure.md), and the registry now includes those paths. Local content-policy validation passed for the current index and working tree. Final-head CI is a separate required PR gate; results are attached to the matching PR head revision.
+
+The later final-head run `46656174967` failed Linux Clippy because the test-only `has_one_qualified_candidate` helper was compiled on Linux although its only caller was in the macOS-only producer test module. C7 scopes that helper to macOS test builds. Its correction record includes the exact CI job, local test and Clippy results, and independent review. Final-head CI for the published correction head remains the acceptance check.
 
 The pinned naming supplement is applied to the maintained ARM64 workflow and implementation-owned names. The naming audit found no task-number-specific names in permanent workflow or implementation infrastructure; task identifiers remain in qualification records.
 
