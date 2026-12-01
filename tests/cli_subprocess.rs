@@ -1205,7 +1205,10 @@ mod copy_subprocess {
             if let Some(status) = child.try_wait().expect("observe failed copy") {
                 break status;
             }
-            if start.elapsed() >= Duration::from_secs(7) {
+            // The production reporting budget is five seconds and starts only
+            // after the operation completes. This subprocess watchdog also
+            // allows five seconds for process startup and suite scheduling.
+            if start.elapsed() >= Duration::from_secs(10) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("human failure stayed open with an open, full stderr pipe");
