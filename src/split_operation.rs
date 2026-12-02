@@ -925,8 +925,7 @@ fn plan_split_native<'a>(
 }
 
 #[cfg(any(test, debug_assertions))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitTestFailpoint {
     MutateSourceAfterRecognition,
@@ -968,6 +967,7 @@ enum SplitTestFailpoint {
     DirectProcessExitAfterManifestSync,
     DirectInterruptionBeforeReceiptAdmission,
     DirectCancelAfterSegmentsSync,
+    DirectCancelDuringStreaming,
     DirectCancelAfterManifestSync,
     DirectCancelAfterFinalizationSync,
     DirectCancelAfterReceiptLockAcquisition,
@@ -3144,6 +3144,7 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectProcessExitAfterManifestSync
             | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
             | SplitTestFailpoint::DirectCancelAfterSegmentsSync
+            | SplitTestFailpoint::DirectCancelDuringStreaming
             | SplitTestFailpoint::DirectCancelAfterManifestSync
             | SplitTestFailpoint::DirectCancelAfterFinalizationSync
             | SplitTestFailpoint::DirectCancelAfterReceiptLockAcquisition

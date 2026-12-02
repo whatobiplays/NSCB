@@ -1575,6 +1575,12 @@ fn execute_transaction(
                 .checked_add(count as u64)
                 .ok_or_else(|| retain_failure(OperationFailureCode::SplitSourceSizeUnsupported))?;
             session.record_progress(total_written);
+            #[cfg(test)]
+            direct_test_request_cancellation(
+                state,
+                session,
+                super::SplitTestFailpoint::DirectCancelDuringStreaming,
+            );
         }
         #[cfg(test)]
         if index == 0
@@ -8230,6 +8236,49 @@ mod tests {
                 assert_eq!(fs::read(path).unwrap(), bytes, "{path:?}");
             }
         }
+    }
+
+    #[test]
+    fn direct_session_cancellation_during_streaming_retains_partial_output() {
+        let source_bytes = vec![0x5a; super::super::SPLIT_IO_BUFFER_SIZE + 1];
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(&source_bytes));
+        let root = tempfile::tempdir().unwrap();
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let session = OperationSession::new();
+        let result = super::execute(
+            direct_test_plan_with_failpoint(
+                root.path(),
+                &source_bytes,
+                &trust,
+                Some(SplitTestFailpoint::DirectCancelDuringStreaming),
+            ),
+            &session,
+            None,
+        );
+        let bundle = root.path().join("destination/output.bundle");
+        let segment = bundle.join("game.nsp/00");
+
+        assert_eq!(result.state(), crate::JobState::Cancelled);
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::VisibleIncomplete)
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert!(segment.is_file());
+        assert_eq!(
+            fs::metadata(&segment).unwrap().len(),
+            super::super::SPLIT_IO_BUFFER_SIZE as u64
+        );
+        assert!(!bundle.join("game.nsp.nscb-split.json").exists());
+        assert!(result.retained_storage_bytes().is_some());
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
     }
 
     #[test]
