@@ -8361,6 +8361,8 @@ mod tests {
             Malformed,
             Unbound,
             IdentityMismatch,
+            ModifiedSegment,
+            SubstitutedSegment,
         }
 
         for case in [
@@ -8368,6 +8370,8 @@ mod tests {
             JournalCase::Malformed,
             JournalCase::Unbound,
             JournalCase::IdentityMismatch,
+            JournalCase::ModifiedSegment,
+            JournalCase::SubstitutedSegment,
         ] {
             let root = tempfile::tempdir().unwrap();
             let source_bytes = b"preserve recovery evidence from production execution";
@@ -8392,10 +8396,17 @@ mod tests {
             let journal_path = direct_journal_path(&destination_parent);
 
             match case {
-                JournalCase::Unfinished | JournalCase::Unbound | JournalCase::IdentityMismatch => {
+                JournalCase::Unfinished
+                | JournalCase::Unbound
+                | JournalCase::IdentityMismatch
+                | JournalCase::ModifiedSegment
+                | JournalCase::SubstitutedSegment => {
                     let failpoint = match case {
                         JournalCase::Unbound => {
                             SplitTestFailpoint::DirectInterruptionAfterUnboundJournalSync
+                        }
+                        JournalCase::ModifiedSegment | JournalCase::SubstitutedSegment => {
+                            SplitTestFailpoint::DirectInterruptionAfterSegmentsSync
                         }
                         _ => SplitTestFailpoint::DirectInterruptionAfterJournalCreate,
                     };
@@ -8436,17 +8447,36 @@ mod tests {
                 }
             }
 
-            fs::create_dir_all(bundle_path.join("game.nsp")).unwrap();
-            fs::write(bundle_path.join("game.nsp/00"), b"partial segment data").unwrap();
+            let segment_path = bundle_path.join("game.nsp/00");
+            let preserved_segment_path = bundle_path.join("game.nsp/original-00");
+            match case {
+                JournalCase::ModifiedSegment => {
+                    let mut bytes = fs::read(&segment_path).unwrap();
+                    assert!(!bytes.is_empty());
+                    bytes[0] ^= 0x01;
+                    fs::write(&segment_path, bytes).unwrap();
+                }
+                JournalCase::SubstitutedSegment => {
+                    fs::rename(&segment_path, &preserved_segment_path).unwrap();
+                    fs::write(&segment_path, b"replacement segment data").unwrap();
+                }
+                _ => {
+                    fs::create_dir_all(bundle_path.join("game.nsp")).unwrap();
+                    fs::write(&segment_path, b"partial segment data").unwrap();
+                }
+            }
             fs::write(bundle_path.join("owner.bin"), b"unrelated owner data").unwrap();
 
-            let observed_paths = [
+            let mut observed_paths = vec![
                 journal_path.clone(),
                 bundle_path.clone(),
                 bundle_path.join("game.nsp"),
-                bundle_path.join("game.nsp/00"),
+                segment_path.clone(),
                 bundle_path.join("owner.bin"),
             ];
+            if matches!(case, JournalCase::SubstitutedSegment) {
+                observed_paths.push(preserved_segment_path);
+            }
             let before = observed_paths
                 .iter()
                 .map(|path| {
@@ -8498,34 +8528,74 @@ mod tests {
                         "{case:?} {path:?}"
                     );
                 }
-                let relative_path = path.strip_prefix(root.path()).unwrap();
+                let expected_path = fs::canonicalize(&path).unwrap();
+                if matches!(
+                    case,
+                    JournalCase::ModifiedSegment | JournalCase::SubstitutedSegment
+                ) {
+                    let matching_artifacts = result
+                        .artifacts()
+                        .iter()
+                        .filter(|artifact| artifact.path() == expected_path.as_path())
+                        .count();
+                    assert_eq!(
+                        matching_artifacts, 1,
+                        "{case:?} expected one retained record for {path:?}: {result:?}"
+                    );
+                }
                 let artifact = result
                     .artifacts()
                     .iter()
-                    .find(|artifact| artifact.path().ends_with(relative_path))
+                    .find(|artifact| artifact.path() == expected_path.as_path())
                     .or_else(|| {
                         path.strip_prefix(&bundle_path).ok().and_then(|_| {
-                            let relative_bundle = bundle_path.strip_prefix(root.path()).unwrap();
+                            let expected_bundle_path = fs::canonicalize(&bundle_path).unwrap();
                             result
                                 .artifacts()
                                 .iter()
-                                .find(|artifact| artifact.path().ends_with(relative_bundle))
+                                .find(|artifact| artifact.path() == expected_bundle_path.as_path())
                         })
                     })
                     .unwrap_or_else(|| {
                         panic!("{case:?}: missing retained artifact {path:?}: {result:?}")
                     });
                 assert!(artifact.retained(), "{case:?} {path:?}");
-                let artifact_matches_path = artifact.path().ends_with(relative_path);
-                assert_eq!(
-                    artifact.role(),
-                    if path == journal_path && matches!(case, JournalCase::Unfinished) {
-                        crate::operation::OperationArtifactRole::SplitTransactionJournal
-                    } else {
-                        crate::operation::OperationArtifactRole::UncertainEntry
-                    },
-                    "{case:?} {path:?}"
-                );
+                let artifact_matches_path = artifact.path() == expected_path.as_path();
+                if matches!(
+                    case,
+                    JournalCase::ModifiedSegment | JournalCase::SubstitutedSegment
+                ) {
+                    assert!(
+                        artifact_matches_path,
+                        "{case:?} {path:?} selected a bundle-level record instead of the entry"
+                    );
+                    let expected_identity = identity
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{case:?} {path:?} has no prior identity"));
+                    let observed_identity = artifact
+                        .path_device()
+                        .zip(artifact.path_inode())
+                        .unwrap_or_else(|| panic!("{case:?} {path:?} has no observed identity"));
+                    assert_eq!(
+                        observed_identity,
+                        (expected_identity.device(), expected_identity.inode()),
+                        "{case:?} {path:?}"
+                    );
+                }
+                if !matches!(
+                    case,
+                    JournalCase::ModifiedSegment | JournalCase::SubstitutedSegment
+                ) {
+                    assert_eq!(
+                        artifact.role(),
+                        if path == journal_path && matches!(case, JournalCase::Unfinished) {
+                            crate::operation::OperationArtifactRole::SplitTransactionJournal
+                        } else {
+                            crate::operation::OperationArtifactRole::UncertainEntry
+                        },
+                        "{case:?} {path:?}"
+                    );
+                }
                 if artifact_matches_path && let Some(bytes) = bytes.as_ref() {
                     assert_eq!(
                         artifact
@@ -8538,6 +8608,7 @@ mod tests {
                 }
             }
             assert_eq!(result.retained_storage_bytes(), None, "{case:?}");
+            assert!(result.retained_storage_unknown(), "{case:?}");
         }
     }
 

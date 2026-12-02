@@ -29,3 +29,29 @@ The test-only hook requests cancellation after a source chunk is written. The te
 - Result: accepted; no concerns
 
 The correction limits `with_direct_split_archive_attribute_read_failure` to macOS test builds. The JSON, JSONL, and human-output call sites are all macOS-gated; the separate test-only thread-local remains used on other test builds. Production builds exclude the helper. The review did not run tests or builds. The Linux CI failure that prompted the change is preserved in `validate-46879342572-job-143453901274-failed.log` outside the worktree.
+
+## December 2 recovery and acceptance review
+
+- Reviewed base: `a4ca2feb93d07dde5d2d4af709741b4472cc5204`
+- First reviewed diff SHA-256: `b22b7257c34f5c8c39f6e6088fca4354a4b0231ce5b6fd87194de0ef7b6df4f7`
+- Corrected diff SHA-256: `492fc7bbffcc126a7c861cc3fb33516b346910705b140de22d82e999fdcc457a`
+- Reviewer: Bulbasaur
+- Final result: PASS; no remaining findings
+- Tests run by reviewer: none
+
+The first review asked for four corrections. It found that TAC-D7 wording extended exact-path and device/inode assertions beyond the modified and substituted segment cases; the records now scope those checks to those cases. It asked that `eb5869ca` be identified as the Mac binary tested rather than the current candidate; the PAC-D5 record does so. It identified conflicting wording about the F486 output; the README now distinguishes the earlier payload purge from the retained image and reports. TAC-D9 remained `UNVERIFIED`, and the reviewer confirmed the Apex capacity facts.
+
+The reviewer rechecked the corrected full diff at `492fc7bbffcc126a7c861cc3fb33516b346910705b140de22d82e999fdcc457a` and accepted all four dispositions. The review did not run tests or verify final-head CI; those are recorded separately in the external evidence index.
+
+## Final recovery assertion and evidence-binding review
+
+- Reviewed base: `a4ca2feb93d07dde5d2d4af709741b4472cc5204`
+- Follow-up diff SHA-256: `ef15982b5cbdb10d099e67d0da3a2ccebf58e2bb8b3e7526ed124580cebd9cc8`
+- Final diff SHA-256: `9eaf8cb08747051e86ad765dfd9dd998adc05f68adf99c27421f8fa84e6cad06`
+- Reviewer: Bulbasaur
+- Final result: PASS; no remaining findings
+- Tests run by reviewer: none
+
+The follow-up review confirmed the exact-path assertion prevents the modified and substituted cases from passing through a bundle-level record. It also found that the acceptance files still linked a focused-test log recorded before that assertion. The README and both TAC-D7 entries now link `production-recovery-final-selected-path.log`, SHA-256 `1713ed98189bd00c301819eebaffb7d6586f06e543ab453d690b4238e3ed261a`; the log records the test passing after the assertion was added.
+
+The reviewer checked the final diff at `9eaf8cb08747051e86ad765dfd9dd998adc05f68adf99c27421f8fa84e6cad06`, accepted the evidence binding and path assertion, confirmed the previous documentation dispositions, and found no new material issue. TAC-D9 remains `UNVERIFIED`. Final-head CI is reported separately.
