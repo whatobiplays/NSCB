@@ -133,6 +133,7 @@ class SplitBundleReadbackTests(unittest.TestCase):
             ):
                 self.verify()
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot replace an open source file")
     def test_source_replacement_during_readback_is_rejected(self) -> None:
         original_open = Path.open
         replacement = self.root / "replacement-source.nsp"
@@ -171,6 +172,49 @@ class SplitBundleReadbackTests(unittest.TestCase):
         with mock.patch.object(Path, "open", replace_source_when_opened):
             with self.assertRaisesRegex(ValueError, "source changed"):
                 self.verify()
+
+    def test_source_metadata_change_during_readback_is_rejected(self) -> None:
+        original_open = Path.open
+        original_fstat = os.fstat
+        source_fd: int | None = None
+        source_fstat_calls = 0
+
+        def capture_source_descriptor(path, *args, **kwargs):
+            nonlocal source_fd
+            stream = original_open(path, *args, **kwargs)
+            if path == self.source:
+                source_fd = stream.fileno()
+            return stream
+
+        def change_source_descriptor_metadata(fd: int):
+            nonlocal source_fstat_calls
+            metadata = original_fstat(fd)
+            if fd == source_fd:
+                source_fstat_calls += 1
+                if source_fstat_calls == 2:
+                    return SimpleNamespace(
+                        st_dev=metadata.st_dev,
+                        st_ino=metadata.st_ino,
+                        st_mode=metadata.st_mode,
+                        st_size=metadata.st_size,
+                        st_mtime_ns=metadata.st_mtime_ns + 2_000_000_000,
+                        st_ctime_ns=metadata.st_ctime_ns,
+                        st_birthtime_ns=getattr(
+                            metadata,
+                            "st_birthtime_ns",
+                            metadata.st_ctime_ns,
+                        ),
+                    )
+            return metadata
+
+        with mock.patch.object(Path, "open", capture_source_descriptor):
+            with mock.patch.object(
+                readback.os,
+                "fstat",
+                change_source_descriptor_metadata,
+            ):
+                with self.assertRaisesRegex(ValueError, "source changed"):
+                    self.verify()
 
     def test_source_mutation_before_open_reports_identity_mismatch(self) -> None:
         original_open = Path.open
