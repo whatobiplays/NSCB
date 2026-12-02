@@ -136,35 +136,33 @@ class SplitBundleReadbackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source changed"):
                 self.verify()
 
-    def test_source_replacement_before_open_reports_identity_mismatch(self) -> None:
+    def test_source_mutation_before_open_reports_identity_mismatch(self) -> None:
         original_open = Path.open
-        replacement = self.root / "replacement-source.nsp"
-        replacement.write_bytes(b"replacement source")
 
-        def replace_source_before_open(path, *args, **kwargs):
+        def mutate_source_before_open(path, *args, **kwargs):
             if path == self.source:
-                os.replace(replacement, self.source)
+                with original_open(path, "wb") as stream:
+                    stream.write(b"replacement source")
             return original_open(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "open", replace_source_before_open):
+        with mock.patch.object(Path, "open", mutate_source_before_open):
             with self.assertRaisesRegex(
                 ValueError,
                 r"source changed before readback.*size",
             ):
                 self.verify()
 
-    def test_segment_replacement_before_open_reports_identity_mismatch(self) -> None:
+    def test_segment_mutation_before_open_reports_identity_mismatch(self) -> None:
         original_open = Path.open
         segment = self.inner / "00"
-        replacement = self.root / "replacement-segment"
-        replacement.write_bytes(b"replacement segment")
 
-        def replace_segment_before_open(path, *args, **kwargs):
+        def mutate_segment_before_open(path, *args, **kwargs):
             if path == segment:
-                os.replace(replacement, segment)
+                with original_open(path, "wb") as stream:
+                    stream.write(b"replacement segment")
             return original_open(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "open", replace_segment_before_open):
+        with mock.patch.object(Path, "open", mutate_segment_before_open):
             with self.assertRaisesRegex(
                 ValueError,
                 r"manifest segment 00 changed before readback.*size",
