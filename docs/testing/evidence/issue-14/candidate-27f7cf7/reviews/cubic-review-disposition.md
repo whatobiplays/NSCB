@@ -14,3 +14,13 @@ Cubic flagged `SplitPlan::inject_archive_attribute_read_failure_for_test` in `sr
 The method is compiled only when `test` or `debug_assertions` is set. The direct finalizer failpoint and test error constructor use the same gate. They are absent from release builds; the pinned release `cargo check` passed. The normal CLI has no failure-injection flag or environment-variable control, and plans initialize the failpoint to `None` outside tests. The deterministic regression needs to pass the injected condition across the library/binary test boundary, so this doc-hidden debug-only method remains.
 
 The finding is recorded as disputed against the requirement: there is no shipping release interface, though a downstream debug build can see the public method. The initial JSON and debug logs are retained outside the worktree under `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-27f7cf7/reviews/`.
+
+## Evidence-index review findings
+
+The later local review flagged TAC-D4 as `PASS` while the current-candidate Apex boundary run was still missing. That finding was accepted; TAC-D4 is now `UNVERIFIED` until the maintained 4 GiB fixture is read back on Apex.
+
+The next review flagged TAC-D10 as `PASS` while final-head CI was pending. The status remains `PASS` for its contract tests: TAC-D10 covers APFS, legacy-layout, serialization, and history behavior, all of which passed in the pinned `make all`. The crosswalk now states that final-head CI and independent review are separate user-required delivery gates. A later review did not repeat the finding.
+
+That review also flagged two README statements. One said the whole evidence update was documentation-only, although the Mac qualification wrote outputs to the authorized FAT32 fixture. The README now limits that statement to the Git diff and records the fixture writes separately. The other described final-head workflow identities as if they were already available; the README now says those CI runs remain pending until the evidence commit is pushed. The final local Cubic review found no remaining issues.
+
+The review logs are retained outside the worktree at `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-27f7cf7/reporting-test/cubic-final-evidence-diff.log`, `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-27f7cf7/reporting-test/cubic-final-evidence-diff-after-tacd4.log`, `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-27f7cf7/reporting-test/cubic-final-reconciled.log`, and `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-27f7cf7/reporting-test/cubic-final-wording-review.log`.
