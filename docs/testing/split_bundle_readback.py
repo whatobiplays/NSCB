@@ -20,17 +20,7 @@ def hash_file(path: Path) -> tuple[int, str]:
     with path.open("rb") as stream:
         descriptor_identity = _metadata_identity(os.fstat(stream.fileno()))
         if descriptor_identity != path_identity:
-            fields = ("device", "inode", "mode", "size", "mtime_ns", "ctime_ns")
-            differences = ", ".join(
-                f"{name}: path={path_value} descriptor={descriptor_value}"
-                for name, path_value, descriptor_value in zip(
-                    fields,
-                    path_identity,
-                    descriptor_identity,
-                    strict=True,
-                )
-                if path_value != descriptor_value
-            )
+            differences = _identity_differences(path_identity, descriptor_identity)
             raise ValueError(f"source changed before readback ({differences})")
         while block := stream.read(8 * 1024 * 1024):
             digest.update(block)
@@ -55,6 +45,19 @@ def _metadata_identity(metadata: os.stat_result) -> tuple[int, int, int, int, in
         metadata.st_size,
         metadata.st_mtime_ns,
         metadata.st_ctime_ns,
+    )
+
+
+def _identity_differences(
+    expected: tuple[int, int, int, int, int, int],
+    actual: tuple[int, int, int, int, int, int],
+) -> str:
+    """List fields that differ between expected and actual file identities."""
+    fields = ("device", "inode", "mode", "size", "mtime_ns", "ctime_ns")
+    return ", ".join(
+        f"{name}: expected={expected_value} actual={actual_value}"
+        for name, expected_value, actual_value in zip(fields, expected, actual, strict=True)
+        if expected_value != actual_value
     )
 
 
@@ -235,7 +238,10 @@ def read_back(
         with member_path.open("rb") as stream:
             descriptor_identity = _metadata_identity(os.fstat(stream.fileno()))
             if descriptor_identity != expected_identity:
-                raise ValueError(f"manifest segment {member['name']} changed before readback")
+                differences = _identity_differences(expected_identity, descriptor_identity)
+                raise ValueError(
+                    f"manifest segment {member['name']} changed before readback ({differences})"
+                )
             while block := stream.read(8 * 1024 * 1024):
                 member_digest.update(block)
                 logical_hash.update(block)
