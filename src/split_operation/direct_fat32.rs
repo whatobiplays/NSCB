@@ -1814,7 +1814,7 @@ fn execute_transaction(
         mount
             .verify_child(&canonical, canonical_path)
             .map_err(&mut retain_failure)?;
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         let finalization = match state.test_failpoint {
             Some(
                 super::SplitTestFailpoint::DirectFailArchiveAttributeRead
@@ -1857,7 +1857,7 @@ fn execute_transaction(
                 cancellation,
             ),
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, debug_assertions)))]
         let finalization = crate::split_finalization::finalize_split_directory_with_cancellation(
             canonical_path,
             cancellation,

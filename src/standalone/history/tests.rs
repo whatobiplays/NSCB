@@ -51,6 +51,9 @@ const DIRECT_SPLIT_HISTORY_OUTPUT_PARENT: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY
 const DIRECT_SPLIT_HISTORY_SOURCE: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_SOURCE";
 #[cfg(target_os = "macos")]
 const DIRECT_SPLIT_HISTORY_REPORT: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_REPORT";
+#[cfg(target_os = "macos")]
+const DIRECT_SPLIT_HISTORY_INJECT_ARCHIVE_ATTRIBUTE_READ_FAILURE: &str =
+    "NSCB_TEST_DIRECT_SPLIT_HISTORY_INJECT_ARCHIVE_ATTRIBUTE_READ_FAILURE";
 
 static V1_MIGRATION_WRITER_RELEASE: OnceLock<Barrier> = OnceLock::new();
 static V1_MIGRATION_RELEASE_ON_BUSY: AtomicBool = AtomicBool::new(false);
@@ -2453,9 +2456,14 @@ fn direct_split_result_survives_history_process_restart() {
 
     let trust = LocalSplitTrustStore::new(root.path().join("state").join("split-trust"));
     let engine = Engine::new();
-    let plan = engine
+    let mut plan = engine
         .plan_split(SplitRequest::new(&source, &bundle), &trust)
         .unwrap();
+    let inject_archive_attribute_failure =
+        std::env::var_os(DIRECT_SPLIT_HISTORY_INJECT_ARCHIVE_ATTRIBUTE_READ_FAILURE).is_some();
+    if inject_archive_attribute_failure {
+        plan.inject_archive_attribute_read_failure_for_test();
+    }
     let session = OperationSession::new();
     let published = engine.execute_split(plan, &session);
     assert_eq!(published.state(), JobState::Succeeded);
@@ -2468,6 +2476,9 @@ fn direct_split_result_survives_history_process_restart() {
         .result()
         .split_archive_attribute_status()
         .map(|status| status.as_str().to_owned());
+    if inject_archive_attribute_failure {
+        assert_eq!(archive_status.as_deref(), Some("attribute_read_failed"));
+    }
     if std::env::var_os(DIRECT_SPLIT_HISTORY_OUTPUT_PARENT).is_some() {
         assert!(retained_bytes > 0);
         assert!(archive_status.is_some());

@@ -127,7 +127,7 @@ impl SplitFinalizationError {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) const fn for_qualification_test(
         code: SplitFinalizationErrorCode,
         manifest_consistency_verified: bool,

@@ -6070,6 +6070,34 @@ fn write_human_extraction_result(
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static DIRECT_SPLIT_TEST_ARCHIVE_ATTRIBUTE_READ_FAILURE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn with_direct_split_archive_attribute_read_failure<T>(
+    enabled: bool,
+    operation: impl FnOnce() -> T,
+) -> T {
+    if !enabled {
+        return operation();
+    }
+
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DIRECT_SPLIT_TEST_ARCHIVE_ATTRIBUTE_READ_FAILURE.with(|value| value.set(self.0));
+        }
+    }
+
+    let previous =
+        DIRECT_SPLIT_TEST_ARCHIVE_ATTRIBUTE_READ_FAILURE.with(|value| value.replace(true));
+    let _reset = Reset(previous);
+    operation()
+}
+
 #[cfg(all(test, target_os = "macos"))]
 fn run_split_with_trust_store(
     args: &[OsString],
@@ -6264,6 +6292,16 @@ fn run_split_impl(
                 stdout,
                 stderr,
             );
+        }
+    };
+    #[cfg(test)]
+    let plan = {
+        if DIRECT_SPLIT_TEST_ARCHIVE_ATTRIBUTE_READ_FAILURE.with(std::cell::Cell::get) {
+            let mut plan = plan;
+            plan.inject_archive_attribute_read_failure_for_test();
+            plan
+        } else {
+            plan
         }
     };
     let snapshot = plan.snapshot();
@@ -7629,6 +7667,53 @@ mod split_cli_tests {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires an authorized native FAT32 fixture"]
+    fn split_cli_json_preserves_attribute_read_failed() {
+        let source = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSON_SOURCE")
+                .expect("native JSON source fixture must be configured"),
+        );
+        let bundle = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSON_BUNDLE")
+                .expect("native JSON output bundle must be configured"),
+        );
+        assert!(source.is_file());
+        assert!(!bundle.exists(), "native JSON destination must be unused");
+
+        let state = tempfile::tempdir().unwrap();
+        let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
+        let invocation = vec![
+            OsString::from("split"),
+            OsString::from("--json"),
+            source.as_os_str().to_owned(),
+            bundle.as_os_str().to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = super::with_direct_split_archive_attribute_read_failure(true, || {
+            run_split_with_trust_store(
+                &invocation,
+                &Engine::new(),
+                None,
+                &store,
+                &mut stdout,
+                &mut stderr,
+            )
+        });
+
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["kind"], "job.result");
+        assert_eq!(
+            document["result"]["split_archive_attribute_status"],
+            "attribute_read_failed"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires an authorized native FAT32 fixture"]
     fn split_cli_jsonl_preserves_native_archive_attribute_status() {
         let source = std::path::PathBuf::from(
             std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_SOURCE")
@@ -7641,6 +7726,7 @@ mod split_cli_tests {
         let expected_status = std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_ARCHIVE_STATUS")
             .expect("native JSONL archive status must be configured");
         let expected_status = expected_status.to_string_lossy();
+        let inject_failure = expected_status.as_ref() == "attribute_read_failed";
         assert!(source.is_file());
         assert!(!bundle.exists(), "native JSONL destination must be unused");
 
@@ -7655,14 +7741,16 @@ mod split_cli_tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let exit = run_split_with_trust_store(
-            &invocation,
-            &Engine::new(),
-            None,
-            &store,
-            &mut stdout,
-            &mut stderr,
-        );
+        let exit = super::with_direct_split_archive_attribute_read_failure(inject_failure, || {
+            run_split_with_trust_store(
+                &invocation,
+                &Engine::new(),
+                None,
+                &store,
+                &mut stdout,
+                &mut stderr,
+            )
+        });
 
         assert_eq!(exit, 0);
         assert!(stderr.is_empty());
@@ -7694,6 +7782,7 @@ mod split_cli_tests {
         let expected_status = std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_ARCHIVE_STATUS")
             .expect("native human-output archive status must be configured");
         let expected_status = expected_status.to_string_lossy();
+        let inject_failure = expected_status.as_ref() == "attribute_read_failed";
         assert!(source.is_file());
         assert!(
             !bundle.exists(),
@@ -7710,14 +7799,16 @@ mod split_cli_tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        let exit = run_split_with_trust_store(
-            &invocation,
-            &Engine::new(),
-            None,
-            &store,
-            &mut stdout,
-            &mut stderr,
-        );
+        let exit = super::with_direct_split_archive_attribute_read_failure(inject_failure, || {
+            run_split_with_trust_store(
+                &invocation,
+                &Engine::new(),
+                None,
+                &store,
+                &mut stdout,
+                &mut stderr,
+            )
+        });
 
         assert_eq!(exit, 0);
         assert!(stderr.is_empty());

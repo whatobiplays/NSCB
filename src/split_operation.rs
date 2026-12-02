@@ -347,7 +347,7 @@ struct SplitPlanState<'a> {
     publication_kind: SplitPublicationKind,
     fat32_mount_identity: Option<direct_fat32::Fat32MountIdentity>,
     direct_journal_name: Option<OsString>,
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     test_failpoint: Option<SplitTestFailpoint>,
 }
 
@@ -362,6 +362,15 @@ impl SplitPlan<'_> {
     /// Returns the inspection-only snapshot associated with this plan.
     pub const fn snapshot(&self) -> &SplitPlanSnapshot {
         &self.snapshot
+    }
+
+    /// Configures a debug build's direct FAT32 plan to report an archive attribute read failure.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn inject_archive_attribute_read_failure_for_test(&mut self) {
+        if self.state.publication_kind == SplitPublicationKind::Fat32Provisional {
+            self.state.test_failpoint = Some(SplitTestFailpoint::DirectFailArchiveAttributeRead);
+        }
     }
 }
 
@@ -900,14 +909,24 @@ fn plan_split_native<'a>(
             publication_kind,
             fat32_mount_identity,
             direct_journal_name: None,
-            #[cfg(test)]
-            test_failpoint: failpoint,
+            #[cfg(any(test, debug_assertions))]
+            test_failpoint: {
+                #[cfg(test)]
+                {
+                    failpoint
+                }
+                #[cfg(not(test))]
+                {
+                    None
+                }
+            },
         },
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, debug_assertions))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitTestFailpoint {
     MutateSourceAfterRecognition,
