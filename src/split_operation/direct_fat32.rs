@@ -322,6 +322,12 @@ struct DirectDestinationLock {
     receipt_directory_identity: FileIdentity,
 }
 
+#[derive(Clone, Copy)]
+enum DestinationLockNamespacePolicy {
+    CreateMissing,
+    ExistingOnly,
+}
+
 impl Drop for DirectDestinationLock {
     fn drop(&mut self) {
         let _ = FileExt::unlock(&self.file);
@@ -343,18 +349,6 @@ impl Drop for DirectReceiptLock {
     }
 }
 
-fn direct_destination_lock_namespace_exists(
-    parent_path: &Path,
-) -> Result<bool, OperationFailureCode> {
-    let lock_path = parent_path.join(super::SPLIT_LOCK_DIRECTORY_NAME);
-    match fs::symlink_metadata(lock_path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(true),
-        Ok(_) => Err(OperationFailureCode::UnsafePath),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(OperationFailureCode::PublicationUncertain),
-    }
-}
-
 fn acquire_direct_destination_lock(
     parent: &File,
     parent_identity: FileIdentity,
@@ -362,6 +356,27 @@ fn acquire_direct_destination_lock(
     destination_name: &OsStr,
     session: &OperationSession,
 ) -> Result<DirectDestinationLock, OperationFailureCode> {
+    acquire_direct_destination_lock_with_policy(
+        parent,
+        parent_identity,
+        parent_path,
+        destination_name,
+        session,
+        DestinationLockNamespacePolicy::CreateMissing,
+    )?
+    .ok_or(OperationFailureCode::PublicationUncertain)
+}
+
+/// Opens one destination lock while applying the caller's namespace policy.
+/// The occupied-Skip path uses `ExistingOnly`, which never creates entries.
+fn acquire_direct_destination_lock_with_policy(
+    parent: &File,
+    parent_identity: FileIdentity,
+    parent_path: &Path,
+    destination_name: &OsStr,
+    session: &OperationSession,
+    namespace_policy: DestinationLockNamespacePolicy,
+) -> Result<Option<DirectDestinationLock>, OperationFailureCode> {
     let name = destination_name.to_os_string();
     let parent_path_identity = crate::file_identity::path_identity(parent_path);
     if handle_identity(parent) != Some(parent_identity)
@@ -373,8 +388,11 @@ fn acquire_direct_destination_lock(
     }
 
     let directory_name = OsStr::new(super::SPLIT_LOCK_DIRECTORY_NAME);
-    let directory = open_or_create_directory_at(parent, parent_path, directory_name)
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let Some(directory) =
+        open_destination_lock_directory(parent, parent_path, directory_name, namespace_policy)?
+    else {
+        return Ok(None);
+    };
     let directory_identity =
         handle_identity(&directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
     if crate::file_identity::path_identity(&parent_path.join(directory_name))
@@ -384,12 +402,15 @@ fn acquire_direct_destination_lock(
     }
 
     let receipt_directory_name = OsStr::new(super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME);
-    let receipt_directory = open_or_create_directory_at(
+    let Some(receipt_directory) = open_destination_lock_directory(
         &directory,
         &parent_path.join(directory_name),
         receipt_directory_name,
-    )
-    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        namespace_policy,
+    )?
+    else {
+        return Ok(None);
+    };
     let receipt_directory_identity =
         handle_identity(&receipt_directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
     if crate::file_identity::path_identity(
@@ -418,8 +439,15 @@ fn acquire_direct_destination_lock(
         Err(_) => return Err(OperationFailureCode::UnsafePath),
     }
 
-    let file = open_or_create_lock_file(&directory, &parent_path.join(directory_name), &name)
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let Some(file) = open_destination_lock_file(
+        &directory,
+        &parent_path.join(directory_name),
+        &name,
+        namespace_policy,
+    )?
+    else {
+        return Ok(None);
+    };
     let metadata = file
         .metadata()
         .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
@@ -454,7 +482,72 @@ fn acquire_direct_destination_lock(
     };
     lock.validate(parent, parent_identity, parent_path)?;
     check_cancelled(session)?;
-    Ok(lock)
+    Ok(Some(lock))
+}
+
+/// Opens an existing destination lock for an occupied Skip. If the lock
+/// namespace, receipt-lock directory, or destination entry is missing, this
+/// helper returns without creating any of them.
+fn try_acquire_existing_direct_destination_lock(
+    parent: &File,
+    parent_identity: FileIdentity,
+    parent_path: &Path,
+    destination_name: &OsStr,
+    session: &OperationSession,
+) -> Result<Option<DirectDestinationLock>, OperationFailureCode> {
+    acquire_direct_destination_lock_with_policy(
+        parent,
+        parent_identity,
+        parent_path,
+        destination_name,
+        session,
+        DestinationLockNamespacePolicy::ExistingOnly,
+    )
+}
+
+fn open_destination_lock_directory(
+    parent: &File,
+    parent_path: &Path,
+    name: &OsStr,
+    namespace_policy: DestinationLockNamespacePolicy,
+) -> Result<Option<File>, OperationFailureCode> {
+    match namespace_policy {
+        DestinationLockNamespacePolicy::CreateMissing => {
+            open_or_create_directory_at(parent, parent_path, name)
+                .map(Some)
+                .map_err(|_| OperationFailureCode::PublicationUncertain)
+        }
+        DestinationLockNamespacePolicy::ExistingOnly => {
+            let path = parent_path.join(name);
+            match open_directory_at(parent, name, &path) {
+                Ok(directory) => Ok(Some(directory)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(OperationFailureCode::PublicationUncertain),
+            }
+        }
+    }
+}
+
+fn open_destination_lock_file(
+    directory: &File,
+    directory_path: &Path,
+    name: &OsStr,
+    namespace_policy: DestinationLockNamespacePolicy,
+) -> Result<Option<File>, OperationFailureCode> {
+    match namespace_policy {
+        DestinationLockNamespacePolicy::CreateMissing => {
+            open_or_create_lock_file(directory, directory_path, name)
+                .map(Some)
+                .map_err(|_| OperationFailureCode::DestinationUnavailable)
+        }
+        DestinationLockNamespacePolicy::ExistingOnly => {
+            match open_writable_file_child(directory, directory_path, name) {
+                Ok(file) => Ok(Some(file)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(OperationFailureCode::DestinationUnavailable),
+            }
+        }
+    }
 }
 
 /// Recognizes lock contention reported by the platform locking API.
@@ -1059,24 +1152,16 @@ fn execute_transaction(
         && state.skipped
         && snapshot.conflict_policy == super::ConflictPolicy::Skip
     {
-        // An occupied bundle stays unchanged on Skip. Follow normal locking if the
-        // coordination namespace exists; an untouched parent gets no new lock entries.
-        let mut destination_lock = if direct_destination_lock_namespace_exists(parent_path)
-            .map_err(|code| failure(code, false))?
-        {
-            Some(
-                acquire_direct_destination_lock(
-                    &state.destination_parent,
-                    state.destination_parent_identity,
-                    parent_path,
-                    bundle_name,
-                    session,
-                )
-                .map_err(|code| failure(code, false))?,
-            )
-        } else {
-            None
-        };
+        // An occupied bundle stays unchanged on Skip. Acquire a cooperating
+        // writer's lock only when the complete lock entry already exists.
+        let mut destination_lock = try_acquire_existing_direct_destination_lock(
+            &state.destination_parent,
+            state.destination_parent_identity,
+            parent_path,
+            bundle_name,
+            session,
+        )
+        .map_err(|code| failure(code, false))?;
         let mut selected_manifest =
             super::qualified_split_manifest(snapshot, state.trust_store, cancellation)
                 .ok_or_else(|| failure(OperationFailureCode::DestinationConflict, false))?;
@@ -1085,20 +1170,17 @@ fn execute_transaction(
             .map_err(|code| failure(code, state.direct_journal_name.is_some()))?;
         // Writers reject an occupied destination, and FAT32 replacement is unsupported.
         // A lock namespace that appears after the rescan cannot turn this Skip into a write.
-        if destination_lock.is_none()
-            && direct_destination_lock_namespace_exists(parent_path)
-                .map_err(|code| failure(code, false))?
-        {
-            destination_lock = Some(
-                acquire_direct_destination_lock(
-                    &state.destination_parent,
-                    state.destination_parent_identity,
-                    parent_path,
-                    bundle_name,
-                    session,
-                )
-                .map_err(|code| failure(code, false))?,
-            );
+        if destination_lock.is_none() {
+            destination_lock = try_acquire_existing_direct_destination_lock(
+                &state.destination_parent,
+                state.destination_parent_identity,
+                parent_path,
+                bundle_name,
+                session,
+            )
+            .map_err(|code| failure(code, false))?;
+        }
+        if destination_lock.is_some() {
             validate_direct_skip_state(state, snapshot, mount, destination_lock.as_ref(), session)
                 .map_err(|code| failure(code, state.direct_journal_name.is_some()))?;
             selected_manifest =
@@ -1479,8 +1561,13 @@ fn execute_transaction(
             if count == 0 {
                 return Err(retain_failure(OperationFailureCode::SourceChanged));
             }
-            part.write_all(&buffer[..count])
-                .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+            write_direct_segment_chunk(
+                &mut part,
+                &buffer[..count],
+                #[cfg(test)]
+                state.test_failpoint,
+            )
+            .map_err(|error| retain_failure(direct_write_failure(&error)))?;
             part_hasher.update(&buffer[..count]);
             source_hasher.update(&buffer[..count]);
             remaining -= count as u64;
@@ -1488,6 +1575,26 @@ fn execute_transaction(
                 .checked_add(count as u64)
                 .ok_or_else(|| retain_failure(OperationFailureCode::SplitSourceSizeUnsupported))?;
             session.record_progress(total_written);
+        }
+        #[cfg(test)]
+        if index == 0
+            && state.test_failpoint
+                == Some(super::SplitTestFailpoint::DirectCorruptSegmentBeforeReadback)
+            && length > 0
+        {
+            let mut corruptible =
+                open_writable_file_child(&canonical, canonical_path, OsStr::new(&name))
+                    .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+            corruptible
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| {
+                    let mut byte = [0_u8; 1];
+                    corruptible.read_exact(&mut byte)?;
+                    corruptible.seek(SeekFrom::Start(0))?;
+                    byte[0] ^= 0xff;
+                    corruptible.write_all(&byte)
+                })
+                .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
         }
         mount
             .verify_child(&canonical, canonical_path)
@@ -1575,6 +1682,12 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
     #[cfg(test)]
+    direct_test_request_cancellation(
+        state,
+        session,
+        super::SplitTestFailpoint::DirectCancelAfterSegmentsSync,
+    );
+    #[cfg(test)]
     if direct_test_interruption_requested(
         state,
         super::SplitTestFailpoint::DirectInterruptionAfterSegmentsSync,
@@ -1606,7 +1719,7 @@ fn execute_transaction(
         .map_err(&mut retain_failure)?;
     manifest_file
         .write_all(&manifest_bytes)
-        .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+        .map_err(|error| retain_failure(direct_write_failure(&error)))?;
     mount
         .verify_child(&bundle, bundle_path)
         .map_err(&mut retain_failure)?;
@@ -1633,11 +1746,21 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
     #[cfg(test)]
+    direct_test_request_cancellation(
+        state,
+        session,
+        super::SplitTestFailpoint::DirectCancelAfterManifestSync,
+    );
+    #[cfg(test)]
     if direct_test_interruption_requested(
         state,
         super::SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync,
     ) {
         return Err(retain_failure(OperationFailureCode::PublicationFailed));
+    }
+    #[cfg(test)]
+    if state.test_failpoint == Some(super::SplitTestFailpoint::DirectProcessExitAfterManifestSync) {
+        std::process::exit(86);
     }
 
     verify_output_contents(
@@ -1693,7 +1816,11 @@ fn execute_transaction(
             .map_err(&mut retain_failure)?;
         #[cfg(test)]
         let finalization = match state.test_failpoint {
-            Some(super::SplitTestFailpoint::DirectFailArchiveAttributeRead) => Err(
+            Some(
+                super::SplitTestFailpoint::DirectFailArchiveAttributeRead
+                    | super::SplitTestFailpoint::DirectFailArchiveOutcomeJournalAppend
+                | super::SplitTestFailpoint::DirectFailArchiveAttributeReadAndFinalizationDirectorySync,
+            ) => Err(
                 crate::split_finalization::CancellableSplitFinalizationError::Finalization(
                     crate::split_finalization::SplitFinalizationError::for_qualification_test(
                         crate::split_finalization::SplitFinalizationErrorCode::AttributeReadFailed,
@@ -1756,21 +1883,52 @@ fn execute_transaction(
                 error,
             )) => {
                 let code = error.code();
-                journal
-                    .append(super::JournalPhase::Verified, |record| {
+                let attribute_only = archive_attribute_failure_is_non_integrity(
+                    code,
+                    error.manifest_consistency_verified(),
+                );
+                if attribute_only {
+                    use crate::split_finalization::{
+                        SplitArchiveAttributeStatus as Status, SplitFinalizationErrorCode as Code,
+                    };
+                    archive_attribute_status.set(Some(match code {
+                        Code::AttributeReadFailed => Status::AttributeReadFailed,
+                        Code::AttributeSetFailed => Status::AttributeSetFailed,
+                        Code::AttributeReadbackFailed => Status::AttributeReadbackFailed,
+                        Code::InvalidSplitSet | Code::DestinationChanged => {
+                            unreachable!("integrity failures are not attribute-only")
+                        }
+                    }));
+                }
+                #[cfg(test)]
+                let archive_outcome_result = if state.test_failpoint
+                    == Some(super::SplitTestFailpoint::DirectFailArchiveOutcomeJournalAppend)
+                {
+                    journal.append_with_file_sync_failure_for_test(
+                        super::JournalPhase::Verified,
+                        |record| {
+                            record.archive_outcome = Some(super::JournalArchiveOutcome::Failure(
+                                journal_archive_failure(code),
+                            ));
+                        },
+                    )
+                } else {
+                    journal.append(super::JournalPhase::Verified, |record| {
                         record.archive_outcome = Some(super::JournalArchiveOutcome::Failure(
                             journal_archive_failure(code),
                         ));
                     })
+                };
+                #[cfg(not(test))]
+                let archive_outcome_result =
+                    journal.append(super::JournalPhase::Verified, |record| {
+                        record.archive_outcome = Some(super::JournalArchiveOutcome::Failure(
+                            journal_archive_failure(code),
+                        ));
+                    });
+                archive_outcome_result
                     .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
-                if archive_attribute_failure_is_non_integrity(
-                    code,
-                    error.manifest_consistency_verified(),
-                ) {
-                    archive_attribute_status.set(Some(
-                        crate::split_finalization::SplitArchiveAttributeStatus::ExternalFinalizationRequired,
-                    ));
-                } else {
+                if !attribute_only {
                     return Err(retain_failure(archive_failure_code(code)));
                 }
             }
@@ -1791,6 +1949,12 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&bundle, bundle_path))
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+    #[cfg(test)]
+    direct_test_request_cancellation(
+        state,
+        session,
+        super::SplitTestFailpoint::DirectCancelAfterFinalizationSync,
+    );
     verify_output_contents(
         snapshot,
         state.source_sha256,
@@ -1808,6 +1972,12 @@ fn execute_transaction(
     )
     .map_err(&mut retain_failure)?;
     verify_source(state, cancellation).map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    direct_test_request_cancellation(
+        state,
+        session,
+        super::SplitTestFailpoint::DirectCancelBeforeReceiptCommitAdmission,
+    );
     check_cancelled(session).map_err(&mut retain_failure)?;
     #[cfg(test)]
     if direct_test_interruption_requested(
@@ -1830,6 +2000,12 @@ fn execute_transaction(
         session,
     )
     .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    direct_test_request_cancellation(
+        state,
+        session,
+        super::SplitTestFailpoint::DirectCancelAfterReceiptLockAcquisition,
+    );
     let previous_receipt = state
         .trust_store
         .lookup_for_recovery(&manifest_sha256, &cancellation_probe)
@@ -2441,6 +2617,20 @@ fn direct_test_interruption_requested(
     failpoint: super::SplitTestFailpoint,
 ) -> bool {
     state.test_failpoint == Some(failpoint)
+}
+
+#[cfg(test)]
+fn direct_test_request_cancellation(
+    state: &super::SplitPlanState<'_>,
+    session: &OperationSession,
+    failpoint: super::SplitTestFailpoint,
+) {
+    if direct_test_interruption_requested(state, failpoint) {
+        assert!(
+            session.cancel(),
+            "cancellation must precede receipt admission"
+        );
+    }
 }
 
 fn classify_existing_destination(
@@ -3528,6 +3718,11 @@ fn journal_archive_status(
         }
         Status::UnsupportedFilesystem => super::JournalArchiveStatus::UnsupportedFilesystem,
         Status::UnqualifiedPlatform => super::JournalArchiveStatus::UnqualifiedPlatform,
+        Status::AttributeReadFailed
+        | Status::AttributeSetFailed
+        | Status::AttributeReadbackFailed => {
+            unreachable!("attribute failures are stored as journal failures")
+        }
     }
 }
 
@@ -4276,6 +4471,76 @@ fn sync_direct_file(
     file.sync_all()
 }
 
+fn direct_write_failure(error: &io::Error) -> OperationFailureCode {
+    if error.kind() == io::ErrorKind::StorageFull {
+        OperationFailureCode::InsufficientStorage
+    } else {
+        OperationFailureCode::WriteFailed
+    }
+}
+
+fn write_direct_segment_chunk(
+    file: &mut File,
+    bytes: &[u8],
+    #[cfg(test)] failpoint: Option<super::SplitTestFailpoint>,
+) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some((max_chunk, fail_after)) = match failpoint {
+        Some(super::SplitTestFailpoint::DirectShortWrite) => Some((7, None)),
+        Some(super::SplitTestFailpoint::DirectFailSegmentCapacity) => Some((7, Some(31))),
+        _ => None,
+    } {
+        let mut writer = DirectTestShortWriter {
+            file,
+            max_chunk,
+            fail_after,
+            bytes_written: 0,
+        };
+        return writer.write_all(bytes);
+    }
+    file.write_all(bytes)
+}
+
+#[cfg(test)]
+struct DirectTestShortWriter<'a> {
+    file: &'a mut File,
+    max_chunk: usize,
+    fail_after: Option<usize>,
+    bytes_written: usize,
+}
+
+#[cfg(test)]
+impl Write for DirectTestShortWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self
+            .fail_after
+            .is_some_and(|limit| self.bytes_written >= limit)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "injected destination capacity exhaustion",
+            ));
+        }
+        let mut count = bytes.len().min(self.max_chunk);
+        if let Some(limit) = self.fail_after {
+            count = count.min(limit.saturating_sub(self.bytes_written));
+        }
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "injected destination capacity exhaustion",
+            ));
+        }
+        let written = self.file.write(&bytes[..count])?;
+        self.bytes_written += written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Syncs a direct-publication directory and rechecks its identity.
 /// Tests can inject an I/O error at this sync boundary.
 fn sync_direct_directory(
@@ -4285,7 +4550,13 @@ fn sync_direct_directory(
     #[cfg(test)] injected_failure: super::SplitTestFailpoint,
 ) -> io::Result<()> {
     #[cfg(test)]
-    if failpoint == Some(injected_failure) {
+    if failpoint == Some(injected_failure)
+        || (injected_failure == super::SplitTestFailpoint::DirectFailFinalizationDirectorySync
+            && failpoint
+                == Some(
+                    super::SplitTestFailpoint::DirectFailArchiveAttributeReadAndFinalizationDirectorySync,
+                ))
+    {
         return Err(io::Error::other(
             "injected direct publication directory sync error",
         ));
@@ -4545,6 +4816,7 @@ mod tests {
     #[cfg(windows)]
     use std::fs::File;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[cfg(windows)]
@@ -5344,6 +5616,11 @@ mod tests {
             .to_path_buf();
         let destination_parent = destination_root.path().join("destination");
         fs::create_dir_all(&destination_parent).unwrap();
+        let shared_lock_namespace =
+            destination_parent.join(super::super::SPLIT_LOCK_DIRECTORY_NAME);
+        let receipt_lock_namespace =
+            shared_lock_namespace.join(super::super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME);
+        fs::create_dir_all(&receipt_lock_namespace).unwrap();
         let destination_bundle = destination_parent.join("output.bundle");
         fs::create_dir_all(destination_bundle.join("game.nsp")).unwrap();
         fs::copy(
@@ -5366,6 +5643,32 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
+        let shared_lock_entries_before = fs::read_dir(&shared_lock_namespace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let receipt_lock_entries_before = fs::read_dir(&receipt_lock_namespace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shared_lock_entries_before.len(), 1);
+        assert_eq!(
+            shared_lock_entries_before[0].0,
+            std::ffi::OsStr::new(super::super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME)
+        );
+        assert!(receipt_lock_entries_before.is_empty());
         let mut plan = direct_test_plan(destination_root.path(), source_bytes, &trust);
         plan.state.destination_identity = crate::file_identity::path_identity(&destination_bundle);
         plan.snapshot.conflict_policy = super::super::ConflictPolicy::Skip;
@@ -5384,13 +5687,32 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
+        let shared_lock_entries_after = fs::read_dir(&shared_lock_namespace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let receipt_lock_entries_after = fs::read_dir(&receipt_lock_namespace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
         assert_eq!(entries_after, entries_before);
-        assert_eq!(entries_before.len(), 1);
-        assert!(
-            !destination_parent
-                .join(super::super::SPLIT_LOCK_DIRECTORY_NAME)
-                .exists()
-        );
+        assert_eq!(entries_before.len(), 2);
+        assert_eq!(shared_lock_entries_after, shared_lock_entries_before);
+        assert_eq!(receipt_lock_entries_after, receipt_lock_entries_before);
+        assert!(!shared_lock_namespace.join("output.bundle").exists());
+        assert!(!direct_journal_path(&destination_parent).exists());
         assert_eq!(
             fs::read(destination_bundle.join("game.nsp/00")).unwrap(),
             source_bytes
@@ -5515,6 +5837,20 @@ mod tests {
             destination_bundle.join("game.nsp.nscb-split.json"),
         )
         .unwrap();
+        let shared_lock_namespace =
+            destination_parent.join(super::super::SPLIT_LOCK_DIRECTORY_NAME);
+        fs::create_dir(&shared_lock_namespace).unwrap();
+        fs::write(shared_lock_namespace.join("other.bundle"), []).unwrap();
+        let lock_entries_before = fs::read_dir(&shared_lock_namespace)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
         let entries_before = fs::read_dir(&destination_parent)
             .unwrap()
             .map(|entry| {
@@ -5562,9 +5898,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             entries_before
         );
+        assert_eq!(
+            fs::read_dir(&shared_lock_namespace)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    (
+                        path.file_name().unwrap().to_os_string(),
+                        crate::file_identity::path_identity(&path),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            lock_entries_before
+        );
+        assert!(!shared_lock_namespace.join("output.bundle").exists());
         assert!(
-            !destination_parent
-                .join(super::super::SPLIT_LOCK_DIRECTORY_NAME)
+            !shared_lock_namespace
+                .join(super::super::SPLIT_RECEIPT_LOCK_DIRECTORY_NAME)
                 .exists()
         );
         assert!(!direct_journal_path(&destination_parent).exists());
@@ -6977,6 +7327,88 @@ mod tests {
     }
 
     #[test]
+    fn direct_writer_completes_when_destination_returns_short_positive_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = (0..97_u8).collect::<Vec<_>>();
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(&source_bytes));
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let result = super::execute(
+            direct_test_plan_with_failpoint(
+                root.path(),
+                &source_bytes,
+                &trust,
+                Some(SplitTestFailpoint::DirectShortWrite),
+            ),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(result.failure(), None, "{result:?}");
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            fs::read(root.path().join("destination/output.bundle/game.nsp/00")).unwrap(),
+            source_bytes
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_some());
+    }
+
+    #[test]
+    fn direct_capacity_exhaustion_and_readback_mismatch_preserve_unqualified_output() {
+        let source_bytes = b"a short synthetic stream large enough for a partial write";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        for (failpoint, expected_failure) in [
+            (
+                SplitTestFailpoint::DirectFailSegmentCapacity,
+                OperationFailureCode::InsufficientStorage,
+            ),
+            (
+                SplitTestFailpoint::DirectCorruptSegmentBeforeReadback,
+                OperationFailureCode::ValidationFailed,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let result = super::execute(
+                direct_test_plan_with_failpoint(root.path(), source_bytes, &trust, Some(failpoint)),
+                &OperationSession::new(),
+                None,
+            );
+            let destination_parent = root.path().join("destination");
+            let bundle = destination_parent.join("output.bundle");
+            let segment = bundle.join("game.nsp/00");
+
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(expected_failure),
+                "{failpoint:?}: {result:?}"
+            );
+            assert_eq!(
+                result.split_publication_state(),
+                Some(SplitPublicationState::VisibleIncomplete)
+            );
+            assert_eq!(
+                result.split_receipt_commit_state(),
+                Some(SplitReceiptCommitState::NotAttempted)
+            );
+            assert!(segment.is_file());
+            assert!(!bundle.join("game.nsp.nscb-split.json").exists());
+            assert!(
+                result
+                    .artifacts()
+                    .iter()
+                    .any(|artifact| artifact.retained())
+            );
+            assert!(result.retained_storage_bytes().is_some());
+            assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+            if failpoint == SplitTestFailpoint::DirectFailSegmentCapacity {
+                assert_eq!(fs::metadata(segment).unwrap().len(), 31);
+            } else {
+                assert_ne!(fs::read(segment).unwrap(), source_bytes);
+            }
+        }
+    }
+
+    #[test]
     fn direct_injected_sync_errors_preserve_unqualified_output_without_issuing_receipts() {
         let source_bytes = b"source-backed direct publication";
         let manifest_bytes = direct_test_manifest(source_bytes);
@@ -7464,18 +7896,21 @@ mod tests {
 
     #[test]
     fn attribute_only_finalization_failures_continue_after_verified_sync() {
-        for (failpoint, expected_failure) in [
+        for (failpoint, expected_failure, expected_status) in [
             (
                 SplitTestFailpoint::DirectFailArchiveAttributeRead,
                 super::super::JournalArchiveFailure::AttributeReadFailed,
+                "attribute_read_failed",
             ),
             (
                 SplitTestFailpoint::DirectFailArchiveAttributeSet,
                 super::super::JournalArchiveFailure::AttributeSetFailed,
+                "attribute_set_failed",
             ),
             (
                 SplitTestFailpoint::DirectFailArchiveAttributeReadback,
                 super::super::JournalArchiveFailure::AttributeReadbackFailed,
+                "attribute_readback_failed",
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
@@ -7491,12 +7926,12 @@ mod tests {
 
             assert_eq!(result.failure(), None, "{result:?}");
             assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+            let archive_status = result.split_archive_attribute_status().unwrap();
+            assert_eq!(archive_status.as_str(), expected_status);
+            let result_json = serde_json::to_value(&result).unwrap();
             assert_eq!(
-                result.split_archive_attribute_status(),
-                Some(
-                    crate::split_finalization::SplitArchiveAttributeStatus::
-                        ExternalFinalizationRequired
-                )
+                result_json["split_archive_attribute_status"].as_str(),
+                Some(expected_status)
             );
             assert_eq!(
                 result.split_publication_state(),
@@ -7523,6 +7958,118 @@ mod tests {
                 super::super::JournalReceiptConfirmation::CurrentAttempt
             );
         }
+    }
+
+    #[test]
+    fn attribute_failure_and_required_sync_failure_remain_distinguishable() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"attribute and required sync failures remain observable";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let result = super::execute(
+            direct_test_plan_with_failpoint(
+                root.path(),
+                source_bytes,
+                &trust,
+                Some(
+                    SplitTestFailpoint::DirectFailArchiveAttributeReadAndFinalizationDirectorySync,
+                ),
+            ),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(
+            result
+                .split_archive_attribute_status()
+                .map(|status| status.as_str()),
+            Some("attribute_read_failed")
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["split_archive_attribute_status"],
+            "attribute_read_failed"
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert!(
+            result
+                .artifacts()
+                .iter()
+                .any(|artifact| artifact.retained())
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+
+        let journal_bytes =
+            fs::read(direct_journal_path(&root.path().join("destination"))).unwrap();
+        let last_record = journal_bytes
+            .split(|byte| *byte == b'\n')
+            .rfind(|line| !line.is_empty())
+            .unwrap();
+        let journal: super::super::JournalRecord = serde_json::from_slice(last_record).unwrap();
+        assert_eq!(
+            journal.archive_outcome,
+            Some(super::super::JournalArchiveOutcome::Failure(
+                super::super::JournalArchiveFailure::AttributeReadFailed
+            ))
+        );
+    }
+
+    #[test]
+    fn observed_archive_attribute_failure_survives_journal_append_uncertainty() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"archive failure remains visible when journal confirmation fails";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        let result = super::execute(
+            direct_test_plan_with_failpoint(
+                root.path(),
+                source_bytes,
+                &trust,
+                Some(SplitTestFailpoint::DirectFailArchiveOutcomeJournalAppend),
+            ),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert_eq!(
+            result
+                .split_archive_attribute_status()
+                .map(|status| status.as_str()),
+            Some("attribute_read_failed")
+        );
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["split_archive_attribute_status"],
+            "attribute_read_failed"
+        );
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::NotAttempted)
+        );
+        assert_eq!(
+            result.split_publication_state(),
+            Some(SplitPublicationState::CompleteUnreceipted)
+        );
+        assert!(
+            result
+                .artifacts()
+                .iter()
+                .any(|artifact| artifact.retained())
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
     }
 
     #[test]
@@ -7580,6 +8127,181 @@ mod tests {
         );
         assert!(journal_path.exists());
         assert!(destination_parent.join("output.bundle").exists());
+    }
+
+    const DIRECT_PROCESS_LOSS_ROOT: &str = "NSCB_TEST_DIRECT_PROCESS_LOSS_ROOT";
+
+    #[test]
+    fn direct_process_loss_child_exits_after_manifest_sync() {
+        let Some(root) = std::env::var_os(DIRECT_PROCESS_LOSS_ROOT) else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let source_bytes = b"process loss preserves the synced provisional publication";
+        let trust = LocalSplitTrustStore::new(root.join("state"));
+        let plan = direct_test_plan_with_failpoint(
+            &root,
+            source_bytes,
+            &trust,
+            Some(SplitTestFailpoint::DirectProcessExitAfterManifestSync),
+        );
+
+        let _ = super::execute(plan, &OperationSession::new(), None);
+        panic!("the child must exit at the durable manifest boundary");
+    }
+
+    #[test]
+    fn direct_process_loss_preserves_entries_on_the_next_production_execution() {
+        let root = tempfile::tempdir().unwrap();
+        let source_bytes = b"process loss preserves the synced provisional publication";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "split_operation::direct_fat32::tests::direct_process_loss_child_exits_after_manifest_sync",
+                "--nocapture",
+            ])
+            .env(DIRECT_PROCESS_LOSS_ROOT, root.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(86),
+            "child output: {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+
+        let destination_parent = root.path().join("destination");
+        let bundle = destination_parent.join("output.bundle");
+        let paths = [
+            direct_journal_path(&destination_parent),
+            bundle.clone(),
+            bundle.join("game.nsp"),
+            bundle.join("game.nsp/00"),
+            bundle.join("game.nsp.nscb-split.json"),
+        ];
+        let before = paths
+            .iter()
+            .map(|path| {
+                (
+                    crate::file_identity::path_identity(path),
+                    fs::symlink_metadata(path)
+                        .ok()
+                        .map(|metadata| metadata.len()),
+                    path.is_file().then(|| fs::read(path).unwrap()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(paths.iter().all(|path| path.exists()));
+        let trust = LocalSplitTrustStore::new(root.path().join("state"));
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+
+        let result = super::execute(
+            direct_test_plan(root.path(), source_bytes, &trust),
+            &OperationSession::new(),
+            None,
+        );
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+        assert!(
+            result
+                .artifacts()
+                .iter()
+                .any(|artifact| artifact.retained())
+        );
+        assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+        for (path, (identity, length, bytes)) in paths.iter().zip(before) {
+            assert_eq!(
+                crate::file_identity::path_identity(path),
+                identity,
+                "{path:?}"
+            );
+            assert_eq!(
+                fs::symlink_metadata(path)
+                    .ok()
+                    .map(|metadata| metadata.len()),
+                length,
+                "{path:?}"
+            );
+            if let Some(bytes) = bytes {
+                assert_eq!(fs::read(path).unwrap(), bytes, "{path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_session_cancellation_is_accepted_before_receipt_admission() {
+        let source_bytes = b"cancellation before receipt admission retains direct output";
+        let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+        let cases = [
+            (
+                SplitTestFailpoint::DirectCancelAfterSegmentsSync,
+                false,
+                SplitPublicationState::VisibleIncomplete,
+            ),
+            (
+                SplitTestFailpoint::DirectCancelAfterManifestSync,
+                true,
+                SplitPublicationState::VisibleIncomplete,
+            ),
+            (
+                SplitTestFailpoint::DirectCancelAfterFinalizationSync,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+            (
+                SplitTestFailpoint::DirectCancelBeforeReceiptCommitAdmission,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+            (
+                SplitTestFailpoint::DirectCancelAfterReceiptLockAcquisition,
+                true,
+                SplitPublicationState::CompleteUnreceipted,
+            ),
+        ];
+
+        for (failpoint, manifest_visible, publication_state) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let session = OperationSession::new();
+            let result = super::execute(
+                direct_test_plan_with_failpoint(root.path(), source_bytes, &trust, Some(failpoint)),
+                &session,
+                None,
+            );
+            let bundle = root.path().join("destination/output.bundle");
+
+            assert_eq!(result.state(), crate::JobState::Cancelled, "{failpoint:?}");
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(OperationFailureCode::Cancelled),
+                "{failpoint:?}: {result:?}"
+            );
+            assert_eq!(
+                result.split_receipt_commit_state(),
+                Some(SplitReceiptCommitState::NotAttempted),
+                "{failpoint:?}"
+            );
+            assert_eq!(result.split_publication_state(), Some(publication_state));
+            assert!(bundle.join("game.nsp/00").is_file());
+            assert_eq!(
+                bundle.join("game.nsp.nscb-split.json").is_file(),
+                manifest_visible,
+                "{failpoint:?}"
+            );
+            assert!(
+                result
+                    .artifacts()
+                    .iter()
+                    .any(|artifact| artifact.retained())
+            );
+            assert!(result.retained_storage_bytes().is_some());
+            assert!(trust.lookup(&manifest_sha256).unwrap().is_none());
+        }
     }
 
     #[test]

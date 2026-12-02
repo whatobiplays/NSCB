@@ -946,7 +946,13 @@ enum SplitTestFailpoint {
     DirectInterruptionAfterSegmentsSync,
     DirectInterruptionAfterManifestEntrySync,
     DirectInterruptionAfterManifestVerification,
+    DirectProcessExitAfterManifestSync,
     DirectInterruptionBeforeReceiptAdmission,
+    DirectCancelAfterSegmentsSync,
+    DirectCancelAfterManifestSync,
+    DirectCancelAfterFinalizationSync,
+    DirectCancelAfterReceiptLockAcquisition,
+    DirectCancelBeforeReceiptCommitAdmission,
     DirectInterruptionAfterReceiptCommitStarted,
     DirectCancelAfterReceiptCommitAdmission,
     DirectFailJournalFileSync,
@@ -956,10 +962,15 @@ enum SplitTestFailpoint {
     DirectFailManifestFileSync,
     DirectFailManifestDirectorySync,
     DirectFailFinalizationDirectorySync,
+    DirectFailArchiveAttributeReadAndFinalizationDirectorySync,
+    DirectShortWrite,
+    DirectFailSegmentCapacity,
+    DirectCorruptSegmentBeforeReadback,
     DirectFailArchiveAttributeRead,
     DirectFailArchiveAttributeSet,
     DirectFailArchiveAttributeReadback,
     DirectFailArchiveIntegrity,
+    DirectFailArchiveOutcomeJournalAppend,
     DirectCancelBeforeExistingBundleCompletion,
     DirectCancelBeforeExistingReceiptCompletion,
     DirectCancelAfterExistingReceiptJournalCompletion,
@@ -3111,7 +3122,13 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectInterruptionAfterSegmentsSync
             | SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync
             | SplitTestFailpoint::DirectInterruptionAfterManifestVerification
+            | SplitTestFailpoint::DirectProcessExitAfterManifestSync
             | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
+            | SplitTestFailpoint::DirectCancelAfterSegmentsSync
+            | SplitTestFailpoint::DirectCancelAfterManifestSync
+            | SplitTestFailpoint::DirectCancelAfterFinalizationSync
+            | SplitTestFailpoint::DirectCancelAfterReceiptLockAcquisition
+            | SplitTestFailpoint::DirectCancelBeforeReceiptCommitAdmission
             | SplitTestFailpoint::DirectInterruptionAfterReceiptCommitStarted
             | SplitTestFailpoint::DirectCancelAfterReceiptCommitAdmission
             | SplitTestFailpoint::DirectFailJournalFileSync
@@ -3121,10 +3138,15 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectFailManifestFileSync
             | SplitTestFailpoint::DirectFailManifestDirectorySync
             | SplitTestFailpoint::DirectFailFinalizationDirectorySync
+            | SplitTestFailpoint::DirectFailArchiveAttributeReadAndFinalizationDirectorySync
+            | SplitTestFailpoint::DirectShortWrite
+            | SplitTestFailpoint::DirectFailSegmentCapacity
+            | SplitTestFailpoint::DirectCorruptSegmentBeforeReadback
             | SplitTestFailpoint::DirectFailArchiveAttributeRead
             | SplitTestFailpoint::DirectFailArchiveAttributeSet
             | SplitTestFailpoint::DirectFailArchiveAttributeReadback
             | SplitTestFailpoint::DirectFailArchiveIntegrity
+            | SplitTestFailpoint::DirectFailArchiveOutcomeJournalAppend
             | SplitTestFailpoint::DirectCancelBeforeExistingBundleCompletion
             | SplitTestFailpoint::DirectCancelBeforeExistingReceiptCompletion
             | SplitTestFailpoint::DirectCancelAfterExistingReceiptJournalCompletion

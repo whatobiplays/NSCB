@@ -777,6 +777,10 @@ pub enum SplitReceiptAttribution {
 }
 
 /// The result of executing one immutable operation plan.
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct OperationResult {
     state: JobState,
@@ -785,8 +789,11 @@ pub struct OperationResult {
     cleanup_warning: Option<OperationFailure>,
     milestones: Vec<OperationMilestone>,
     cleanup_artifact_retained: bool,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "is_false")]
     retained_storage_unknown: bool,
+    /// Retained bytes derived from this result's immutable artifact inventory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_storage_bytes: Option<u64>,
     artifacts: Vec<OperationArtifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_output: Option<SplitOutputPaths>,
@@ -853,6 +860,11 @@ impl OperationResult {
         &self.artifacts
     }
 
+    /// Returns true when the retained byte count cannot be established.
+    pub const fn retained_storage_unknown(&self) -> bool {
+        self.retained_storage_unknown
+    }
+
     /// Returns the outer bundle and inner canonical Split paths for Split jobs.
     pub const fn split_output_paths(&self) -> Option<&SplitOutputPaths> {
         self.split_output.as_ref()
@@ -911,7 +923,7 @@ impl OperationResult {
         if cleanup_artifact_retained {
             milestones.push(OperationMilestone::CleanupIncomplete);
         }
-        Self {
+        let result = Self {
             state: JobState::Succeeded,
             outcome: Some(outcome),
             failure: None,
@@ -920,13 +932,15 @@ impl OperationResult {
             milestones,
             cleanup_artifact_retained,
             retained_storage_unknown,
+            retained_storage_bytes: None,
             artifacts,
             split_output: Some(output),
             split_receipt_commit: Some(receipt_commit),
             split_publication_state: None,
             split_receipt_attribution: None,
             split_archive_attribute_status: None,
-        }
+        };
+        result.with_retained_storage_summary()
     }
 
     pub(crate) fn split_failure(
@@ -948,7 +962,7 @@ impl OperationResult {
         if cleanup_artifact_retained {
             milestones.push(OperationMilestone::CleanupIncomplete);
         }
-        Self {
+        let result = Self {
             state,
             outcome: None,
             failure: Some(OperationFailure::new(code)),
@@ -957,13 +971,15 @@ impl OperationResult {
             milestones,
             cleanup_artifact_retained,
             retained_storage_unknown,
+            retained_storage_bytes: None,
             artifacts,
             split_output: Some(output),
             split_receipt_commit: Some(receipt_commit),
             split_publication_state: None,
             split_receipt_attribution: None,
             split_archive_attribute_status: None,
-        }
+        };
+        result.with_retained_storage_summary()
     }
 
     /// Returns the known bytes retained beyond the published destination.
@@ -980,9 +996,38 @@ impl OperationResult {
     /// path-linked competitor alias that has a complete alias identity and
     /// digest but does not match the competitor observed before linking.
     pub fn retained_storage_bytes(&self) -> Option<u64> {
+        self.retained_storage_bytes
+    }
+
+    fn with_retained_storage_summary(mut self) -> Self {
+        let retained_storage_bytes = self.calculate_retained_storage_bytes();
+        self.retained_storage_unknown |= retained_storage_bytes.is_none();
+        self.retained_storage_bytes = retained_storage_bytes;
+        self
+    }
+
+    fn calculate_retained_storage_bytes(&self) -> Option<u64> {
         if self.retained_storage_unknown
             || self.cleanup_artifact_retained && self.artifacts.is_empty()
         {
+            return None;
+        }
+        let retained_child_parents = self
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.retained)
+            .filter_map(|artifact| artifact.parent_artifact_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        if self.artifacts.iter().any(|artifact| {
+            artifact.retained
+                && matches!(
+                    artifact.role,
+                    OperationArtifactRole::WorkspaceDirectory
+                        | OperationArtifactRole::PrivateStagingDirectory
+                        | OperationArtifactRole::ProvisionalDestination
+                )
+                && !retained_child_parents.contains(&artifact.artifact_id)
+        }) {
             return None;
         }
         let mut identities = std::collections::BTreeSet::new();
@@ -1039,7 +1084,8 @@ mod incomplete_retained_storage_tests {
             )),
             milestones: Vec::new(),
             cleanup_artifact_retained: true,
-            retained_storage_unknown: true,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
             artifacts: vec![OperationArtifact {
                 artifact_id: 1,
                 parent_artifact_id: None,
@@ -1066,9 +1112,149 @@ mod incomplete_retained_storage_tests {
             split_publication_state: None,
             split_receipt_attribution: None,
             split_archive_attribute_status: None,
-        };
+        }
+        .with_retained_storage_summary();
 
         assert_eq!(result.retained_storage_bytes(), None);
+        assert!(result.retained_storage_unknown());
+        assert!(
+            serde_json::to_value(&result)
+                .unwrap()
+                .get("retained_storage_bytes")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_unknown"],
+            true
+        );
+    }
+
+    #[test]
+    fn retained_storage_is_unknown_when_cleanup_has_no_artifact_inventory() {
+        let result =
+            super::failed_result(Vec::new(), OperationFailureCode::PublicationUncertain, true);
+
+        assert_eq!(result.retained_storage_bytes(), None);
+        assert!(result.retained_storage_unknown());
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_unknown"],
+            true
+        );
+    }
+
+    #[test]
+    fn unknown_retained_storage_is_serialized_when_present() {
+        let mut result = OperationResult {
+            state: JobState::Failed,
+            outcome: None,
+            failure: Some(OperationFailure::new(
+                OperationFailureCode::PublicationUncertain,
+            )),
+            cleanup_warning: None,
+            milestones: Vec::new(),
+            cleanup_artifact_retained: true,
+            retained_storage_unknown: true,
+            retained_storage_bytes: None,
+            artifacts: Vec::new(),
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: Some(
+                crate::split_finalization::SplitArchiveAttributeStatus::AttributeReadFailed,
+            ),
+        };
+
+        let document = serde_json::to_value(&result).unwrap();
+        assert_eq!(document["retained_storage_unknown"], true);
+        assert_eq!(
+            document["split_archive_attribute_status"],
+            "attribute_read_failed"
+        );
+        assert!(result.retained_storage_unknown());
+
+        result.retained_storage_unknown = false;
+        assert!(
+            serde_json::to_value(result)
+                .unwrap()
+                .get("retained_storage_unknown")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn known_retained_storage_bytes_are_serialized_for_history() {
+        let result = OperationResult {
+            state: JobState::Failed,
+            outcome: None,
+            failure: Some(OperationFailure::new(
+                OperationFailureCode::PublicationUncertain,
+            )),
+            cleanup_warning: Some(OperationFailure::new(
+                OperationFailureCode::CleanupIncomplete,
+            )),
+            milestones: Vec::new(),
+            cleanup_artifact_retained: true,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
+            artifacts: vec![
+                OperationArtifact {
+                    artifact_id: 1,
+                    parent_artifact_id: None,
+                    relative_name: std::path::PathBuf::from("staging"),
+                    parent_device: Some(1),
+                    parent_inode: Some(2),
+                    parent_identity_matches: Some(true),
+                    role: OperationArtifactRole::PrivateStagingDirectory,
+                    path: std::path::PathBuf::from("/private/staging"),
+                    device: Some(1),
+                    inode: Some(3),
+                    length: None,
+                    sha256: None,
+                    recorded_length: None,
+                    recorded_sha256: None,
+                    path_identity_matches: Some(true),
+                    path_device: Some(1),
+                    path_inode: Some(3),
+                    path_length: None,
+                    retained: true,
+                },
+                OperationArtifact {
+                    artifact_id: 2,
+                    parent_artifact_id: Some(1),
+                    relative_name: std::path::PathBuf::from("segment"),
+                    parent_device: Some(1),
+                    parent_inode: Some(3),
+                    parent_identity_matches: Some(true),
+                    role: OperationArtifactRole::StagedOutput,
+                    path: std::path::PathBuf::from("/private/staging/segment"),
+                    device: Some(1),
+                    inode: Some(4),
+                    length: Some(41),
+                    sha256: None,
+                    recorded_length: Some(41),
+                    recorded_sha256: None,
+                    path_identity_matches: Some(true),
+                    path_device: Some(1),
+                    path_inode: Some(4),
+                    path_length: Some(41),
+                    retained: true,
+                },
+            ],
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        }
+        .with_retained_storage_summary();
+
+        assert_eq!(result.retained_storage_bytes(), Some(41));
+        assert!(!result.retained_storage_unknown());
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_bytes"],
+            41
+        );
     }
 }
 
@@ -7112,6 +7298,7 @@ where
                 milestones,
                 cleanup_artifact_retained,
                 retained_storage_unknown: false,
+                retained_storage_bytes: None,
                 artifacts: operation_artifacts,
                 split_output: None,
                 split_receipt_commit: None,
@@ -7140,6 +7327,7 @@ where
                 milestones,
                 cleanup_artifact_retained,
                 retained_storage_unknown: false,
+                retained_storage_bytes: None,
                 artifacts: operation_artifacts,
                 split_output: None,
                 split_receipt_commit: None,
@@ -7148,7 +7336,8 @@ where
                 split_archive_attribute_status: None,
             }
         }
-    };
+    }
+    .with_retained_storage_summary();
     admission.finish(&result);
     drop(source_lock);
     drop(additional_source_locks);
@@ -7176,6 +7365,7 @@ fn failed_result(
         milestones,
         cleanup_artifact_retained,
         retained_storage_unknown: false,
+        retained_storage_bytes: None,
         artifacts: Vec::new(),
         split_output: None,
         split_receipt_commit: None,
@@ -7183,6 +7373,7 @@ fn failed_result(
         split_receipt_attribution: None,
         split_archive_attribute_status: None,
     }
+    .with_retained_storage_summary()
 }
 
 #[cfg(target_os = "macos")]

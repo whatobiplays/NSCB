@@ -32,6 +32,12 @@ pub enum SplitArchiveAttributeStatus {
     AlreadySet,
     /// The directory is ready for a documented external finalization step.
     ExternalFinalizationRequired,
+    /// Reading the native archive attribute failed.
+    AttributeReadFailed,
+    /// Writing the native archive attribute failed.
+    AttributeSetFailed,
+    /// Native readback did not confirm the archive attribute update.
+    AttributeReadbackFailed,
     /// The destination filesystem is not positively identified as FAT32.
     UnsupportedFilesystem,
     /// The platform's FAT32 attribute path has not been qualified.
@@ -45,6 +51,9 @@ impl SplitArchiveAttributeStatus {
             Self::Set => "set",
             Self::AlreadySet => "already_set",
             Self::ExternalFinalizationRequired => "external_finalization_required",
+            Self::AttributeReadFailed => "attribute_read_failed",
+            Self::AttributeSetFailed => "attribute_set_failed",
+            Self::AttributeReadbackFailed => "attribute_readback_failed",
             Self::UnsupportedFilesystem => "unsupported_filesystem",
             Self::UnqualifiedPlatform => "unqualified_platform",
         }
@@ -55,6 +64,9 @@ impl SplitArchiveAttributeStatus {
         match self {
             Self::Set | Self::AlreadySet => "native_supported",
             Self::ExternalFinalizationRequired => "external_finalization_required",
+            Self::AttributeReadFailed
+            | Self::AttributeSetFailed
+            | Self::AttributeReadbackFailed => "native_attribute_failure",
             Self::UnsupportedFilesystem => "unsupported_filesystem",
             Self::UnqualifiedPlatform => "unqualified",
         }

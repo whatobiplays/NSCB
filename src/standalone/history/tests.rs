@@ -35,6 +35,22 @@ const CHILD_V1_MIGRATION_DATABASE: &str = "NSCB_TEST_V1_MIGRATION_DATABASE";
 const CHILD_V1_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V1_MIGRATION_DDL_REACHED";
 const CHILD_V3_MIGRATION_DATABASE: &str = "NSCB_TEST_V3_MIGRATION_DATABASE";
 const CHILD_V3_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V3_MIGRATION_DDL_REACHED";
+#[cfg(target_os = "macos")]
+const CHILD_DIRECT_SPLIT_HISTORY_DATABASE: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_DATABASE";
+#[cfg(target_os = "macos")]
+const CHILD_DIRECT_SPLIT_HISTORY_JOB_ID: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_JOB_ID";
+#[cfg(target_os = "macos")]
+const CHILD_DIRECT_SPLIT_HISTORY_RETAINED_BYTES: &str =
+    "NSCB_TEST_DIRECT_SPLIT_HISTORY_RETAINED_BYTES";
+#[cfg(target_os = "macos")]
+const CHILD_DIRECT_SPLIT_HISTORY_ARCHIVE_STATUS: &str =
+    "NSCB_TEST_DIRECT_SPLIT_HISTORY_ARCHIVE_STATUS";
+#[cfg(target_os = "macos")]
+const DIRECT_SPLIT_HISTORY_OUTPUT_PARENT: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_OUTPUT_PARENT";
+#[cfg(target_os = "macos")]
+const DIRECT_SPLIT_HISTORY_SOURCE: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_SOURCE";
+#[cfg(target_os = "macos")]
+const DIRECT_SPLIT_HISTORY_REPORT: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_REPORT";
 
 static V1_MIGRATION_WRITER_RELEASE: OnceLock<Barrier> = OnceLock::new();
 static V1_MIGRATION_RELEASE_ON_BUSY: AtomicBool = AtomicBool::new(false);
@@ -2411,6 +2427,130 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
         )
         .unwrap();
     assert!(artifacts > 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn direct_split_result_survives_history_process_restart() {
+    use nscb::{Engine, JobState, LocalSplitTrustStore, OperationSession, SplitRequest};
+
+    let root = tempfile::tempdir().unwrap();
+    let external_source = std::env::var_os(DIRECT_SPLIT_HISTORY_SOURCE).map(PathBuf::from);
+    let source = external_source
+        .clone()
+        .unwrap_or_else(|| root.path().join("source.nsp"));
+    let output_parent = std::env::var_os(DIRECT_SPLIT_HISTORY_OUTPUT_PARENT)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.path().join("output"));
+    fs::create_dir(&output_parent).unwrap();
+    let bundle_name = format!("{}.split", source.file_name().unwrap().to_string_lossy());
+    let bundle = output_parent.join(bundle_name);
+    let workspace = root.path().join("workspace");
+    if external_source.is_none() {
+        fs::write(&source, b"small standalone Split history fixture").unwrap();
+    }
+    fs::create_dir(&workspace).unwrap();
+
+    let trust = LocalSplitTrustStore::new(root.path().join("state").join("split-trust"));
+    let engine = Engine::new();
+    let plan = engine
+        .plan_split(SplitRequest::new(&source, &bundle), &trust)
+        .unwrap();
+    let session = OperationSession::new();
+    let published = engine.execute_split(plan, &session);
+    assert_eq!(published.state(), JobState::Succeeded);
+    let completion = session.last_completion().unwrap().unwrap();
+    let result_json = serde_json::to_value(completion.result()).unwrap();
+    let retained_bytes = result_json["retained_storage_bytes"]
+        .as_u64()
+        .expect("known retained storage must be serialized");
+    let archive_status = completion
+        .result()
+        .split_archive_attribute_status()
+        .map(|status| status.as_str().to_owned());
+    if std::env::var_os(DIRECT_SPLIT_HISTORY_OUTPUT_PARENT).is_some() {
+        assert!(retained_bytes > 0);
+        assert!(archive_status.is_some());
+    } else {
+        assert_eq!(retained_bytes, 0);
+        assert!(archive_status.is_none());
+    }
+
+    let database = root.path().join("jobs.sqlite3");
+    let pending = HistoryStore::open_at(&database)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap();
+    let lease = pending.acquire_lease().unwrap();
+    let admitted = pending.commit().unwrap();
+    let mut store = HistoryStore::open_at(&database).unwrap();
+    store.begin_running(&admitted.job_id).unwrap();
+    store.complete(&admitted.job_id, &completion).unwrap();
+    drop(store);
+    drop(lease);
+
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "standalone::history::tests::child_reopens_direct_split_history_result",
+            "--nocapture",
+        ])
+        .env(CHILD_DIRECT_SPLIT_HISTORY_DATABASE, &database)
+        .env(CHILD_DIRECT_SPLIT_HISTORY_JOB_ID, &admitted.job_id)
+        .env(
+            CHILD_DIRECT_SPLIT_HISTORY_RETAINED_BYTES,
+            retained_bytes.to_string(),
+        )
+        .env(
+            CHILD_DIRECT_SPLIT_HISTORY_ARCHIVE_STATUS,
+            archive_status.as_deref().unwrap_or("none"),
+        )
+        .output();
+    let child = child.unwrap();
+    assert!(
+        child.status.success(),
+        "history child failed: {}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    if let Some(report) = std::env::var_os(DIRECT_SPLIT_HISTORY_REPORT) {
+        let report = PathBuf::from(report);
+        let database_report = report.with_file_name("history-after-restart.sqlite3");
+        fs::copy(&database, database_report).unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn child_reopens_direct_split_history_result() {
+    let Some(database) = std::env::var_os(CHILD_DIRECT_SPLIT_HISTORY_DATABASE) else {
+        return;
+    };
+    let job_id = std::env::var(CHILD_DIRECT_SPLIT_HISTORY_JOB_ID).unwrap();
+    let expected_retained_bytes = std::env::var(CHILD_DIRECT_SPLIT_HISTORY_RETAINED_BYTES)
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let expected_archive_status = std::env::var(CHILD_DIRECT_SPLIT_HISTORY_ARCHIVE_STATUS).unwrap();
+    let store = HistoryStore::open_at(database).unwrap();
+    let detail = store.load(&job_id).unwrap();
+    let result = detail.result.expect("durable operation result is missing");
+
+    assert_eq!(result["retained_storage_bytes"], expected_retained_bytes);
+    if expected_archive_status == "none" {
+        assert!(result.get("split_archive_attribute_status").is_none());
+    } else {
+        assert_eq!(
+            result["split_archive_attribute_status"],
+            expected_archive_status
+        );
+    }
+    if let Some(report) = std::env::var_os(DIRECT_SPLIT_HISTORY_REPORT) {
+        let report = PathBuf::from(report);
+        if let Some(parent) = report.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(report, serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    }
 }
 
 #[test]
