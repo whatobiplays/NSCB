@@ -6076,7 +6076,7 @@ std::thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn with_direct_split_archive_attribute_read_failure<T>(
     enabled: bool,
     operation: impl FnOnce() -> T,
