@@ -219,8 +219,10 @@ def read_back(
     manifest_identity = _checked_path_identity(manifest_file, directory=False)
     source_identity = _checked_path_identity(source, directory=False)
     with manifest_file.open("rb") as manifest_stream:
-        if _metadata_identity(os.fstat(manifest_stream.fileno())) != manifest_identity:
-            raise ValueError("manifest changed before readback")
+        descriptor_identity = _metadata_identity(os.fstat(manifest_stream.fileno()))
+        if descriptor_identity != manifest_identity:
+            differences = _identity_differences(manifest_identity, descriptor_identity)
+            raise ValueError(f"manifest changed before readback ({differences})")
         manifest_bytes = manifest_stream.read()
         if _metadata_identity(os.fstat(manifest_stream.fileno())) != manifest_identity:
             raise ValueError("manifest changed during readback")

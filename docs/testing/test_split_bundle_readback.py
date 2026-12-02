@@ -97,6 +97,24 @@ class SplitBundleReadbackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manifest changed during readback"):
                 self.verify()
 
+    def test_manifest_mutation_before_open_reports_identity_mismatch(self) -> None:
+        original_open = Path.open
+
+        def mutate_manifest_before_open(path, *args, **kwargs):
+            if path == self.manifest:
+                with original_open(path, "rb") as stream:
+                    replacement = stream.read() + b"\n"
+                with original_open(path, "wb") as stream:
+                    stream.write(replacement)
+            return original_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", mutate_manifest_before_open):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"manifest changed before readback.*size",
+            ):
+                self.verify()
+
     def test_source_replacement_during_readback_is_rejected(self) -> None:
         original_open = Path.open
         replacement = self.root / "replacement-source.nsp"
