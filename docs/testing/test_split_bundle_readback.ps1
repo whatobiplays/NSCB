@@ -211,6 +211,8 @@ try {
         $summaryStream.Dispose()
     }
     Write-Output "powershell_readback_cases_passed=5 valid_exit=$($valid.ExitCode) source_reparse_exit=$($sourceReparse.ExitCode) exclusive_reservation_collision_preserved=True fixture=$testRoot"
+    # Expected verifier failures set this variable; clear it only after every assertion passes.
+    $global:LASTEXITCODE = 0
 }
 catch {
     Write-Error "Synthetic readback fixture retained for inspection at $testRoot"
