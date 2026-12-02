@@ -1,0 +1,18 @@
+{
+  "issues": [
+    {
+      "priority": "P2",
+      "file": "src/cli.rs",
+      "line": 7645,
+      "title": "Native tests can overwrite an existing bundle directory",
+      "description": "The tests only check `!bundle.exists()` before invoking the split operation, leaving a time-of-check/time-of-use window in which another process can create that path. Since the test performs real writes to the configured destination, a race or misconfigured fixture could overwrite existing data; use a destination reservation or otherwise ensure the fixture path cannot be taken between the check and operation."
+    }
+  ],
+  "repository_context": {
+    "status": "unavailable",
+    "settings": false,
+    "custom_agents": [],
+    "learnings": 0,
+    "reason": "no GitHub origin remote"
+  }
+}

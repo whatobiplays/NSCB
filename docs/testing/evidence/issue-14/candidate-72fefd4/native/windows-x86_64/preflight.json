@@ -1,0 +1,29 @@
+{
+    "observed_at":  "2026-12-02T03:48:38.3473938Z",
+    "candidate":  "72fefd4fa93031da5bbf0a599b169dbf479ecd72",
+    "account":  "obigaming\\nscb-test",
+    "is_administrator":  false,
+    "architecture":  "X64",
+    "source":  {
+                   "path":  "C:\\Users\\nscb-test\\AppData\\Local\\Temp\\nscb-issue14\\qualification-source-4g.nsp",
+                   "length":  4294967296,
+                   "sha256":  "8931882db4b4f88fad1f9685ab5027c34f33a97b8c0b530f4e95525cd3d3b7ca",
+                   "volume_free_bytes":  41796489216
+               },
+    "binary":  {
+                   "path":  "C:\\Users\\nscb-test\\AppData\\Local\\Temp\\nscb-issue14\\candidate-72fefd4\\nscb.exe",
+                   "sha256":  "8b07e91b3c59ab158177190990a77429f722381a849292cfe8bf482a1778ce49",
+                   "sidecar_sha256":  "8b07e91b3c59ab158177190990a77429f722381a849292cfe8bf482a1778ce49",
+                   "candidate_sidecar":  "72fefd4fa93031da5bbf0a599b169dbf479ecd72"
+               },
+    "destination":  {
+                        "path":  "G:\\N72FEFD.BUN",
+                        "format":  "FAT32",
+                        "label":  "NSCB",
+                        "volume_serial":  " Volume in drive G is NSCB\n Volume Serial Number is 1ED8-A8D8",
+                        "total_bytes":  8371830784,
+                        "free_bytes":  8364683264,
+                        "required_free_bytes":  5368709120
+                    },
+    "output_previously_absent":  true
+}

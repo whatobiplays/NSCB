@@ -1,0 +1,71 @@
+{
+  "run": 46803963317,
+  "headSha": "72fefd4fa93031da5bbf0a599b169dbf479ecd72",
+  "status": "completed",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "Windows Server 2025 strict library Clippy (Rust 1.98.1 MSVC)",
+      "databaseId": 143197172623,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172623"
+    },
+    {
+      "name": "content-policy-git",
+      "databaseId": 143197172908,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172908"
+    },
+    {
+      "name": "NSP semantic tests (Linux glibc arm64)",
+      "databaseId": 143197172930,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172930"
+    },
+    {
+      "name": "NSP semantic tests (Linux glibc x86_64)",
+      "databaseId": 143197172952,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172952"
+    },
+    {
+      "name": "NSP semantic tests (macOS 15 arm64)",
+      "databaseId": 143197172964,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172964"
+    },
+    {
+      "name": "NSP semantic tests (Windows Server 2025 x86_64)",
+      "databaseId": 143197172981,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197172981"
+    },
+    {
+      "name": "Windows Server 2025 library tests (Rust 1.98.1 MSVC)",
+      "databaseId": 143197173032,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197173032"
+    },
+    {
+      "name": "validate",
+      "databaseId": 143197173046,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197173046"
+    },
+    {
+      "name": "macOS 15 ARM64 make all",
+      "databaseId": 143197173102,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963317/job/143197173102"
+    }
+  ]
+}

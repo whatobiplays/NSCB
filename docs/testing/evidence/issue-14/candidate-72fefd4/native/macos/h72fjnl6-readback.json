@@ -1,0 +1,39 @@
+{
+  "candidate": "72fefd4fa93031da5bbf0a599b169dbf479ecd72",
+  "expected_outer_entries": [
+    "history-source.nsp",
+    "history-source.nsp.nscb-split.json"
+  ],
+  "expected_split_entries": [
+    "00"
+  ],
+  "inventories_match": true,
+  "manifest_length": 377,
+  "manifest_matches_source": true,
+  "manifest_sha256": "a578338bb5d3510b957fc8cbde59471adb3e0133fff75e9f30fe6791518c9285",
+  "matches": true,
+  "method": "Independent ordered stream readback with Python standard-library hashing",
+  "outer_entries": [
+    "history-source.nsp",
+    "history-source.nsp.nscb-split.json"
+  ],
+  "reconstructed_length": 2097152,
+  "reconstructed_matches_source": true,
+  "reconstructed_sha256": "15d80ba308304e391a817479e20a3922787105dfdff12e2251e83d80f8c32195",
+  "segments": [
+    {
+      "length": 2097152,
+      "manifest_length": 2097152,
+      "manifest_sha256": "15d80ba308304e391a817479e20a3922787105dfdff12e2251e83d80f8c32195",
+      "matches_manifest": true,
+      "name": "00",
+      "sha256": "15d80ba308304e391a817479e20a3922787105dfdff12e2251e83d80f8c32195"
+    }
+  ],
+  "segments_match_manifest": true,
+  "source_length": 2097152,
+  "source_sha256": "15d80ba308304e391a817479e20a3922787105dfdff12e2251e83d80f8c32195",
+  "split_entries": [
+    "00"
+  ]
+}

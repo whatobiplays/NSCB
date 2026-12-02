@@ -1,0 +1,18 @@
+{
+  "issues": [
+    {
+      "priority": "P2",
+      "file": "src/cli.rs",
+      "line": 7633,
+      "title": "Fixture-gated tests silently pass without running",
+      "description": "Both new tests return successfully when any fixture environment variable is missing. As a result, ordinary test runs can report them as passed without exercising the assertions, making a missing or misconfigured native fixture easy to mistake for coverage. The evidence documents this limitation, but the tests themselves don’t distinguish “not run” from “passed.”"
+    }
+  ],
+  "repository_context": {
+    "status": "unavailable",
+    "settings": false,
+    "custom_agents": [],
+    "learnings": 0,
+    "reason": "no GitHub origin remote"
+  }
+}

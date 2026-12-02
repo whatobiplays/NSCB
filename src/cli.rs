@@ -7625,6 +7625,108 @@ mod split_cli_tests {
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires an authorized native FAT32 fixture"]
+    fn split_cli_jsonl_preserves_native_archive_attribute_status() {
+        let source = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_SOURCE")
+                .expect("native JSONL source fixture must be configured"),
+        );
+        let bundle = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_BUNDLE")
+                .expect("native JSONL output bundle must be configured"),
+        );
+        let expected_status = std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_ARCHIVE_STATUS")
+            .expect("native JSONL archive status must be configured");
+        let expected_status = expected_status.to_string_lossy();
+        assert!(source.is_file());
+        assert!(!bundle.exists(), "native JSONL destination must be unused");
+
+        let state = tempfile::tempdir().unwrap();
+        let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
+        let invocation = vec![
+            OsString::from("split"),
+            OsString::from("--jsonl"),
+            source.as_os_str().to_owned(),
+            bundle.as_os_str().to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_split_with_trust_store(
+            &invocation,
+            &Engine::new(),
+            None,
+            &store,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let records = stdout
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let terminal = records.last().expect("JSONL stream has terminal result");
+        assert_eq!(terminal["kind"], "job.result");
+        assert_eq!(
+            terminal["result"]["split_archive_attribute_status"],
+            expected_status.as_ref()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires an authorized native FAT32 fixture"]
+    fn split_cli_human_output_preserves_native_archive_attribute_status() {
+        let source = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_SOURCE")
+                .expect("native human-output source fixture must be configured"),
+        );
+        let bundle = std::path::PathBuf::from(
+            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_BUNDLE")
+                .expect("native human-output bundle must be configured"),
+        );
+        let expected_status = std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_ARCHIVE_STATUS")
+            .expect("native human-output archive status must be configured");
+        let expected_status = expected_status.to_string_lossy();
+        assert!(source.is_file());
+        assert!(
+            !bundle.exists(),
+            "native human-output destination must be unused"
+        );
+
+        let state = tempfile::tempdir().unwrap();
+        let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
+        let invocation = vec![
+            OsString::from("split"),
+            source.as_os_str().to_owned(),
+            bundle.as_os_str().to_owned(),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_split_with_trust_store(
+            &invocation,
+            &Engine::new(),
+            None,
+            &store,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let human = String::from_utf8(stdout).unwrap();
+        assert!(
+            human.contains(&format!("archive attribute: {expected_status}")),
+            "human output omitted the native archive status: {human}"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,3 @@
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+ERROR RESOURCE_LIMIT path="docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/nscb"
+make: *** [content-policy] Error 2

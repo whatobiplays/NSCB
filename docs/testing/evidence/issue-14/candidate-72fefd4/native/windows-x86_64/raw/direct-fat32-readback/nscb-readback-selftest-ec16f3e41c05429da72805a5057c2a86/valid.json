@@ -1,0 +1,49 @@
+{
+  "candidate": "synthetic",
+  "source_length": 64,
+  "source_sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+  "reconstructed_length": 64,
+  "reconstructed_sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+  "reconstructed_matches_source": true,
+  "segments_match_manifest": true,
+  "manifest_matches_source": true,
+  "manifest_length": 441,
+  "manifest_sha256": "b22241e533a2abdfac3e8c44933a93bc51c1f6ccafd46482e02273aafb1df8bc",
+  "outer_entries": [
+    "game.nsp",
+    "game.nsp.nscb-split.json"
+  ],
+  "expected_outer_entries": [
+    "game.nsp",
+    "game.nsp.nscb-split.json"
+  ],
+  "split_entries": [
+    "00",
+    "01"
+  ],
+  "expected_split_entries": [
+    "00",
+    "01"
+  ],
+  "inventories_match": true,
+  "segments": [
+    {
+      "name": "00",
+      "length": 32,
+      "manifest_length": 32,
+      "sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+      "manifest_sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+      "matches_manifest": true
+    },
+    {
+      "name": "01",
+      "length": 32,
+      "manifest_length": 32,
+      "sha256": "72dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c1229084",
+      "manifest_sha256": "72dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c1229084",
+      "matches_manifest": true
+    }
+  ],
+  "method": "Single-handle ordered stream readback with PowerShell and .NET IncrementalHash",
+  "matches": true
+}

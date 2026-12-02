@@ -1,0 +1,9 @@
+   Compiling nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s
+     Running unittests src/main.rs (target/debug/build/nscb/d3e150f85f0b3e0f/out/nscb-d3e150f85f0b3e0f)
+
+running 1 test
+test cli::split_cli_tests::split_cli_human_output_preserves_native_archive_attribute_status ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 1.23s
+
