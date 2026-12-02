@@ -38,13 +38,16 @@ def hash_file(path: Path) -> tuple[int, str]:
 
 def _metadata_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
     """Return stable path metadata for detecting replacement during readback."""
+    stable_timestamp_ns = metadata.st_ctime_ns
+    if os.name == "nt":
+        stable_timestamp_ns = getattr(metadata, "st_birthtime_ns", stable_timestamp_ns)
     return (
         metadata.st_dev,
         metadata.st_ino,
         metadata.st_mode,
         metadata.st_size,
         metadata.st_mtime_ns,
-        metadata.st_ctime_ns,
+        stable_timestamp_ns,
     )
 
 
@@ -53,7 +56,7 @@ def _identity_differences(
     actual: tuple[int, int, int, int, int, int],
 ) -> str:
     """List fields that differ between expected and actual file identities."""
-    fields = ("device", "inode", "mode", "size", "mtime_ns", "ctime_ns")
+    fields = ("device", "inode", "mode", "size", "mtime_ns", "stable_timestamp_ns")
     return ", ".join(
         f"{name}: expected={expected_value} actual={actual_value}"
         for name, expected_value, actual_value in zip(fields, expected, actual, strict=True)

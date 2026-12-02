@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import split_bundle_readback as readback
@@ -78,6 +79,23 @@ class SplitBundleReadbackTests(unittest.TestCase):
         self.assertTrue(report["manifest_matches_source"])
         self.assertEqual(report["outer_entries"], report["expected_outer_entries"])
         self.assertEqual(report["split_entries"], report["expected_split_entries"])
+
+    def test_windows_metadata_identity_uses_birthtime(self) -> None:
+        metadata = SimpleNamespace(
+            st_dev=1,
+            st_ino=2,
+            st_mode=3,
+            st_size=4,
+            st_mtime_ns=5,
+            st_ctime_ns=6,
+            st_birthtime_ns=7,
+        )
+
+        with mock.patch.object(readback.os, "name", "nt"):
+            self.assertEqual(
+                readback._metadata_identity(metadata),
+                (1, 2, 3, 4, 5, 7),
+            )
 
     def test_manifest_replacement_during_readback_is_rejected(self) -> None:
         original_checked_segments = readback.checked_segments
