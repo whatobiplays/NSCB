@@ -2150,6 +2150,10 @@ impl OperationCompletion {
 /// not depend on the input size.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep the public event payload type stable for Rust callers."
+)]
 #[non_exhaustive]
 pub enum OperationEventKind {
     /// Admission succeeded and the planned source length is known.

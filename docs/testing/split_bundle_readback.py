@@ -20,7 +20,18 @@ def hash_file(path: Path) -> tuple[int, str]:
     with path.open("rb") as stream:
         descriptor_identity = _metadata_identity(os.fstat(stream.fileno()))
         if descriptor_identity != path_identity:
-            raise ValueError("source changed before readback")
+            fields = ("device", "inode", "mode", "size", "mtime_ns", "ctime_ns")
+            differences = ", ".join(
+                f"{name}: path={path_value} descriptor={descriptor_value}"
+                for name, path_value, descriptor_value in zip(
+                    fields,
+                    path_identity,
+                    descriptor_identity,
+                    strict=True,
+                )
+                if path_value != descriptor_value
+            )
+            raise ValueError(f"source changed before readback ({differences})")
         while block := stream.read(8 * 1024 * 1024):
             digest.update(block)
             length += len(block)

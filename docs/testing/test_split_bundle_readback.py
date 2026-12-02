@@ -136,6 +136,23 @@ class SplitBundleReadbackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source changed"):
                 self.verify()
 
+    def test_source_replacement_before_open_reports_identity_mismatch(self) -> None:
+        original_open = Path.open
+        replacement = self.root / "replacement-source.nsp"
+        replacement.write_bytes(b"replacement source")
+
+        def replace_source_before_open(path, *args, **kwargs):
+            if path == self.source:
+                os.replace(replacement, self.source)
+            return original_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", replace_source_before_open):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"source changed before readback.*inode",
+            ):
+                self.verify()
+
     def test_changed_segment_fails_source_and_manifest_checks(self) -> None:
         (self.inner / "00").write_bytes(b"changed bytes")
 
