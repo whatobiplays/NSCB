@@ -26,7 +26,13 @@ The final `cubic review` examined staged tree `07e57019d865d61171e46d559c39363d4
 
 ## Archive and retained copies
 
-The external archive manifest SHA-256 is `b63b088ca35f674dfdd5b1b3b6beab18ab4e3eb5bc6703f0e43af94f6baf695f`; it indexes 31,388 files totaling 49,938,065,951 bytes. The refresh verified all 31,385 prior entries. Forty-six worktree copies that matched archived raw captures byte for byte were removed from the staged tree after their archived sizes and hashes were verified. The archived copies remain indexed.
+The external archive manifest SHA-256 is `3db630865b59897e54b860d6bbd034d1be5aaf7a36a428b9eb2069db0b03aa1a`; it indexes 31,430 files totaling 49,969,180,989 bytes. The refresh added workflow 47022091694 metadata, three API-digest-matched artifact ZIPs, extracted file hashes, and a compact verification record. The preceding manifest is preserved under `manifest-history/2026-12-03/`. Forty-six worktree copies that matched archived raw captures byte for byte were removed from the staged tree after their archived sizes and hashes were verified. The archived copies remain indexed.
+
+## Final-head evidence review — 2026-12-03
+
+Harvey the 2nd (thread `01a23804-bdb0-7d23-bf57-076dc8ffe7b4`) independently compared the final-head Linux ARM64 report and acceptance rows with workflow 47022091694/job 143966068639 and the retained artifact. The 4 GiB source identity, exact outer and inner inventories, segment sizes and digests, manifest digest, workflow result, and artifact size/digest matched.
+
+The review identified two documentation inaccuracies: the report described receipt state as attribution, and TAC-D3 cited only the earlier ARM64 workflow. Both are corrected. The receipt attribution is `confirmed_after_issue_attempt`; the separate receipt state is `confirmed_committed`. TAC-D3 now includes the final-head run. These corrections do not change production behavior or qualification outcomes. PAC-D6 and TAC-D5 remain the only UNVERIFIED rows because no live volume disconnection followed by production recovery has been performed.
 
 ## Current acceptance limit
 
