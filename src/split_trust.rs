@@ -1260,7 +1260,22 @@ fn write_index_pair(
     let mut continuity = authority.clone();
     continuity.kind = CONTINUITY_KIND;
     atomic_write(&paths.authority, &encode_index(authority)?)?;
-    atomic_write(&paths.continuity, &encode_index(&continuity)?)
+    #[cfg(test)]
+    if !authority.receipts.is_empty() {
+        direct_test_process_loss_checkpoint("trust-authority-index-synced");
+    }
+    #[cfg(test)]
+    {
+        let result = atomic_write(&paths.continuity, &encode_index(&continuity)?);
+        if result.is_ok() && !authority.receipts.is_empty() {
+            direct_test_process_loss_checkpoint("trust-continuity-index-synced");
+        }
+        result
+    }
+    #[cfg(not(test))]
+    {
+        atomic_write(&paths.continuity, &encode_index(&continuity)?)
+    }
 }
 
 fn commit_indexes(
@@ -1270,11 +1285,52 @@ fn commit_indexes(
 ) -> Result<(), SplitTrustStoreError> {
     let journal = encode_commit(authority, receipt)?;
     atomic_write(&paths.pending, &journal)?;
+    #[cfg(test)]
+    if receipt.is_some() {
+        direct_test_process_loss_checkpoint("trust-commit-pending-synced");
+    }
     if let Some((path, bytes)) = receipt {
         atomic_write(path, bytes)?;
+        #[cfg(test)]
+        direct_test_process_loss_checkpoint("trust-receipt-synced");
     }
     write_index_pair(paths, authority)?;
-    remove_pending(paths)
+    #[cfg(test)]
+    {
+        remove_pending(paths)?;
+        if receipt.is_some() {
+            direct_test_process_loss_checkpoint("trust-commit-pending-removed");
+        }
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        remove_pending(paths)
+    }
+}
+
+#[cfg(test)]
+pub(crate) const DIRECT_PROCESS_LOSS_CHECKPOINT_ENV: &str =
+    "NSCB_TEST_DIRECT_PROCESS_LOSS_CHECKPOINT";
+#[cfg(test)]
+pub(crate) const DIRECT_PROCESS_LOSS_MARKER_ENV: &str = "NSCB_TEST_DIRECT_PROCESS_LOSS_MARKER";
+
+/// Blocks after a synchronized transaction update for process-loss tests.
+#[cfg(test)]
+pub(crate) fn direct_test_process_loss_checkpoint(checkpoint: &str) {
+    if std::env::var(DIRECT_PROCESS_LOSS_CHECKPOINT_ENV)
+        .ok()
+        .as_deref()
+        != Some(checkpoint)
+    {
+        return;
+    }
+    let marker = std::env::var_os(DIRECT_PROCESS_LOSS_MARKER_ENV)
+        .expect("process-loss checkpoint requires a parent marker path");
+    fs::write(marker, checkpoint.as_bytes()).expect("publish process-loss checkpoint marker");
+    loop {
+        std::thread::park();
+    }
 }
 
 fn remove_pending(paths: &StorePaths) -> Result<(), SplitTrustStoreError> {

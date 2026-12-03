@@ -1,0 +1,11 @@
+# Process-loss regression evidence
+
+The current test-only source diff from baseline commit `128d01781cdcf7fe77f9b9114306fd3c049169a3` has SHA-256 `6f335778003fd402e775820384932f22458b3b379f09478fe9f8018f40cdf80f`.
+
+On macOS arm64, the final focused process-loss group passed: 6 passed, 0 failed. It used six test threads. The parent killed child processes without normal transaction unwinding, then invoked production recovery. The group includes a regression proving an unserialized trust writer returns `publication_uncertain` without entering `receipt-store-committed`.
+
+The recovery test terminates a child at 22 named points: 21 durable transitions and the non-durable receipt-admission boundary. It verifies retained output identity and bytes, receipt state, journal evidence, recovery accounting, and absence of false completion. The receipt checkpoint now runs only after serialized-store and locked-view validation confirms the current attempt's receipt.
+
+The final focused log is `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/process-loss-final-source-diff-20261202.txt` (SHA-256 `f312b85ead520bd4d7f0484d34d375606db3c084ca3e0478731af98f1a1c52e9`). On this diff, the pinned `make all` passed: 2,386 Rust tests passed, 0 failed, 11 ignored across 37 test groups; 97 Python tests passed. The compact result record is `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/make-all-final-source-diff-20261202.json` (SHA-256 `b73e465be94f2ac4221d55b42161c268f0ee1fa8c65de73ce0090d03d58e7021`). An earlier full log remains at `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/make-all-after-process-loss-correction-final-20261202.txt` (SHA-256 `b949eca589194526d2704c75bce9d1782dccd33ac5c0f4ee58ed6f467d5aaa2e`). The final helper extraction and release-gating branches are test-only. Final-head CI remains required.
+
+The initial new regression failed at the premature receipt checkpoint. The first full-group run also exposed a marker-write race: the parent saw the file before its bytes were written. The final helper waits for exact checkpoint bytes. Both initial logs remain in the external archive and are not counted as passing runs.

@@ -1,0 +1,97 @@
+{
+  "candidate": "128d01781cdcf7fe77f9b9114306fd3c049169a3",
+  "verification": "SHA-256 comparison of Apex originals to durable archive copies",
+  "all_match": true,
+  "artifacts": [
+    {
+      "artifact": "candidate_binary",
+      "remote_path": "/home/daniel/nscb-fat32-final.unHzfA/nscb-candidate-128d017",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/raw/nscb-candidate-128d017",
+      "size_bytes": 6366248,
+      "remote_sha256": "1044be169b806e6c142799063c2408d41dd350973f6986c5d1958abcccaa8c03",
+      "archive_sha256": "1044be169b806e6c142799063c2408d41dd350973f6986c5d1958abcccaa8c03",
+      "match": true
+    },
+    {
+      "artifact": "identification_source",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-source.nsp",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/identification-source.nsp",
+      "size_bytes": 65536,
+      "remote_sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+      "archive_sha256": "7daca2095d0438260fa849183dfc67faa459fdf4936e1bc91eec6b281b27e4c2",
+      "match": true
+    },
+    {
+      "artifact": "disconnect_image",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/disconnect.img",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/disconnect.img",
+      "size_bytes": 536870912,
+      "remote_sha256": "71e275ac53cdeffdddfe302b85259d9b09f4428f11ba632d76716d4e5ee07f5e",
+      "archive_sha256": "71e275ac53cdeffdddfe302b85259d9b09f4428f11ba632d76716d4e5ee07f5e",
+      "match": true
+    },
+    {
+      "artifact": "shim_source",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/statx-mask-shim.c",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/statx-mask-shim.c",
+      "size_bytes": 722,
+      "remote_sha256": "4e3d252af535857abf93785b56e4a309ff89c5cf1ad4f7c128ad834e4b700849",
+      "archive_sha256": "4e3d252af535857abf93785b56e4a309ff89c5cf1ad4f7c128ad834e4b700849",
+      "match": true
+    },
+    {
+      "artifact": "shim_library",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/libnscb-statx-mask-shim.so",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/libnscb-statx-mask-shim.so",
+      "size_bytes": 15640,
+      "remote_sha256": "b72fb5b6fe5ed9b21603b24d72d4bf8450bfbb147c0534b416fc6f5cc3cd57d9",
+      "archive_sha256": "b72fb5b6fe5ed9b21603b24d72d4bf8450bfbb147c0534b416fc6f5cc3cd57d9",
+      "match": true
+    },
+    {
+      "artifact": "probe_preflight",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/preflight.txt",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/preflight.txt",
+      "size_bytes": 560,
+      "remote_sha256": "65a50c846e0e473c5f1cf065e7ed3c9a17fa87cb1feef7c63690db31413cea84",
+      "archive_sha256": "65a50c846e0e473c5f1cf065e7ed3c9a17fa87cb1feef7c63690db31413cea84",
+      "match": true
+    },
+    {
+      "artifact": "probe_result",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/split-result.json",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/split-result.json",
+      "size_bytes": 101,
+      "remote_sha256": "6155add3425ea175f2cca6acb777c13a84d01b161feb4725afbf738b4b3e7831",
+      "archive_sha256": "6155add3425ea175f2cca6acb777c13a84d01b161feb4725afbf738b4b3e7831",
+      "match": true
+    },
+    {
+      "artifact": "probe_stderr",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/stderr.txt",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/stderr.txt",
+      "size_bytes": 48,
+      "remote_sha256": "76e81fbd9e6701331f60684dfbcfe4aec5cb34bb6ba9372f8d824a56e080b98b",
+      "archive_sha256": "76e81fbd9e6701331f60684dfbcfe4aec5cb34bb6ba9372f8d824a56e080b98b",
+      "match": true
+    },
+    {
+      "artifact": "probe_postflight",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/postflight.txt",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/postflight.txt",
+      "size_bytes": 682,
+      "remote_sha256": "291dfb08ad801ea361c744386ebe1d2a5189305a5a32f9c542431b7e10027e35",
+      "archive_sha256": "291dfb08ad801ea361c744386ebe1d2a5189305a5a32f9c542431b7e10027e35",
+      "match": true
+    },
+    {
+      "artifact": "probe_exit_code",
+      "remote_path": "/home/daniel/nscb-issue14-a2-native/identification-missing-mnt-id/exit-code.txt",
+      "archive_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/native/linux-x86_64/identification/missing-statx-mnt-id/exit-code.txt",
+      "size_bytes": 2,
+      "remote_sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "archive_sha256": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2",
+      "match": true
+    }
+  ]
+}

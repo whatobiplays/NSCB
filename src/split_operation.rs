@@ -964,7 +964,7 @@ enum SplitTestFailpoint {
     DirectInterruptionAfterSegmentsSync,
     DirectInterruptionAfterManifestEntrySync,
     DirectInterruptionAfterManifestVerification,
-    DirectProcessExitAfterManifestSync,
+    DirectProcessLossAtCheckpoint,
     DirectInterruptionBeforeReceiptAdmission,
     DirectCancelAfterSegmentsSync,
     DirectCancelDuringStreaming,
@@ -3141,7 +3141,7 @@ fn run_split_transaction(
             | SplitTestFailpoint::DirectInterruptionAfterSegmentsSync
             | SplitTestFailpoint::DirectInterruptionAfterManifestEntrySync
             | SplitTestFailpoint::DirectInterruptionAfterManifestVerification
-            | SplitTestFailpoint::DirectProcessExitAfterManifestSync
+            | SplitTestFailpoint::DirectProcessLossAtCheckpoint
             | SplitTestFailpoint::DirectInterruptionBeforeReceiptAdmission
             | SplitTestFailpoint::DirectCancelAfterSegmentsSync
             | SplitTestFailpoint::DirectCancelDuringStreaming

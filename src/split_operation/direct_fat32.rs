@@ -1405,6 +1405,8 @@ fn execute_transaction(
         failure
     };
     #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "journal-prepared-bound");
+    #[cfg(test)]
     if direct_test_interruption_requested(
         state,
         super::SplitTestFailpoint::DirectInterruptionAfterJournalCreate,
@@ -1439,12 +1441,16 @@ fn execute_transaction(
             record.staging_identity = Some(super::identity_string(bundle_identity));
         })
         .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "provisional-output-journal-synced");
 
     let bundle_path = snapshot.bundle_directory.as_path();
     sync_directory(&bundle, bundle_path)
         .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
     sync_directory(&state.destination_parent, parent_path)
         .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "outer-directory-synced");
     mount
         .verify_child(&bundle, bundle_path)
         .map_err(&mut retain_failure)?;
@@ -1517,6 +1523,8 @@ fn execute_transaction(
     journal
         .append(super::JournalPhase::Staging, |_| {})
         .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "staging-journal-synced");
 
     let mut source_hasher = Sha256::new();
     let mut total_written = 0_u64;
@@ -1613,6 +1621,8 @@ fn execute_transaction(
             super::SplitTestFailpoint::DirectFailSegmentFileSync,
         )
         .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+        #[cfg(test)]
+        direct_test_process_loss_checkpoint(state.test_failpoint, "segment-file-synced");
         segments.push(SplitManifestSegment {
             index: index as u8,
             name,
@@ -1688,6 +1698,8 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
     #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "segments-directory-synced");
+    #[cfg(test)]
     direct_test_request_cancellation(
         state,
         session,
@@ -1737,6 +1749,8 @@ fn execute_transaction(
         super::SplitTestFailpoint::DirectFailManifestFileSync,
     )
     .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "manifest-file-synced");
     mount
         .verify_child(&bundle, bundle_path)
         .and_then(|()| mount.verify_child(&canonical, canonical_path))
@@ -1752,6 +1766,8 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::WriteFailed))?;
     #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "manifest-directory-synced");
+    #[cfg(test)]
     direct_test_request_cancellation(
         state,
         session,
@@ -1764,11 +1780,6 @@ fn execute_transaction(
     ) {
         return Err(retain_failure(OperationFailureCode::PublicationFailed));
     }
-    #[cfg(test)]
-    if state.test_failpoint == Some(super::SplitTestFailpoint::DirectProcessExitAfterManifestSync) {
-        std::process::exit(86);
-    }
-
     verify_output_contents(
         snapshot,
         state.source_sha256,
@@ -1803,6 +1814,8 @@ fn execute_transaction(
             record.manifest_sha256 = Some(manifest_sha256.to_hex());
         })
         .map_err(&mut retain_failure)?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "verified-journal-synced");
     publication_state.set(SplitPublicationState::CompleteUnreceipted);
     verify_source(state, cancellation).map_err(&mut retain_failure)?;
     mount
@@ -1939,6 +1952,8 @@ fn execute_transaction(
                 }
             }
         }
+        #[cfg(test)]
+        direct_test_process_loss_checkpoint(state.test_failpoint, "archive-outcome-journal-synced");
     }
     mount
         .verify_child(&canonical, canonical_path)
@@ -1955,6 +1970,8 @@ fn execute_transaction(
     .and_then(|()| sync_directory(&bundle, bundle_path))
     .and_then(|()| sync_directory(&state.destination_parent, parent_path))
     .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "finalization-directories-synced");
     #[cfg(test)]
     direct_test_request_cancellation(
         state,
@@ -2291,6 +2308,8 @@ fn execute_transaction(
         return Err(retain_failure(OperationFailureCode::Cancelled));
     }
     #[cfg(test)]
+    direct_test_process_loss_checkpoint(state.test_failpoint, "receipt-admitted");
+    #[cfg(test)]
     let cancellation_after_admission = cancellation;
     // The transaction has crossed its cancellation cutoff. Do not let later
     // validation accidentally poll the caller's handle.
@@ -2301,6 +2320,11 @@ fn execute_transaction(
             record.receipt_evidence = Some(receipt_evidence.clone());
         })
         .map_err(|_| retain_failure(OperationFailureCode::PublicationUncertain))?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(
+        state.test_failpoint,
+        "receipt-commit-started-journal-synced",
+    );
     #[cfg(test)]
     if direct_test_interruption_requested(
         state,
@@ -2365,7 +2389,6 @@ fn execute_transaction(
                 matches!(issue_result, Err(SplitTrustStoreError::StaleEvidence))
                     && active_receipt
                         .is_some_and(|receipt| receipt.predecessor_revision() > predecessor);
-
             if !serialized || locked_store.is_none() {
                 receipt_state = SplitReceiptCommitState::Uncertain;
                 publication_state.set(SplitPublicationState::ReceiptUncertain);
@@ -2386,6 +2409,11 @@ fn execute_transaction(
                 receipt_state = SplitReceiptCommitState::ConfirmedCommitted;
                 receipt_attribution.set(SplitReceiptAttribution::ConfirmedAfterIssueAttempt);
                 receipt_evidence.confirmation = super::JournalReceiptConfirmation::CurrentAttempt;
+                #[cfg(test)]
+                direct_test_process_loss_checkpoint(
+                    state.test_failpoint,
+                    "receipt-store-committed",
+                );
             } else if matches!(issue_result, Err(SplitTrustStoreError::StaleEvidence))
                 && receipt_lookup.is_ok()
             {
@@ -2485,13 +2513,27 @@ fn execute_transaction(
                     .append(super::JournalPhase::ReceiptCommitted, |record| {
                         record.receipt_evidence = Some(receipt_evidence.clone());
                     })
-                    .and_then(|()| journal.append(super::JournalPhase::Completed, |_| {}))
                     .is_err()
             {
                 publication_state.set(SplitPublicationState::ReceiptUncertain);
                 commit_failure = Some(OperationFailureCode::PublicationUncertain);
                 return Err(SplitTrustStoreError::Unavailable);
             }
+            #[cfg(test)]
+            direct_test_process_loss_checkpoint(
+                state.test_failpoint,
+                "receipt-committed-journal-synced",
+            );
+            if journal
+                .append(super::JournalPhase::Completed, |_| {})
+                .is_err()
+            {
+                publication_state.set(SplitPublicationState::ReceiptUncertain);
+                commit_failure = Some(OperationFailureCode::PublicationUncertain);
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            #[cfg(test)]
+            direct_test_process_loss_checkpoint(state.test_failpoint, "completed-journal-synced");
             committed = true;
             Ok(())
         },
@@ -2618,11 +2660,30 @@ fn uncertain_receipt_validation_failure(journal_created: bool) -> DirectFailure 
 }
 
 #[cfg(test)]
+const DIRECT_PROCESS_LOSS_CHECKPOINT_ENV: &str =
+    crate::split_trust::DIRECT_PROCESS_LOSS_CHECKPOINT_ENV;
+#[cfg(test)]
+const DIRECT_PROCESS_LOSS_MARKER_ENV: &str = crate::split_trust::DIRECT_PROCESS_LOSS_MARKER_ENV;
+
+#[cfg(test)]
 fn direct_test_interruption_requested(
     state: &super::SplitPlanState<'_>,
     failpoint: super::SplitTestFailpoint,
 ) -> bool {
     state.test_failpoint == Some(failpoint)
+}
+
+/// Blocks a test child at a durable transition so the parent can terminate it
+/// before the transaction unwinds.
+#[cfg(test)]
+fn direct_test_process_loss_checkpoint(
+    test_failpoint: Option<super::SplitTestFailpoint>,
+    checkpoint: &str,
+) {
+    if test_failpoint != Some(super::SplitTestFailpoint::DirectProcessLossAtCheckpoint) {
+        return;
+    }
+    crate::split_trust::direct_test_process_loss_checkpoint(checkpoint);
 }
 
 #[cfg(test)]
@@ -3255,6 +3316,8 @@ fn create_direct_journal(
             code: OperationFailureCode::WriteFailed,
             retained: true,
         })?;
+    #[cfg(test)]
+    direct_test_process_loss_checkpoint(test_failpoint, "unbound-journal-synced");
     #[cfg(test)]
     if test_failpoint == Some(super::SplitTestFailpoint::DirectInterruptionAfterUnboundJournalSync)
     {
@@ -5639,6 +5702,29 @@ mod tests {
             destination_bundle.join("game.nsp.nscb-split.json"),
         )
         .unwrap();
+        let destination_inner = destination_bundle.join("game.nsp");
+        let destination_manifest = destination_bundle.join("game.nsp.nscb-split.json");
+        let bundle_entries_before = fs::read_dir(&destination_bundle)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let inner_entries_before = fs::read_dir(&destination_inner)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let manifest_before = fs::read(&destination_manifest).unwrap();
         let entries_before = fs::read_dir(&destination_parent)
             .unwrap()
             .map(|entry| {
@@ -5715,10 +5801,35 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(entries_after, entries_before);
         assert_eq!(entries_before.len(), 2);
+        let bundle_entries_after = fs::read_dir(&destination_bundle)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        let inner_entries_after = fs::read_dir(&destination_inner)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_os_string(),
+                    crate::file_identity::path_identity(&path),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(bundle_entries_after, bundle_entries_before);
+        assert_eq!(bundle_entries_before.len(), 2);
+        assert_eq!(inner_entries_after, inner_entries_before);
+        assert_eq!(inner_entries_before.len(), 1);
         assert_eq!(shared_lock_entries_after, shared_lock_entries_before);
         assert_eq!(receipt_lock_entries_after, receipt_lock_entries_before);
         assert!(!shared_lock_namespace.join("output.bundle").exists());
         assert!(!direct_journal_path(&destination_parent).exists());
+        assert_eq!(fs::read(&destination_manifest).unwrap(), manifest_before);
         assert_eq!(
             fs::read(destination_bundle.join("game.nsp/00")).unwrap(),
             source_bytes
@@ -8136,12 +8247,123 @@ mod tests {
     }
 
     const DIRECT_PROCESS_LOSS_ROOT: &str = "NSCB_TEST_DIRECT_PROCESS_LOSS_ROOT";
+    const DIRECT_PROCESS_LOSS_CHECKPOINT: &str = super::DIRECT_PROCESS_LOSS_CHECKPOINT_ENV;
+    const DIRECT_PROCESS_LOSS_MARKER: &str = super::DIRECT_PROCESS_LOSS_MARKER_ENV;
+
+    fn terminate_process_at_checkpoint(
+        root: &std::path::Path,
+        checkpoint: &str,
+    ) -> std::process::ExitStatus {
+        let marker = root.join("process-loss-checkpoint.marker");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "split_operation::direct_fat32::tests::direct_process_loss_child_waits_at_requested_checkpoint",
+                "--nocapture",
+            ])
+            .env(DIRECT_PROCESS_LOSS_ROOT, root)
+            .env(DIRECT_PROCESS_LOSS_CHECKPOINT, checkpoint)
+            .env(DIRECT_PROCESS_LOSS_MARKER, &marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while fs::read(&marker).ok().as_deref() != Some(checkpoint.as_bytes()) {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("child exited before {checkpoint}: {status}");
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child did not reach {checkpoint} before the deadline");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(fs::read(&marker).unwrap(), checkpoint.as_bytes());
+        child.kill().unwrap();
+        child.wait().unwrap()
+    }
 
     #[test]
-    fn direct_process_loss_child_exits_after_manifest_sync() {
+    fn direct_process_loss_child_can_be_killed_at_segments_sync() {
+        let root = tempfile::tempdir().unwrap();
+        let status = terminate_process_at_checkpoint(root.path(), "segments-directory-synced");
+        assert!(!status.success(), "the parent must terminate the child");
+    }
+
+    #[test]
+    fn direct_process_loss_checkpoint_requires_serialized_receipt_confirmation() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("process-loss-checkpoint.marker");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "split_operation::direct_fat32::tests::direct_process_loss_child_with_unserialized_store_observes_uncertainty",
+                "--nocapture",
+            ])
+            .env(DIRECT_PROCESS_LOSS_ROOT, root.path())
+            .env(DIRECT_PROCESS_LOSS_CHECKPOINT, "receipt-store-committed")
+            .env(DIRECT_PROCESS_LOSS_MARKER, &marker)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if marker.exists() {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("receipt-store checkpoint fired without serialized confirmation");
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(
+                    status.success(),
+                    "child failed before confirming uncertainty: {status}"
+                );
+                assert!(!marker.exists());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child did not finish without reaching the receipt-store checkpoint");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn direct_process_loss_child_with_unserialized_store_observes_uncertainty() {
         let Some(root) = std::env::var_os(DIRECT_PROCESS_LOSS_ROOT) else {
             return;
         };
+        let root = PathBuf::from(root);
+        let source_bytes = b"process loss preserves the synced provisional publication";
+        let trust = LocalSplitTrustStore::new(root.join("state"));
+        let writer = UnserializedDirectTrustWriter::new(trust);
+        let plan = direct_test_plan_with_failpoint(
+            &root,
+            source_bytes,
+            &writer,
+            Some(SplitTestFailpoint::DirectProcessLossAtCheckpoint),
+        );
+
+        let result = super::execute(plan, &OperationSession::new(), None);
+
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(OperationFailureCode::PublicationUncertain)
+        );
+    }
+
+    #[test]
+    fn direct_process_loss_child_waits_at_requested_checkpoint() {
+        let Some(root) = std::env::var_os(DIRECT_PROCESS_LOSS_ROOT) else {
+            return;
+        };
+        let checkpoint = std::env::var(DIRECT_PROCESS_LOSS_CHECKPOINT)
+            .expect("parent selects the process-loss checkpoint");
         let root = PathBuf::from(root);
         let source_bytes = b"process loss preserves the synced provisional publication";
         let trust = LocalSplitTrustStore::new(root.join("state"));
@@ -8149,11 +8371,11 @@ mod tests {
             &root,
             source_bytes,
             &trust,
-            Some(SplitTestFailpoint::DirectProcessExitAfterManifestSync),
+            Some(SplitTestFailpoint::DirectProcessLossAtCheckpoint),
         );
 
         let _ = super::execute(plan, &OperationSession::new(), None);
-        panic!("the child must exit at the durable manifest boundary");
+        panic!("the child passed the requested process-loss checkpoint: {checkpoint}");
     }
 
     #[test]
@@ -8161,20 +8383,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let source_bytes = b"process loss preserves the synced provisional publication";
         let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "split_operation::direct_fat32::tests::direct_process_loss_child_exits_after_manifest_sync",
-                "--nocapture",
-            ])
-            .env(DIRECT_PROCESS_LOSS_ROOT, root.path())
-            .output()
-            .unwrap();
-        assert_eq!(
-            child.status.code(),
-            Some(86),
-            "child output: {}",
-            String::from_utf8_lossy(&child.stderr)
+        let child_status =
+            terminate_process_at_checkpoint(root.path(), "manifest-directory-synced");
+        assert!(
+            !child_status.success(),
+            "the parent must terminate the child without normal test unwinding"
         );
 
         let destination_parent = root.path().join("destination");
@@ -8234,6 +8447,140 @@ mod tests {
             );
             if let Some(bytes) = bytes {
                 assert_eq!(fs::read(path).unwrap(), bytes, "{path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_process_loss_at_each_durable_checkpoint_and_receipt_admission_boundary_recovers_without_false_completion()
+     {
+        let checkpoints = [
+            ("unbound-journal-synced", false, false),
+            ("journal-prepared-bound", false, false),
+            ("provisional-output-journal-synced", false, false),
+            ("outer-directory-synced", false, false),
+            ("staging-journal-synced", false, false),
+            ("segment-file-synced", false, false),
+            ("segments-directory-synced", false, false),
+            ("manifest-file-synced", false, false),
+            ("manifest-directory-synced", false, false),
+            ("verified-journal-synced", false, false),
+            ("archive-outcome-journal-synced", false, false),
+            ("finalization-directories-synced", false, false),
+            ("receipt-admitted", false, false),
+            ("receipt-commit-started-journal-synced", false, false),
+            ("trust-commit-pending-synced", true, false),
+            ("trust-receipt-synced", true, false),
+            ("trust-authority-index-synced", true, false),
+            ("trust-continuity-index-synced", true, false),
+            ("trust-commit-pending-removed", true, false),
+            ("receipt-store-committed", true, false),
+            ("receipt-committed-journal-synced", true, false),
+            ("completed-journal-synced", true, true),
+        ];
+
+        for (checkpoint, receipt_expected, completed) in checkpoints {
+            let root = tempfile::tempdir().unwrap();
+            let source_bytes = b"process loss preserves the synced provisional publication";
+            let manifest_sha256 = crate::Sha256Digest::digest(&direct_test_manifest(source_bytes));
+            let status = terminate_process_at_checkpoint(root.path(), checkpoint);
+            assert!(!status.success(), "parent must kill child at {checkpoint}");
+
+            let destination_parent = root.path().join("destination");
+            let bundle = destination_parent.join("output.bundle");
+            let paths = [
+                direct_journal_path(&destination_parent),
+                bundle.clone(),
+                bundle.join("game.nsp"),
+                bundle.join("game.nsp/00"),
+                bundle.join("game.nsp.nscb-split.json"),
+            ];
+            let before = paths
+                .iter()
+                .map(|path| {
+                    (
+                        crate::file_identity::path_identity(path),
+                        fs::symlink_metadata(path)
+                            .ok()
+                            .map(|metadata| metadata.len()),
+                        path.is_file().then(|| fs::read(path).unwrap()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert!(before[0].0.is_some(), "{checkpoint}: journal is retained");
+
+            let trust = LocalSplitTrustStore::new(root.path().join("state"));
+            let mut plan = direct_test_plan(root.path(), source_bytes, &trust);
+            if bundle.exists() {
+                let identity = crate::file_identity::path_identity(&bundle).unwrap();
+                plan.state.destination_identity = Some(identity);
+                plan.snapshot.destination_baseline = SplitBundleBaseline::Existing {
+                    identity: identity.fingerprint(),
+                };
+            }
+            let result = super::execute(plan, &OperationSession::new(), None);
+
+            assert_eq!(
+                trust.lookup(&manifest_sha256).unwrap().is_some(),
+                receipt_expected,
+                "receipt state after {checkpoint}: {result:?}"
+            );
+            if completed {
+                assert_eq!(
+                    result.outcome(),
+                    Some(OperationOutcome::AlreadyUpToDate),
+                    "{checkpoint}: {result:?}"
+                );
+                assert_eq!(
+                    result.split_receipt_attribution(),
+                    Some(SplitReceiptAttribution::ExistingActiveReceipt)
+                );
+            } else {
+                assert_ne!(result.outcome(), Some(OperationOutcome::SplitCreated));
+                assert!(
+                    result.failure().is_some()
+                        || (receipt_expected
+                            && result.outcome() == Some(OperationOutcome::AlreadyUpToDate)),
+                    "{checkpoint}: {result:?}"
+                );
+                assert_ne!(
+                    result.split_receipt_attribution(),
+                    Some(SplitReceiptAttribution::ConfirmedAfterIssueAttempt),
+                    "matching receipt bytes cannot attribute issuance to the interrupted attempt"
+                );
+                if result.outcome() == Some(OperationOutcome::AlreadyUpToDate) {
+                    assert!(
+                        receipt_expected,
+                        "{checkpoint}: recovery must not qualify output without an active receipt"
+                    );
+                    assert_eq!(
+                        result.split_receipt_attribution(),
+                        Some(SplitReceiptAttribution::ExistingActiveReceipt),
+                        "{checkpoint}: AlreadyUpToDate requires authoritative active-receipt attribution"
+                    );
+                }
+            }
+            assert!(!result.milestones().contains(&OperationMilestone::Published));
+            for (path, (identity, length, bytes)) in paths.iter().zip(before) {
+                assert_eq!(
+                    crate::file_identity::path_identity(path),
+                    identity,
+                    "{checkpoint}: {path:?} identity"
+                );
+                assert_eq!(
+                    fs::symlink_metadata(path)
+                        .ok()
+                        .map(|metadata| metadata.len()),
+                    length,
+                    "{checkpoint}: {path:?} length"
+                );
+                if let Some(bytes) = bytes {
+                    assert_eq!(
+                        fs::read(path).unwrap(),
+                        bytes,
+                        "{checkpoint}: {path:?} bytes"
+                    );
+                }
             }
         }
     }
