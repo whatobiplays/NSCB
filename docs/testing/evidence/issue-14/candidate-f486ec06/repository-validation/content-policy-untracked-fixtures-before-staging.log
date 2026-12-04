@@ -1,0 +1,10 @@
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/nscb"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/transaction-journal.bin"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/macos/raw/transaction-journal.bin"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/nscb.exe"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/transaction-journal.bin"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/skip/raw/source.nsp"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/source.bin"
+WORKTREE_FIXTURE_UNTRACKED path="docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/success/source.bin"
+make: *** [content-policy] Error 1

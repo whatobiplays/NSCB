@@ -1,0 +1,28 @@
+ Volume in drive G is NSCB
+ Volume Serial Number is 1ED8-A8D8
+
+ Directory of G:\
+
+11/30/2026  03:59 PM    <DIR>          NSCB-S~1     .nscb-split-locks
+11/30/2026  10:47 PM            57,928 NSCB-S~1.JOU .nscb-split-direct-7cc261bbf4928132619876e5505c351cac7101f94aff15651622fdb71351b596.journal
+12/01/2026  04:34 PM    <DIR>          NSCB-D~1.BUN NSCB-D14-6b38ed5-2m.bundle
+11/30/2026  11:06 PM            45,100 NSCB-S~2.JOU .nscb-split-direct-46e465e73285fbe36ea8fb8649e83d51d0b296b88f4279885ce9bd05d7ae887c.journal
+11/30/2026  11:06 PM    <DIR>          NSCB-D~2.BUN NSCB-D14-f486ec06-skip-seed.bundle
+11/30/2026  11:06 PM    <DIR>          NSCB-D~1     NSCB-D14-f486ec06-skip-parent
+12/01/2026  01:37 AM            57,966 NSCB-S~3.JOU .nscb-split-direct-7cc261bbf4928132619876e5505c351cac7101f94aff15651622fdb71351b596-1.journal
+12/01/2026  09:56 AM             7,541 NSCB-R~1.PS1 nscb-readback-verifier-preflight.ps1
+12/01/2026  09:57 AM    <DIR>          NSCB-R~1     nscb-readback-verifier-preflight
+12/01/2026  10:16 AM             8,622 NSCB-R~2.PS1 nscb-readback-verifier-preflight-20261201.ps1
+12/01/2026  10:16 AM    <DIR>          NSCB-R~2     nscb-readback-verifier-current-20261201
+12/01/2026  10:19 AM             9,324 NSCB-R~3.PS1 nscb-readback-verifier-current-20261201.ps1
+12/01/2026  11:02 AM             9,324 NSCB-R~4.PS1 nscb-readback-current-20261201.ps1
+12/01/2026  11:02 AM             4,412 NS45B9~1.PS1 nscb-readback-smoke-current-20261201.ps1
+12/01/2026  11:02 AM    <DIR>          NSCB-R~3     nscb-readback-smoke-20261201
+12/01/2026  11:02 AM             4,448 NS2D9D~1.PS1 nscb-readback-smoke-r2-current-20261201.ps1
+12/01/2026  11:02 AM    <DIR>          NSCB-R~4     nscb-readback-smoke-20261201-r2
+12/01/2026  04:34 PM            46,207 NSCB-S~4.JOU .nscb-split-direct-7ab407653a73a009a8f96c8a96f105b34d501dbcc3f27e93e6c8a57fb1c9d725.journal
+12/01/2026  04:39 PM            45,348 NS9108~1.JOU .nscb-split-direct-a2dfcb0362585881c43bb99af76fe8f4e55226fc0a65fdcaf8275e4031f21c88.journal
+12/01/2026  04:39 PM    <DIR>          NSCB-D~3.BUN NSCB-D14-Concurrent-6b38ed5.bundle
+12/01/2026  04:45 PM    <DIR>          NSCB-D~2     NSCB-D14-Skip-6b38ed5-496565ab853f406bad552db0a602898c
+              11 File(s)        296,220 bytes
+              10 Dir(s)   8,364,683,264 bytes free

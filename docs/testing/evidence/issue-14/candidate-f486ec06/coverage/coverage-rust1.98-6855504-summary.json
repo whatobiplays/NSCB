@@ -1,0 +1,94 @@
+{
+  "candidate_commit": "685550488006d60d52bd0c71717eff2a80f627c9",
+  "source_tree": "ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa",
+  "run_utc": "2026-12-01T12:21:15.791848+00:00",
+  "host": "macOS ARM64",
+  "scope": [
+    "all-features",
+    "all-targets"
+  ],
+  "command": "cargo llvm-cov --locked --all-features --all-targets --json --output-path coverage.json -- --test-threads=1",
+  "toolchain": {
+    "cargo": "1.98.1 (797e8a9bc 2026-08-05)",
+    "rustc": "1.98.1 (48a229cea 2026-09-01)",
+    "rustdoc": "1.98.1 (48a229cea 2026-09-01)",
+    "rustfmt": "1.9.0-stable (48a229ceae 2026-09-01)",
+    "llvm_cov": "LLVM 22.1.8",
+    "llvm_profdata": "LLVM 22.1.8",
+    "cargo_llvm_cov": "0.9.2",
+    "executables": [
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo: cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc: rustc 1.98.1 (48a229cea 2026-09-01)",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustdoc: rustdoc 1.98.1 (48a229cea 2026-09-01)",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt: rustfmt 1.9.0-stable (48a229ceae 2026-09-01)",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-cov: LLVM (http://llvm.org/):",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/bin/llvm-profdata: LLVM (http://llvm.org/):",
+      "/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo llvm-cov: cargo-llvm-cov 0.9.2"
+    ]
+  },
+  "test_harness_threads": 1,
+  "test_targets": 34,
+  "tests_passed": 1502,
+  "tests_failed": 0,
+  "tests_ignored": 4,
+  "status": "passed",
+  "coverage_totals": {
+    "functions": {
+      "count": 6254,
+      "covered": 5230,
+      "percent": 83.62647905340583
+    },
+    "lines": {
+      "count": 80714,
+      "covered": 72217,
+      "percent": 89.47270609807468
+    },
+    "regions": {
+      "count": 126130,
+      "covered": 111748,
+      "notcovered": 14382,
+      "percent": 88.59747879172282
+    }
+  },
+  "direct_fat32_module": {
+    "functions": {
+      "count": 445,
+      "covered": 358,
+      "percent": 80.4494382022472
+    },
+    "lines": {
+      "count": 6671,
+      "covered": 6108,
+      "percent": 91.5604856843052
+    },
+    "regions": {
+      "count": 10421,
+      "covered": 9531,
+      "notcovered": 890,
+      "percent": 91.45955282602436
+    }
+  },
+  "report": {
+    "path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-c1/coverage/coverage-rust1.98-6855504.json.gz",
+    "checksum_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-c1/coverage/coverage-rust1.98-6855504.json.gz.sha256",
+    "compressed_bytes": 4433982,
+    "compressed_sha256": "4d24842b783cd618e1b1369f10b8027ed66d8ceb31806bd99173d041f6a3eea9",
+    "uncompressed_bytes": 98756463,
+    "uncompressed_sha256": "bba35537ec0f7a60017fa83cfa1cc8e6850098cec3404b3be4c8bcfd78b5a3ca"
+  },
+  "raw_profile_inputs": {
+    "path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/qualification-c1/coverage/raw-profiles-6855504/",
+    "manifest_sha256": "f7dc066a002a2e74302e45c565364aa7b57d62cf4b154357f6fa93422fd6e00d",
+    "profile_count": 76,
+    "total_bytes": 50400768
+  },
+  "log": {
+    "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-6855504.log.gz",
+    "gzip_bytes": 32225,
+    "gzip_sha256": "91ad8913f4b83a993eb9594b3d4dcc9b587fa0a0cf30872097a557bb87ee2a0f",
+    "source_bytes": 152522,
+    "source_sha256": "dba0d5732482bf619ec2aca3fe1efbd4b694b430f269b600dab245cf33ad0aa6"
+  },
+  "policy_release": "2026.11.27",
+  "policy_revision": "a536fa90a473c346ac5df8b12125a6d2e877ee78"
+}

@@ -1,0 +1,527 @@
+validate	Set up job	﻿2026-11-30T21:52:37.3865877Z Current runner version: '2.338.2'
+validate	Set up job	2026-11-30T21:52:37.3884257Z ##[group]Runner Image Provisioner
+validate	Set up job	2026-11-30T21:52:37.3884797Z Hosted Compute Agent
+validate	Set up job	2026-11-30T21:52:37.3885221Z Version: 20261111.635
+validate	Set up job	2026-11-30T21:52:37.3885597Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+validate	Set up job	2026-11-30T21:52:37.3886129Z Build Date: 2026-11-11T01:49:01Z
+validate	Set up job	2026-11-30T21:52:37.3886536Z Worker ID: {bc1fa5b7-6db5-4380-befe-e69f61e76f74}
+validate	Set up job	2026-11-30T21:52:37.3886937Z Region: centralus
+validate	Set up job	2026-11-30T21:52:37.3887314Z Cloud: Azure
+validate	Set up job	2026-11-30T21:52:37.3887645Z ##[endgroup]
+validate	Set up job	2026-11-30T21:52:37.3888437Z ##[group]Operating System
+validate	Set up job	2026-11-30T21:52:37.3888809Z Ubuntu
+validate	Set up job	2026-11-30T21:52:37.3889127Z 24.04.5
+validate	Set up job	2026-11-30T21:52:37.3889469Z LTS
+validate	Set up job	2026-11-30T21:52:37.3889782Z ##[endgroup]
+validate	Set up job	2026-11-30T21:52:37.3890128Z ##[group]Runner Image
+validate	Set up job	2026-11-30T21:52:37.3890554Z Image: ubuntu-24.04
+validate	Set up job	2026-11-30T21:52:37.3890894Z Version: 20261122.23.1
+validate	Set up job	2026-11-30T21:52:37.3891516Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261122.23/images/ubuntu/Ubuntu2404-Readme.md
+validate	Set up job	2026-11-30T21:52:37.3892679Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261122.23
+validate	Set up job	2026-11-30T21:52:37.3893224Z ##[endgroup]
+validate	Set up job	2026-11-30T21:52:37.3893844Z ##[group]GITHUB_TOKEN Permissions
+validate	Set up job	2026-11-30T21:52:37.3895039Z Contents: read
+validate	Set up job	2026-11-30T21:52:37.3895414Z Metadata: read
+validate	Set up job	2026-11-30T21:52:37.3895800Z ##[endgroup]
+validate	Set up job	2026-11-30T21:52:37.3897069Z Secret source: Actions
+validate	Set up job	2026-11-30T21:52:37.3897667Z Cache mode: write
+validate	Set up job	2026-11-30T21:52:37.3898111Z Prepare workflow directory
+validate	Set up job	2026-11-30T21:52:37.4104133Z Prepare all required actions
+validate	Set up job	2026-11-30T21:52:37.4146542Z Getting action download info
+validate	Set up job	2026-11-30T21:52:37.6629308Z Download action repository 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803' (SHA:d23441a48e516b6c34aea4fa41551a30e30af803)
+validate	Set up job	2026-11-30T21:52:37.8323968Z Complete job name: validate
+validate	Check out source	﻿2026-11-30T21:52:37.8910621Z ##[group]Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+validate	Check out source	2026-11-30T21:52:37.8911149Z with:
+validate	Check out source	2026-11-30T21:52:37.8911420Z   persist-credentials: false
+validate	Check out source	2026-11-30T21:52:37.8911713Z   repository: whatobiplays/NSCB
+validate	Check out source	2026-11-30T21:52:37.8913934Z   token: ***
+validate	Check out source	2026-11-30T21:52:37.8914165Z   ssh-strict: true
+validate	Check out source	2026-11-30T21:52:37.8914407Z   ssh-user: git
+validate	Check out source	2026-11-30T21:52:37.8914641Z   clean: true
+validate	Check out source	2026-11-30T21:52:37.8914890Z   sparse-checkout-cone-mode: true
+validate	Check out source	2026-11-30T21:52:37.8915180Z   fetch-depth: 1
+validate	Check out source	2026-11-30T21:52:37.8915420Z   fetch-tags: false
+validate	Check out source	2026-11-30T21:52:37.8915666Z   show-progress: true
+validate	Check out source	2026-11-30T21:52:37.8915915Z   lfs: false
+validate	Check out source	2026-11-30T21:52:37.8916147Z   submodules: false
+validate	Check out source	2026-11-30T21:52:37.8916395Z   set-safe-directory: true
+validate	Check out source	2026-11-30T21:52:37.8916678Z   allow-unsafe-pr-checkout: false
+validate	Check out source	2026-11-30T21:52:37.8917038Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.1142550Z Syncing repository: whatobiplays/NSCB
+validate	Check out source	2026-11-30T21:52:38.1144002Z ##[group]Getting Git version info
+validate	Check out source	2026-11-30T21:52:38.1144365Z Working directory is '/home/runner/work/NSCB/NSCB'
+validate	Check out source	2026-11-30T21:52:38.1144972Z [command]/usr/bin/git version
+validate	Check out source	2026-11-30T21:52:38.1211512Z git version 2.56.1
+validate	Check out source	2026-11-30T21:52:38.1233215Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.1247464Z Temporarily overriding HOME='/home/runner/work/_temp/86c492d6-d0f4-43d1-a717-069d80181d20' before making global git config changes
+validate	Check out source	2026-11-30T21:52:38.1248682Z Adding repository directory to the temporary git global config as a safe directory
+validate	Check out source	2026-11-30T21:52:38.1251561Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/NSCB/NSCB
+validate	Check out source	2026-11-30T21:52:38.1298459Z Deleting the contents of '/home/runner/work/NSCB/NSCB'
+validate	Check out source	2026-11-30T21:52:38.1301897Z ##[group]Determining repository object format
+validate	Check out source	2026-11-30T21:52:38.1303749Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.1304351Z ##[group]Initializing the repository
+validate	Check out source	2026-11-30T21:52:38.1307146Z [command]/usr/bin/git init /home/runner/work/NSCB/NSCB
+validate	Check out source	2026-11-30T21:52:38.1414527Z hint: Using 'master' as the name for the initial branch. This default branch name
+validate	Check out source	2026-11-30T21:52:38.1415492Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+validate	Check out source	2026-11-30T21:52:38.1416453Z hint: to use in all of your new repositories, which will suppress this warning,
+validate	Check out source	2026-11-30T21:52:38.1417003Z hint: call:
+validate	Check out source	2026-11-30T21:52:38.1417256Z hint:
+validate	Check out source	2026-11-30T21:52:38.1417537Z hint: 	git config --global init.defaultBranch <name>
+validate	Check out source	2026-11-30T21:52:38.1417869Z hint:
+validate	Check out source	2026-11-30T21:52:38.1418174Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+validate	Check out source	2026-11-30T21:52:38.1418652Z hint: 'development'. The just-created branch can be renamed via this command:
+validate	Check out source	2026-11-30T21:52:38.1419031Z hint:
+validate	Check out source	2026-11-30T21:52:38.1419256Z hint: 	git branch -m <name>
+validate	Check out source	2026-11-30T21:52:38.1419508Z hint:
+validate	Check out source	2026-11-30T21:52:38.1419835Z hint: Disable this message with "git config set advice.defaultBranchName false"
+validate	Check out source	2026-11-30T21:52:38.1426893Z Initialized empty Git repository in /home/runner/work/NSCB/NSCB/.git/
+validate	Check out source	2026-11-30T21:52:38.1440500Z [command]/usr/bin/git remote add origin https://github.com/whatobiplays/NSCB
+validate	Check out source	2026-11-30T21:52:38.1503893Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.1504633Z ##[group]Disabling automatic garbage collection
+validate	Check out source	2026-11-30T21:52:38.1505203Z [command]/usr/bin/git config --local gc.auto 0
+validate	Check out source	2026-11-30T21:52:38.1542300Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.1543084Z ##[group]Setting up auth
+validate	Check out source	2026-11-30T21:52:38.1548144Z Removing SSH command configuration
+validate	Check out source	2026-11-30T21:52:38.1555592Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+validate	Check out source	2026-11-30T21:52:38.1590058Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+validate	Check out source	2026-11-30T21:52:38.1916652Z Removing HTTP extra header
+validate	Check out source	2026-11-30T21:52:38.1922252Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+validate	Check out source	2026-11-30T21:52:38.1959629Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+validate	Check out source	2026-11-30T21:52:38.2139061Z Removing includeIf entries pointing to credentials config files
+validate	Check out source	2026-11-30T21:52:38.2144452Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+validate	Check out source	2026-11-30T21:52:38.2180181Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+validate	Check out source	2026-11-30T21:52:38.2364603Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+validate	Check out source	2026-11-30T21:52:38.2410449Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/NSCB/NSCB/.git.path /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:38.2444498Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:38.2477500Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:38.2509805Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:38.2541710Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.2547022Z ##[group]Fetching the repository
+validate	Check out source	2026-11-30T21:52:38.2547896Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +87a17fbf9408fc95cb0d28801901fdb80b94fd4b:refs/remotes/pull/95/merge
+validate	Check out source	2026-11-30T21:52:38.9984562Z From https://github.com/whatobiplays/NSCB
+validate	Check out source	2026-11-30T21:52:38.9986682Z  * [new ref]         87a17fbf9408fc95cb0d28801901fdb80b94fd4b -> pull/95/merge
+validate	Check out source	2026-11-30T21:52:38.9990390Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.9991583Z ##[group]Determining the checkout info
+validate	Check out source	2026-11-30T21:52:38.9993346Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:38.9994006Z [command]/usr/bin/git sparse-checkout disable
+validate	Check out source	2026-11-30T21:52:39.0065801Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+validate	Check out source	2026-11-30T21:52:39.0103468Z ##[group]Checking out the ref
+validate	Check out source	2026-11-30T21:52:39.0105602Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/95/merge
+validate	Check out source	2026-11-30T21:52:39.0438154Z Note: switching to 'refs/remotes/pull/95/merge'.
+validate	Check out source	2026-11-30T21:52:39.0439146Z 
+validate	Check out source	2026-11-30T21:52:39.0439763Z You are in 'detached HEAD' state. You can look around, make experimental
+validate	Check out source	2026-11-30T21:52:39.0441089Z changes and commit them, and you can discard any commits you make in this
+validate	Check out source	2026-11-30T21:52:39.0442293Z state without impacting any branches by switching back to a branch.
+validate	Check out source	2026-11-30T21:52:39.0443203Z 
+validate	Check out source	2026-11-30T21:52:39.0443686Z If you want to create a new branch to retain commits you create, you may
+validate	Check out source	2026-11-30T21:52:39.0444884Z do so (now or later) by using -c with the switch command. Example:
+validate	Check out source	2026-11-30T21:52:39.0445609Z 
+validate	Check out source	2026-11-30T21:52:39.0445944Z   git switch -c <new-branch-name>
+validate	Check out source	2026-11-30T21:52:39.0446489Z 
+validate	Check out source	2026-11-30T21:52:39.0446870Z Or undo this operation with:
+validate	Check out source	2026-11-30T21:52:39.0447518Z 
+validate	Check out source	2026-11-30T21:52:39.0447920Z   git switch -
+validate	Check out source	2026-11-30T21:52:39.0448487Z 
+validate	Check out source	2026-11-30T21:52:39.0449232Z Turn off this advice by setting config variable advice.detachedHead to false
+validate	Check out source	2026-11-30T21:52:39.0450309Z 
+validate	Check out source	2026-11-30T21:52:39.0451526Z HEAD is now at 87a17fb Merge 787845764f25af177ece0598002c9cd859529899 into 2a0627fed6fb7af1761e51c4d36ccfdb08ebbc44
+validate	Check out source	2026-11-30T21:52:39.0455998Z ##[endgroup]
+validate	Check out source	2026-11-30T21:52:39.0498717Z [command]/usr/bin/git log -1 --format=%H
+validate	Check out source	2026-11-30T21:52:39.0529822Z 87a17fbf9408fc95cb0d28801901fdb80b94fd4b
+validate	Check out source	2026-11-30T21:52:39.0538401Z ##[group]Removing auth
+validate	Check out source	2026-11-30T21:52:39.0539331Z Removing SSH command configuration
+validate	Check out source	2026-11-30T21:52:39.0541629Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+validate	Check out source	2026-11-30T21:52:39.0580970Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+validate	Check out source	2026-11-30T21:52:39.0775262Z Removing HTTP extra header
+validate	Check out source	2026-11-30T21:52:39.0777946Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+validate	Check out source	2026-11-30T21:52:39.0817347Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+validate	Check out source	2026-11-30T21:52:39.1007142Z Removing includeIf entries pointing to credentials config files
+validate	Check out source	2026-11-30T21:52:39.1009489Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+validate	Check out source	2026-11-30T21:52:39.1042613Z includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path
+validate	Check out source	2026-11-30T21:52:39.1044447Z includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path
+validate	Check out source	2026-11-30T21:52:39.1046133Z includeif.gitdir:/github/workspace/.git.path
+validate	Check out source	2026-11-30T21:52:39.1047666Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+validate	Check out source	2026-11-30T21:52:39.1052162Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path
+validate	Check out source	2026-11-30T21:52:39.1080464Z /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1090113Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1135951Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path
+validate	Check out source	2026-11-30T21:52:39.1164351Z /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1171915Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1211082Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+validate	Check out source	2026-11-30T21:52:39.1239272Z /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1245958Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1284055Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+validate	Check out source	2026-11-30T21:52:39.1312526Z /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1319408Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config
+validate	Check out source	2026-11-30T21:52:39.1358740Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+validate	Check out source	2026-11-30T21:52:39.1547229Z Removing credentials config '/home/runner/work/_temp/git-credentials-22ae80b6-d770-489f-af9f-3234541a758e.config'
+validate	Check out source	2026-11-30T21:52:39.1554693Z ##[endgroup]
+validate	Install the repository Rust toolchain	﻿2026-11-30T21:52:39.1752336Z ##[group]Run python3 - <<'PY'
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1753355Z ^[[36;1mpython3 - <<'PY'^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1754028Z ^[[36;1mimport subprocess^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1754687Z ^[[36;1mimport tomllib^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1755327Z ^[[36;1mfrom pathlib import Path^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1756009Z ^[[36;1m^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1756845Z ^[[36;1mtoolchain = tomllib.loads(Path("rust-toolchain.toml").read_text())[^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1757902Z ^[[36;1m    "toolchain"^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1758508Z ^[[36;1m]^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1759032Z ^[[36;1mcommand = [^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1759618Z ^[[36;1m    "rustup",^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1760227Z ^[[36;1m    "toolchain",^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1760847Z ^[[36;1m    "install",^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1761474Z ^[[36;1m    toolchain["channel"],^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1762196Z ^[[36;1m    "--profile",^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1763037Z ^[[36;1m    toolchain.get("profile", "minimal"),^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1763839Z ^[[36;1m]^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1764509Z ^[[36;1mfor component in toolchain.get("components", []):^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1765529Z ^[[36;1m    command.extend(["--component", component])^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1766425Z ^[[36;1msubprocess.run(command, check=True)^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1767174Z ^[[36;1mPY^[[0m
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1806301Z shell: /usr/bin/bash -e {0}
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.1806975Z ##[endgroup]
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.2543662Z info: syncing channel updates for 1.98.1-x86_64-unknown-linux-gnu
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.4301382Z info: latest update on 2026-09-03 for version 1.98.1 (48a229cea 2026-09-01)
+validate	Install the repository Rust toolchain	2026-11-30T21:52:39.4301964Z info: downloading 5 components
+validate	Install the repository Rust toolchain	2026-11-30T21:52:46.7708657Z 
+validate	Install the repository Rust toolchain	2026-11-30T21:52:46.7769951Z   1.98.1-x86_64-unknown-linux-gnu installed - rustc 1.98.1 (48a229cea 2026-09-01)
+validate	Install the repository Rust toolchain	2026-11-30T21:52:46.7770420Z 
+validate	Run repository validation	﻿2026-11-30T21:52:46.8086880Z ##[group]Run make all
+validate	Run repository validation	2026-11-30T21:52:46.8087100Z ^[[36;1mmake all^[[0m
+validate	Run repository validation	2026-11-30T21:52:46.8123344Z shell: /usr/bin/bash -e {0}
+validate	Run repository validation	2026-11-30T21:52:46.8123532Z ##[endgroup]
+validate	Run repository validation	2026-11-30T21:52:46.8377655Z PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+validate	Run repository validation	2026-11-30T21:52:48.4424639Z Content policy passed for the Git index and working tree.
+validate	Run repository validation	2026-11-30T21:52:48.4512224Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc RUSTFMT=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustfmt PATH="/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin:$PATH" /home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked --all-targets --all-features
+validate	Run repository validation	2026-11-30T21:52:48.4758082Z     Updating crates.io index
+validate	Run repository validation	2026-11-30T21:52:48.8316361Z  Downloading crates ...
+validate	Run repository validation	2026-11-30T21:52:48.9160541Z   Downloaded aes v0.8.4
+validate	Run repository validation	2026-11-30T21:52:48.9192621Z   Downloaded adler2 v2.0.1
+validate	Run repository validation	2026-11-30T21:52:48.9218728Z   Downloaded fallible-streaming-iterator v0.1.9
+validate	Run repository validation	2026-11-30T21:52:48.9232676Z   Downloaded errno v0.3.14
+validate	Run repository validation	2026-11-30T21:52:48.9299638Z   Downloaded equivalent v1.0.3
+validate	Run repository validation	2026-11-30T21:52:48.9307619Z   Downloaded dirs v6.0.0
+validate	Run repository validation	2026-11-30T21:52:48.9316038Z   Downloaded dirs-sys v0.5.0
+validate	Run repository validation	2026-11-30T21:52:48.9324077Z   Downloaded base64ct v1.8.3
+validate	Run repository validation	2026-11-30T21:52:48.9341138Z   Downloaded rand_core v0.6.4
+validate	Run repository validation	2026-11-30T21:52:48.9349802Z   Downloaded autocfg v1.5.1
+validate	Run repository validation	2026-11-30T21:52:48.9361736Z   Downloaded displaydoc v0.2.7
+validate	Run repository validation	2026-11-30T21:52:48.9374722Z   Downloaded fallible-iterator v0.3.0
+validate	Run repository validation	2026-11-30T21:52:48.9382459Z   Downloaded foldhash v0.1.5
+validate	Run repository validation	2026-11-30T21:52:48.9390076Z   Downloaded stable_deref_trait v1.2.1
+validate	Run repository validation	2026-11-30T21:52:48.9425981Z   Downloaded idna_adapter v1.2.2
+validate	Run repository validation	2026-11-30T21:52:48.9431952Z   Downloaded inout v0.1.4
+validate	Run repository validation	2026-11-30T21:52:48.9438635Z   Downloaded option-ext v0.2.0
+validate	Run repository validation	2026-11-30T21:52:48.9446847Z   Downloaded form_urlencoded v1.2.2
+validate	Run repository validation	2026-11-30T21:52:48.9452586Z   Downloaded rand_chacha v0.3.1
+validate	Run repository validation	2026-11-30T21:52:48.9460091Z   Downloaded digest v0.10.7
+validate	Run repository validation	2026-11-30T21:52:48.9473904Z   Downloaded fastrand v2.5.0
+validate	Run repository validation	2026-11-30T21:52:48.9482831Z   Downloaded num-iter v0.1.46
+validate	Run repository validation	2026-11-30T21:52:48.9488856Z   Downloaded potential_utf v0.1.6
+validate	Run repository validation	2026-11-30T21:52:48.9495881Z   Downloaded percent-encoding v2.3.2
+validate	Run repository validation	2026-11-30T21:52:48.9501365Z   Downloaded cfg-if v1.0.5
+validate	Run repository validation	2026-11-30T21:52:48.9511234Z   Downloaded cpufeatures v0.2.17
+validate	Run repository validation	2026-11-30T21:52:48.9520877Z   Downloaded lazy_static v1.5.1
+validate	Run repository validation	2026-11-30T21:52:48.9533375Z   Downloaded tinystr v0.8.4
+validate	Run repository validation	2026-11-30T21:52:48.9550688Z   Downloaded synstructure v0.14.0
+validate	Run repository validation	2026-11-30T21:52:48.9559893Z   Downloaded crypto-common v0.1.7
+validate	Run repository validation	2026-11-30T21:52:48.9575116Z   Downloaded subtle v2.6.1
+validate	Run repository validation	2026-11-30T21:52:48.9583850Z   Downloaded signature v2.2.0
+validate	Run repository validation	2026-11-30T21:52:48.9601329Z   Downloaded fs2 v0.4.3
+validate	Run repository validation	2026-11-30T21:52:48.9614450Z   Downloaded bitflags v2.13.2
+validate	Run repository validation	2026-11-30T21:52:48.9702632Z   Downloaded icu_provider v2.3.1
+validate	Run repository validation	2026-11-30T21:52:48.9753050Z   Downloaded pkg-config v0.3.34
+validate	Run repository validation	2026-11-30T21:52:48.9765248Z   Downloaded hashlink v0.10.0
+validate	Run repository validation	2026-11-30T21:52:48.9783215Z   Downloaded generic-array v0.14.7
+validate	Run repository validation	2026-11-30T21:52:48.9796827Z   Downloaded signal-hook-registry v1.4.8
+validate	Run repository validation	2026-11-30T21:52:48.9806794Z   Downloaded tempfile v3.27.0
+validate	Run repository validation	2026-11-30T21:52:48.9827088Z   Downloaded cipher v0.4.4
+validate	Run repository validation	2026-11-30T21:52:48.9840661Z   Downloaded pem-rfc7468 v0.7.0
+validate	Run repository validation	2026-11-30T21:52:48.9856981Z   Downloaded pkcs8 v0.10.2
+validate	Run repository validation	2026-11-30T21:52:48.9877229Z   Downloaded ppv-lite86 v0.2.21
+validate	Run repository validation	2026-11-30T21:52:48.9886979Z   Downloaded num-integer v0.1.47
+validate	Run repository validation	2026-11-30T21:52:48.9900547Z   Downloaded spki v0.7.3
+validate	Run repository validation	2026-11-30T21:52:48.9916968Z   Downloaded block-buffer v0.10.4
+validate	Run repository validation	2026-11-30T21:52:48.9926042Z   Downloaded itoa v1.0.18
+validate	Run repository validation	2026-11-30T21:52:48.9939728Z   Downloaded quote v1.0.47
+validate	Run repository validation	2026-11-30T21:52:48.9964616Z   Downloaded sha2 v0.10.9
+validate	Run repository validation	2026-11-30T21:52:48.9985427Z   Downloaded byteorder v1.5.0
+validate	Run repository validation	2026-11-30T21:52:48.9996619Z   Downloaded ctr v0.9.2
+validate	Run repository validation	2026-11-30T21:52:49.0013982Z   Downloaded base64 v0.22.1
+validate	Run repository validation	2026-11-30T21:52:49.0055581Z   Downloaded find-msvc-tools v0.1.14
+validate	Run repository validation	2026-11-30T21:52:49.0067061Z   Downloaded shlex v2.0.1
+validate	Run repository validation	2026-11-30T21:52:49.0075892Z   Downloaded crc32fast v1.5.2
+validate	Run repository validation	2026-11-30T21:52:49.0089756Z   Downloaded icu_normalizer_data v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.0104692Z   Downloaded simd-adler32 v0.3.10
+validate	Run repository validation	2026-11-30T21:52:49.0117397Z   Downloaded smallvec v1.16.3
+validate	Run repository validation	2026-11-30T21:52:49.0126573Z   Downloaded const-oid v0.9.6
+validate	Run repository validation	2026-11-30T21:52:49.0139627Z   Downloaded getrandom v0.2.17
+validate	Run repository validation	2026-11-30T21:52:49.0159578Z   Downloaded jobserver v0.1.35
+validate	Run repository validation	2026-11-30T21:52:49.0173174Z   Downloaded litemap v0.8.3
+validate	Run repository validation	2026-11-30T21:52:49.0189837Z   Downloaded once_cell v1.21.4
+validate	Run repository validation	2026-11-30T21:52:49.0207862Z   Downloaded pkcs1 v0.7.5
+validate	Run repository validation	2026-11-30T21:52:49.0224890Z   Downloaded rustls-pki-types v1.15.1
+validate	Run repository validation	2026-11-30T21:52:49.0243323Z   Downloaded flate2 v1.1.10
+validate	Run repository validation	2026-11-30T21:52:49.0277605Z   Downloaded log v0.4.34
+validate	Run repository validation	2026-11-30T21:52:49.0295013Z   Downloaded serde_core v1.0.229
+validate	Run repository validation	2026-11-30T21:52:49.0314437Z   Downloaded signal-hook v0.3.18
+validate	Run repository validation	2026-11-30T21:52:49.0335455Z   Downloaded spin v0.9.9
+validate	Run repository validation	2026-11-30T21:52:49.0351846Z   Downloaded getrandom v0.4.3
+validate	Run repository validation	2026-11-30T21:52:49.0378508Z   Downloaded proc-macro2 v1.0.107
+validate	Run repository validation	2026-11-30T21:52:49.0399200Z   Downloaded icu_locale_core v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.0447073Z   Downloaded num-traits v0.2.19
+validate	Run repository validation	2026-11-30T21:52:49.0465676Z   Downloaded rustls-webpki v0.103.15
+validate	Run repository validation	2026-11-30T21:52:49.0486962Z   Downloaded serde v1.0.229
+validate	Run repository validation	2026-11-30T21:52:49.0511014Z   Downloaded serde_derive v1.0.229
+validate	Run repository validation	2026-11-30T21:52:49.0531994Z   Downloaded der v0.7.10
+validate	Run repository validation	2026-11-30T21:52:49.0567593Z   Downloaded icu_collections v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.0609914Z   Downloaded indexmap v2.14.2
+validate	Run repository validation	2026-11-30T21:52:49.0638876Z   Downloaded memchr v2.8.3
+validate	Run repository validation	2026-11-30T21:52:49.0675617Z   Downloaded miniz_oxide v0.9.1
+validate	Run repository validation	2026-11-30T21:52:49.0692466Z   Downloaded rsa v0.9.10
+validate	Run repository validation	2026-11-30T21:52:49.0729349Z   Downloaded hashbrown v0.15.5
+validate	Run repository validation	2026-11-30T21:52:49.0765862Z   Downloaded icu_properties v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.0787238Z   Downloaded rand v0.8.5
+validate	Run repository validation	2026-11-30T21:52:49.0810096Z   Downloaded bumpalo v3.20.3
+validate	Run repository validation	2026-11-30T21:52:49.0833749Z   Downloaded num-bigint-dig v0.8.6
+validate	Run repository validation	2026-11-30T21:52:49.0866328Z   Downloaded serde_json v1.0.154
+validate	Run repository validation	2026-11-30T21:52:49.0916774Z   Downloaded webpki-roots v0.26.11
+validate	Run repository validation	2026-11-30T21:52:49.0925278Z   Downloaded cc v1.8.0
+validate	Run repository validation	2026-11-30T21:52:49.0953173Z   Downloaded command-group v5.0.1
+validate	Run repository validation	2026-11-30T21:52:49.0981042Z   Downloaded hashbrown v0.17.1
+validate	Run repository validation	2026-11-30T21:52:49.1017162Z   Downloaded idna v1.1.0
+validate	Run repository validation	2026-11-30T21:52:49.1041524Z   Downloaded libm v0.2.16
+validate	Run repository validation	2026-11-30T21:52:49.1114431Z   Downloaded rusqlite v0.37.0
+validate	Run repository validation	2026-11-30T21:52:49.1158607Z   Downloaded toml_datetime v0.6.11
+validate	Run repository validation	2026-11-30T21:52:49.1166227Z   Downloaded icu_properties_data v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.1239706Z   Downloaded yoke-derive v0.8.4
+validate	Run repository validation	2026-11-30T21:52:49.1247537Z   Downloaded toml_write v0.1.2
+validate	Run repository validation	2026-11-30T21:52:49.1256613Z   Downloaded nix v0.27.1
+validate	Run repository validation	2026-11-30T21:52:49.1324421Z   Downloaded utf8_iter v1.0.4
+validate	Run repository validation	2026-11-30T21:52:49.1331261Z   Downloaded zerofrom-derive v0.1.8
+validate	Run repository validation	2026-11-30T21:52:49.1338868Z   Downloaded rustls v0.23.46
+validate	Run repository validation	2026-11-30T21:52:49.1421717Z   Downloaded rustix v1.1.5
+validate	Run repository validation	2026-11-30T21:52:49.1605267Z   Downloaded icu_normalizer v2.3.0
+validate	Run repository validation	2026-11-30T21:52:49.1673319Z   Downloaded libc v0.2.190
+validate	Run repository validation	2026-11-30T21:52:49.2010024Z   Downloaded untrusted v0.9.0
+validate	Run repository validation	2026-11-30T21:52:49.2021722Z   Downloaded xts-mode v0.5.1
+validate	Run repository validation	2026-11-30T21:52:49.2030317Z   Downloaded zerofrom v0.1.8
+validate	Run repository validation	2026-11-30T21:52:49.2037114Z   Downloaded ring v0.17.14
+validate	Run repository validation	2026-11-30T21:52:49.2330783Z   Downloaded version_check v0.9.5
+validate	Run repository validation	2026-11-30T21:52:49.2340288Z   Downloaded zmij v1.0.23
+validate	Run repository validation	2026-11-30T21:52:49.2352339Z   Downloaded zeroize v1.9.1
+validate	Run repository validation	2026-11-30T21:52:49.2362945Z   Downloaded zerovec-derive v0.11.6
+validate	Run repository validation	2026-11-30T21:52:49.2375947Z   Downloaded linux-raw-sys v0.12.1
+validate	Run repository validation	2026-11-30T21:52:49.2807593Z   Downloaded yoke v0.8.3
+validate	Run repository validation	2026-11-30T21:52:49.2819765Z   Downloaded libsqlite3-sys v0.35.0
+validate	Run repository validation	2026-11-30T21:52:49.3248441Z   Downloaded writeable v0.6.4
+validate	Run repository validation	2026-11-30T21:52:49.3263289Z   Downloaded unicode-ident v1.0.27
+validate	Run repository validation	2026-11-30T21:52:49.3282126Z   Downloaded zopfli v0.8.4
+validate	Run repository validation	2026-11-30T21:52:49.3298200Z   Downloaded tinyvec v1.13.3
+validate	Run repository validation	2026-11-30T21:52:49.3321428Z   Downloaded toml_edit v0.22.27
+validate	Run repository validation	2026-11-30T21:52:49.3351049Z   Downloaded url v2.5.8
+validate	Run repository validation	2026-11-30T21:52:49.3368716Z   Downloaded zerotrie v0.2.5
+validate	Run repository validation	2026-11-30T21:52:49.3396309Z   Downloaded typenum v1.20.1
+validate	Run repository validation	2026-11-30T21:52:49.3420522Z   Downloaded ureq v2.12.1
+validate	Run repository validation	2026-11-30T21:52:49.3454142Z   Downloaded zip v2.6.1
+validate	Run repository validation	2026-11-30T21:52:49.3482968Z   Downloaded syn v3.0.8
+validate	Run repository validation	2026-11-30T21:52:49.3556731Z   Downloaded unicode-normalization v0.1.25
+validate	Run repository validation	2026-11-30T21:52:49.3581132Z   Downloaded zerovec v0.11.8
+validate	Run repository validation	2026-11-30T21:52:49.3621833Z   Downloaded webpki-roots v1.0.9
+validate	Run repository validation	2026-11-30T21:52:49.3643774Z   Downloaded winnow v0.7.15
+validate	Run repository validation	2026-11-30T21:52:49.3709350Z   Downloaded vcpkg v0.2.15
+validate	Run repository validation	2026-11-30T21:52:49.4086075Z   Downloaded zlib-rs v0.6.8
+validate	Run repository validation	2026-11-30T21:52:49.4122587Z   Downloaded zerocopy v0.8.63
+validate	Run repository validation	2026-11-30T21:52:49.4993240Z    Compiling proc-macro2 v1.0.107
+validate	Run repository validation	2026-11-30T21:52:49.4993631Z    Compiling quote v1.0.47
+validate	Run repository validation	2026-11-30T21:52:49.4994094Z    Compiling unicode-ident v1.0.27
+validate	Run repository validation	2026-11-30T21:52:49.4994377Z    Compiling libc v0.2.190
+validate	Run repository validation	2026-11-30T21:52:49.5494020Z     Checking cfg-if v1.0.5
+validate	Run repository validation	2026-11-30T21:52:49.5663912Z    Compiling version_check v0.9.5
+validate	Run repository validation	2026-11-30T21:52:49.6523842Z     Checking stable_deref_trait v1.2.1
+validate	Run repository validation	2026-11-30T21:52:49.6726992Z     Checking zeroize v1.9.1
+validate	Run repository validation	2026-11-30T21:52:49.7297071Z    Compiling generic-array v0.14.7
+validate	Run repository validation	2026-11-30T21:52:49.7440883Z    Compiling shlex v2.0.1
+validate	Run repository validation	2026-11-30T21:52:49.8233979Z    Compiling find-msvc-tools v0.1.14
+validate	Run repository validation	2026-11-30T21:52:49.8293640Z     Checking typenum v1.20.1
+validate	Run repository validation	2026-11-30T21:52:50.0792577Z    Compiling syn v3.0.8
+validate	Run repository validation	2026-11-30T21:52:50.0853205Z    Compiling cc v1.8.0
+validate	Run repository validation	2026-11-30T21:52:50.6675488Z     Checking crypto-common v0.1.7
+validate	Run repository validation	2026-11-30T21:52:50.7134166Z     Checking const-oid v0.9.6
+validate	Run repository validation	2026-11-30T21:52:50.7813467Z     Checking writeable v0.6.4
+validate	Run repository validation	2026-11-30T21:52:50.8133582Z     Checking getrandom v0.2.17
+validate	Run repository validation	2026-11-30T21:52:50.8743858Z     Checking litemap v0.8.3
+validate	Run repository validation	2026-11-30T21:52:50.8871295Z     Checking smallvec v1.16.3
+validate	Run repository validation	2026-11-30T21:52:50.9704191Z    Compiling libm v0.2.16
+validate	Run repository validation	2026-11-30T21:52:50.9817654Z     Checking utf8_iter v1.0.4
+validate	Run repository validation	2026-11-30T21:52:51.0323992Z    Compiling icu_normalizer_data v2.3.0
+validate	Run repository validation	2026-11-30T21:52:51.0914155Z    Compiling icu_properties_data v2.3.0
+validate	Run repository validation	2026-11-30T21:52:51.1087510Z    Compiling zerocopy v0.8.63
+validate	Run repository validation	2026-11-30T21:52:51.1650091Z    Compiling autocfg v1.5.1
+validate	Run repository validation	2026-11-30T21:52:51.3133594Z    Compiling ring v0.17.14
+validate	Run repository validation	2026-11-30T21:52:51.3345849Z     Checking base64ct v1.8.3
+validate	Run repository validation	2026-11-30T21:52:51.4113712Z    Compiling num-traits v0.2.19
+validate	Run repository validation	2026-11-30T21:52:51.4663954Z    Compiling crc32fast v1.5.2
+validate	Run repository validation	2026-11-30T21:52:51.5758494Z    Compiling synstructure v0.14.0
+validate	Run repository validation	2026-11-30T21:52:51.5929426Z     Checking pem-rfc7468 v0.7.0
+validate	Run repository validation	2026-11-30T21:52:52.2512334Z     Checking rand_core v0.6.4
+validate	Run repository validation	2026-11-30T21:52:52.2876709Z    Compiling zerofrom-derive v0.1.8
+validate	Run repository validation	2026-11-30T21:52:52.3200782Z    Compiling yoke-derive v0.8.4
+validate	Run repository validation	2026-11-30T21:52:52.7014000Z     Checking zerofrom v0.1.8
+validate	Run repository validation	2026-11-30T21:52:52.7254451Z    Compiling zerovec-derive v0.11.6
+validate	Run repository validation	2026-11-30T21:52:52.7419112Z     Checking yoke v0.8.3
+validate	Run repository validation	2026-11-30T21:52:52.8213396Z    Compiling displaydoc v0.2.7
+validate	Run repository validation	2026-11-30T21:52:53.1873839Z     Checking zerotrie v0.2.5
+validate	Run repository validation	2026-11-30T21:52:53.3084143Z     Checking rustls-pki-types v1.15.1
+validate	Run repository validation	2026-11-30T21:52:53.3654185Z     Checking zerovec v0.11.8
+validate	Run repository validation	2026-11-30T21:52:53.4903891Z     Checking simd-adler32 v0.3.10
+validate	Run repository validation	2026-11-30T21:52:53.5614901Z     Checking bitflags v2.13.2
+validate	Run repository validation	2026-11-30T21:52:53.6785727Z     Checking tinystr v0.8.4
+validate	Run repository validation	2026-11-30T21:52:53.7585102Z     Checking icu_locale_core v2.3.0
+validate	Run repository validation	2026-11-30T21:52:53.9019885Z     Checking potential_utf v0.1.6
+validate	Run repository validation	2026-11-30T21:52:53.9353449Z     Checking icu_collections v2.3.0
+validate	Run repository validation	2026-11-30T21:52:54.0647520Z     Checking der v0.7.10
+validate	Run repository validation	2026-11-30T21:52:54.2112862Z     Checking icu_provider v2.3.1
+validate	Run repository validation	2026-11-30T21:52:54.3263453Z     Checking icu_properties v2.3.0
+validate	Run repository validation	2026-11-30T21:52:54.4983628Z     Checking icu_normalizer v2.3.0
+validate	Run repository validation	2026-11-30T21:52:54.5063606Z     Checking ppv-lite86 v0.2.21
+validate	Run repository validation	2026-11-30T21:52:54.5793330Z     Checking inout v0.1.4
+validate	Run repository validation	2026-11-30T21:52:54.6243352Z     Checking block-buffer v0.10.4
+validate	Run repository validation	2026-11-30T21:52:54.6703517Z    Compiling pkg-config v0.3.34
+validate	Run repository validation	2026-11-30T21:52:54.6733940Z     Checking untrusted v0.9.0
+validate	Run repository validation	2026-11-30T21:52:54.6779019Z    Compiling vcpkg v0.2.15
+validate	Run repository validation	2026-11-30T21:52:54.7104258Z     Checking adler2 v2.0.1
+validate	Run repository validation	2026-11-30T21:52:54.7448755Z    Compiling serde_core v1.0.229
+validate	Run repository validation	2026-11-30T21:52:54.8712223Z     Checking log v0.4.34
+validate	Run repository validation	2026-11-30T21:52:54.9513610Z     Checking miniz_oxide v0.9.1
+validate	Run repository validation	2026-11-30T21:52:54.9748195Z     Checking idna_adapter v1.2.2
+validate	Run repository validation	2026-11-30T21:52:55.0203616Z     Checking rand_chacha v0.3.1
+validate	Run repository validation	2026-11-30T21:52:55.0663466Z    Compiling libsqlite3-sys v0.35.0
+validate	Run repository validation	2026-11-30T21:52:55.1173270Z     Checking digest v0.10.7
+validate	Run repository validation	2026-11-30T21:52:55.1749309Z     Checking cipher v0.4.4
+validate	Run repository validation	2026-11-30T21:52:55.2169666Z     Checking spki v0.7.3
+validate	Run repository validation	2026-11-30T21:52:55.2283454Z     Checking num-integer v0.1.47
+validate	Run repository validation	2026-11-30T21:52:55.2633777Z    Compiling zmij v1.0.23
+validate	Run repository validation	2026-11-30T21:52:55.2973985Z    Compiling rustix v1.1.5
+validate	Run repository validation	2026-11-30T21:52:55.3579121Z     Checking percent-encoding v2.3.2
+validate	Run repository validation	2026-11-30T21:52:55.4213502Z     Checking spin v0.9.9
+validate	Run repository validation	2026-11-30T21:52:55.4427206Z    Compiling num-bigint-dig v0.8.6
+validate	Run repository validation	2026-11-30T21:52:55.4703836Z    Compiling rustls v0.23.46
+validate	Run repository validation	2026-11-30T21:52:55.4850102Z     Checking subtle v2.6.1
+validate	Run repository validation	2026-11-30T21:52:55.5120253Z     Checking equivalent v1.0.3
+validate	Run repository validation	2026-11-30T21:52:55.5354246Z     Checking foldhash v0.1.5
+validate	Run repository validation	2026-11-30T21:52:55.5407856Z    Compiling getrandom v0.4.3
+validate	Run repository validation	2026-11-30T21:52:55.5409184Z     Checking once_cell v1.21.4
+validate	Run repository validation	2026-11-30T21:52:55.5903849Z     Checking cpufeatures v0.2.17
+validate	Run repository validation	2026-11-30T21:52:55.6138267Z     Checking hashbrown v0.17.1
+validate	Run repository validation	2026-11-30T21:52:55.6177124Z     Checking hashbrown v0.15.5
+validate	Run repository validation	2026-11-30T21:52:55.7033998Z     Checking lazy_static v1.5.1
+validate	Run repository validation	2026-11-30T21:52:55.7323423Z     Checking form_urlencoded v1.2.2
+validate	Run repository validation	2026-11-30T21:52:55.7793904Z     Checking rustls-webpki v0.103.15
+validate	Run repository validation	2026-11-30T21:52:55.7973584Z     Checking num-iter v0.1.46
+validate	Run repository validation	2026-11-30T21:52:55.8344294Z     Checking pkcs8 v0.10.2
+validate	Run repository validation	2026-11-30T21:52:55.9094409Z     Checking indexmap v2.14.2
+validate	Run repository validation	2026-11-30T21:52:55.9116516Z     Checking flate2 v1.1.10
+validate	Run repository validation	2026-11-30T21:52:56.0414045Z     Checking rand v0.8.5
+validate	Run repository validation	2026-11-30T21:52:56.0844041Z     Checking idna v1.1.0
+validate	Run repository validation	2026-11-30T21:52:56.2883317Z     Checking webpki-roots v1.0.9
+validate	Run repository validation	2026-11-30T21:52:56.3283441Z     Checking errno v0.3.14
+validate	Run repository validation	2026-11-30T21:52:56.3753852Z     Checking option-ext v0.2.0
+validate	Run repository validation	2026-11-30T21:52:56.3823203Z     Checking linux-raw-sys v0.12.1
+validate	Run repository validation	2026-11-30T21:52:56.4003469Z    Compiling serde_json v1.0.154
+validate	Run repository validation	2026-11-30T21:52:56.4783354Z     Checking bumpalo v3.20.3
+validate	Run repository validation	2026-11-30T21:52:56.5754182Z    Compiling zip v2.6.1
+validate	Run repository validation	2026-11-30T21:52:56.5813566Z     Checking memchr v2.8.3
+validate	Run repository validation	2026-11-30T21:52:56.6493504Z    Compiling signal-hook v0.3.18
+validate	Run repository validation	2026-11-30T21:52:56.7337677Z    Compiling serde v1.0.229
+validate	Run repository validation	2026-11-30T21:52:56.8790064Z     Checking zopfli v0.8.4
+validate	Run repository validation	2026-11-30T21:52:57.0934269Z     Checking dirs-sys v0.5.0
+validate	Run repository validation	2026-11-30T21:52:57.4743614Z     Checking signal-hook-registry v1.4.8
+validate	Run repository validation	2026-11-30T21:52:57.5583575Z     Checking webpki-roots v0.26.11
+validate	Run repository validation	2026-11-30T21:52:57.5793583Z     Checking url v2.5.8
+validate	Run repository validation	2026-11-30T21:52:57.8383361Z     Checking hashlink v0.10.0
+validate	Run repository validation	2026-11-30T21:52:57.9041343Z     Checking pkcs1 v0.7.5
+validate	Run repository validation	2026-11-30T21:52:58.0734772Z     Checking sha2 v0.10.9
+validate	Run repository validation	2026-11-30T21:52:58.1253524Z     Checking signature v2.2.0
+validate	Run repository validation	2026-11-30T21:52:58.1713336Z     Checking nix v0.27.1
+validate	Run repository validation	2026-11-30T21:52:58.2322685Z    Compiling serde_derive v1.0.229
+validate	Run repository validation	2026-11-30T21:52:58.9703679Z     Checking fallible-iterator v0.3.0
+validate	Run repository validation	2026-11-30T21:52:59.1353531Z     Checking toml_datetime v0.6.11
+validate	Run repository validation	2026-11-30T21:52:59.2093845Z     Checking base64 v0.22.1
+validate	Run repository validation	2026-11-30T21:52:59.3413613Z     Checking winnow v0.7.15
+validate	Run repository validation	2026-11-30T21:52:59.5806242Z     Checking byteorder v1.5.0
+validate	Run repository validation	2026-11-30T21:52:59.6603513Z     Checking toml_write v0.1.2
+validate	Run repository validation	2026-11-30T21:52:59.7463359Z     Checking itoa v1.0.18
+validate	Run repository validation	2026-11-30T21:52:59.8104056Z     Checking fallible-streaming-iterator v0.1.9
+validate	Run repository validation	2026-11-30T21:52:59.8638140Z     Checking tinyvec v1.13.3
+validate	Run repository validation	2026-11-30T21:53:00.0683979Z     Checking fastrand v2.5.0
+validate	Run repository validation	2026-11-30T21:53:00.1553823Z     Checking tempfile v3.27.0
+validate	Run repository validation	2026-11-30T21:53:00.2602325Z     Checking unicode-normalization v0.1.25
+validate	Run repository validation	2026-11-30T21:53:00.2913523Z     Checking toml_edit v0.22.27
+validate	Run repository validation	2026-11-30T21:53:00.6193396Z     Checking xts-mode v0.5.1
+validate	Run repository validation	2026-11-30T21:53:00.6643508Z     Checking ureq v2.12.1
+validate	Run repository validation	2026-11-30T21:53:00.9413623Z     Checking command-group v5.0.1
+validate	Run repository validation	2026-11-30T21:53:00.9883964Z     Checking rsa v0.9.10
+validate	Run repository validation	2026-11-30T21:53:01.0533601Z     Checking dirs v6.0.0
+validate	Run repository validation	2026-11-30T21:53:01.0867585Z     Checking aes v0.8.4
+validate	Run repository validation	2026-11-30T21:53:01.2113567Z     Checking ctr v0.9.2
+validate	Run repository validation	2026-11-30T21:53:01.2853400Z     Checking fs2 v0.4.3
+validate	Run repository validation	2026-11-30T21:53:01.8947923Z     Checking rusqlite v0.37.0
+validate	Run repository validation	2026-11-30T21:53:02.1962916Z     Checking nscb v0.1.0 (/home/runner/work/NSCB/NSCB)
+validate	Run repository validation	2026-11-30T21:53:07.1028599Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.64s
+validate	Run repository validation	2026-11-30T21:53:07.1481887Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc RUSTFMT=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustfmt PATH="/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin:$PATH" /home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo check --locked --lib --no-default-features
+validate	Run repository validation	2026-11-30T21:53:07.2045595Z     Checking ppv-lite86 v0.2.21
+validate	Run repository validation	2026-11-30T21:53:07.3192034Z     Checking rand_chacha v0.3.1
+validate	Run repository validation	2026-11-30T21:53:07.3734630Z     Checking rand v0.8.5
+validate	Run repository validation	2026-11-30T21:53:07.5603818Z     Checking num-bigint-dig v0.8.6
+validate	Run repository validation	2026-11-30T21:53:07.8995345Z     Checking rsa v0.9.10
+validate	Run repository validation	2026-11-30T21:53:08.0598804Z     Checking nscb v0.1.0 (/home/runner/work/NSCB/NSCB)
+validate	Run repository validation	2026-11-30T21:53:10.1099022Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.95s
+validate	Run repository validation	2026-11-30T21:53:10.1734793Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc RUSTFMT=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustfmt PATH="/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin:$PATH" /home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo fmt --all -- --check
+validate	Run repository validation	2026-11-30T21:53:11.2100171Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustc RUSTFMT=/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/rustfmt PATH="/home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin:$PATH" /home/runner/.rustup/toolchains/1.98.1-x86_64-unknown-linux-gnu/bin/cargo clippy --locked --all-targets --all-features -- -D warnings
+validate	Run repository validation	2026-11-30T21:53:11.3150963Z     Checking nscb v0.1.0 (/home/runner/work/NSCB/NSCB)
+validate	Run repository validation	2026-11-30T21:53:15.5954634Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+validate	Run repository validation	2026-11-30T21:53:15.6023435Z     --> src/split_operation/direct_fat32.rs:6963:39
+validate	Run repository validation	2026-11-30T21:53:15.6053026Z      |
+validate	Run repository validation	2026-11-30T21:53:15.6112892Z 6963 |                 let manifest_sha256 = manifest_sha256.clone();
+validate	Run repository validation	2026-11-30T21:53:15.6132885Z      |                                       ^^^^^^^^^^^^^^^^^^^^^^^ help: try dereferencing it: `*manifest_sha256`
+validate	Run repository validation	2026-11-30T21:53:15.6168347Z      |
+validate	Run repository validation	2026-11-30T21:53:15.6253357Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+validate	Run repository validation	2026-11-30T21:53:15.6354465Z      = note: `-D clippy::clone-on-copy` implied by `-D warnings`
+validate	Run repository validation	2026-11-30T21:53:15.6373091Z      = help: to override `-D warnings` add `#[allow(clippy::clone_on_copy)]`
+validate	Run repository validation	2026-11-30T21:53:15.6454315Z 
+validate	Run repository validation	2026-11-30T21:53:15.6483115Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+validate	Run repository validation	2026-11-30T21:53:15.6543054Z     --> src/split_operation/direct_fat32.rs:6989:47
+validate	Run repository validation	2026-11-30T21:53:15.6555283Z      |
+validate	Run repository validation	2026-11-30T21:53:15.6633023Z 6989 |                 let revoker_manifest_sha256 = manifest_sha256.clone();
+validate	Run repository validation	2026-11-30T21:53:15.6693215Z      |                                               ^^^^^^^^^^^^^^^^^^^^^^^ help: try dereferencing it: `*manifest_sha256`
+validate	Run repository validation	2026-11-30T21:53:15.6783019Z      |
+validate	Run repository validation	2026-11-30T21:53:15.6844686Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+validate	Run repository validation	2026-11-30T21:53:15.6902846Z 
+validate	Run repository validation	2026-11-30T21:53:15.6932985Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+validate	Run repository validation	2026-11-30T21:53:15.6973106Z     --> src/split_operation/direct_fat32.rs:6994:51
+validate	Run repository validation	2026-11-30T21:53:15.7042778Z      |
+validate	Run repository validation	2026-11-30T21:53:15.7072932Z 6994 |                     let revoker_manifest_sha256 = revoker_manifest_sha256.clone();
+validate	Run repository validation	2026-11-30T21:53:15.7133095Z      |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try removing the `clone` call: `revoker_manifest_sha256`
+validate	Run repository validation	2026-11-30T21:53:15.7142722Z      |
+validate	Run repository validation	2026-11-30T21:53:15.7193050Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+validate	Run repository validation	2026-11-30T21:53:15.7242526Z 
+validate	Run repository validation	2026-11-30T21:53:15.9853359Z error: could not compile `nscb` (lib test) due to 3 previous errors
+validate	Run repository validation	2026-11-30T21:53:15.9873447Z warning: build failed, waiting for other jobs to finish...
+validate	Run repository validation	2026-11-30T21:53:17.2400133Z make: *** [Makefile:96: lint] Error 101
+validate	Run repository validation	2026-11-30T21:53:17.2414405Z ##[error]Process completed with exit code 2.
+validate	Post Check out source	﻿2026-11-30T21:53:17.2498916Z Post job cleanup.
+validate	Post Check out source	2026-11-30T21:53:17.3062706Z [command]/usr/bin/git version
+validate	Post Check out source	2026-11-30T21:53:17.3097370Z git version 2.56.1
+validate	Post Check out source	2026-11-30T21:53:17.3123179Z Temporarily overriding HOME='/home/runner/work/_temp/ea658b8c-e2cb-45d0-82c8-cf57d3c337f3' before making global git config changes
+validate	Post Check out source	2026-11-30T21:53:17.3123932Z Adding repository directory to the temporary git global config as a safe directory
+validate	Post Check out source	2026-11-30T21:53:17.3127271Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/NSCB/NSCB
+validate	Post Check out source	2026-11-30T21:53:17.3158785Z Removing SSH command configuration
+validate	Post Check out source	2026-11-30T21:53:17.3164156Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+validate	Post Check out source	2026-11-30T21:53:17.3195471Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+validate	Post Check out source	2026-11-30T21:53:17.3427669Z Removing HTTP extra header
+validate	Post Check out source	2026-11-30T21:53:17.3429262Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+validate	Post Check out source	2026-11-30T21:53:17.3458352Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+validate	Post Check out source	2026-11-30T21:53:17.3663604Z Removing includeIf entries pointing to credentials config files
+validate	Post Check out source	2026-11-30T21:53:17.3676514Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+validate	Post Check out source	2026-11-30T21:53:17.3726445Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+validate	Complete job	﻿2026-11-30T21:53:17.4056032Z Cleaning up orphan processes

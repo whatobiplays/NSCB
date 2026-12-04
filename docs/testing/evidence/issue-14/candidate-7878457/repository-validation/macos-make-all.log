@@ -1,0 +1,518 @@
+macOS 15 ARM64 make all	Set up job	﻿2026-11-30T21:52:43.1722700Z Current runner version: '2.338.2'
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1736750Z ##[group]Runner Image Provisioner
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1737260Z Hosted Compute Agent
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1737630Z Version: 20261111.635
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1738030Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1738490Z Build Date: 2026-11-11T01:49:01Z
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1738920Z Worker ID: {e0f08053-99bb-45e7-a317-8358949e230a}
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1739350Z Region: westus
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1739700Z Cloud: MacCloud
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1740040Z ##[endgroup]
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1740840Z ##[group]Operating System
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1741230Z macOS
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1741540Z 15.8.2
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1742050Z 24H232
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1742510Z ##[endgroup]
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1742890Z ##[group]Runner Image
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1743330Z Image: macos-15-arm64
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1743890Z Version: 20261123.0558.1
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1744730Z Included Software: https://github.com/actions/runner-images/blob/macos-15-arm64/20261123.0558/images/macos/macos-15-arm64-Readme.md
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1745970Z Image Release: https://github.com/actions/runner-images/releases/tag/macos-15-arm64%2F20261123.0558
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1746730Z ##[endgroup]
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1747660Z ##[group]GITHUB_TOKEN Permissions
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1748740Z Contents: read
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1749160Z Metadata: read
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1749570Z ##[endgroup]
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1750890Z Secret source: Actions
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1751680Z Cache mode: write
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.1752340Z Prepare workflow directory
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.2002190Z Prepare all required actions
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.2053500Z Getting action download info
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.5148240Z Download action repository 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803' (SHA:d23441a48e516b6c34aea4fa41551a30e30af803)
+macOS 15 ARM64 make all	Set up job	2026-11-30T21:52:43.8296020Z Complete job name: macOS 15 ARM64 make all
+macOS 15 ARM64 make all	Check out source	﻿2026-11-30T21:52:43.9234480Z ##[group]Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9235450Z with:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9235810Z   persist-credentials: false
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9236190Z   repository: whatobiplays/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9239100Z   token: ***
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9239410Z   ssh-strict: true
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9239740Z   ssh-user: git
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9240040Z   clean: true
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9240370Z   sparse-checkout-cone-mode: true
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9240750Z   fetch-depth: 1
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9241070Z   fetch-tags: false
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9241400Z   show-progress: true
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9241730Z   lfs: false
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9242040Z   submodules: false
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9242370Z   set-safe-directory: true
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9242750Z   allow-unsafe-pr-checkout: false
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9243300Z env:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9243650Z   RUSTUP_TOOLCHAIN: 1.98.1-aarch64-apple-darwin
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:43.9244080Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2031120Z Syncing repository: whatobiplays/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2032560Z ##[group]Getting Git version info
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2033100Z Working directory is '/Users/runner/work/NSCB/NSCB'
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2079100Z [command]/opt/homebrew/bin/git version
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2333300Z git version 2.56.1
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2349420Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2357770Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/9fd136a6-f60b-4922-b60a-5bac8a77b7b0/.gitconfig'
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2367740Z Temporarily overriding HOME='/Users/runner/work/_temp/9fd136a6-f60b-4922-b60a-5bac8a77b7b0' before making global git config changes
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2370450Z Adding repository directory to the temporary git global config as a safe directory
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2372780Z [command]/opt/homebrew/bin/git config --global --add safe.directory /Users/runner/work/NSCB/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2469810Z Deleting the contents of '/Users/runner/work/NSCB/NSCB'
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2473480Z ##[group]Determining repository object format
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2475620Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2477280Z ##[group]Initializing the repository
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2480040Z [command]/opt/homebrew/bin/git init /Users/runner/work/NSCB/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2713280Z hint: Using 'master' as the name for the initial branch. This default branch name
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2715450Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2716880Z hint: to use in all of your new repositories, which will suppress this warning,
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2718510Z hint: call:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2719090Z hint:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2719580Z hint: 	git config --global init.defaultBranch <name>
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2720080Z hint:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2720690Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2723010Z hint: 'development'. The just-created branch can be renamed via this command:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2724030Z hint:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2724390Z hint: 	git branch -m <name>
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2724820Z hint:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2725420Z hint: Disable this message with "git config set advice.defaultBranchName false"
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2726400Z Initialized empty Git repository in /Users/runner/work/NSCB/NSCB/.git/
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2736100Z [command]/opt/homebrew/bin/git remote add origin https://github.com/whatobiplays/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2818060Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2842560Z ##[group]Disabling automatic garbage collection
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2843490Z [command]/opt/homebrew/bin/git config --local gc.auto 0
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2911330Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2913380Z ##[group]Setting up auth
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2915100Z Removing SSH command configuration
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2916310Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.2999040Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.3960220Z Removing HTTP extra header
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.3963190Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.4030400Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.4861340Z Removing includeIf entries pointing to credentials config files
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.4863530Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.4914740Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5628200Z [command]/opt/homebrew/bin/git config --file /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5704810Z [command]/opt/homebrew/bin/git config --local includeIf.gitdir:/Users/runner/work/NSCB/NSCB/.git.path /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5759220Z [command]/opt/homebrew/bin/git config --local includeIf.gitdir:/Users/runner/work/NSCB/NSCB/.git/worktrees/*.path /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5823230Z [command]/opt/homebrew/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5875620Z [command]/opt/homebrew/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5933050Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5940250Z ##[group]Fetching the repository
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:44.5943270Z [command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +87a17fbf9408fc95cb0d28801901fdb80b94fd4b:refs/remotes/pull/95/merge
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4434980Z From https://github.com/whatobiplays/NSCB
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4436170Z  * [new ref]         87a17fbf9408fc95cb0d28801901fdb80b94fd4b -> pull/95/merge
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4439060Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4439980Z ##[group]Determining the checkout info
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4441080Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4442930Z [command]/opt/homebrew/bin/git sparse-checkout disable
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4518630Z [command]/opt/homebrew/bin/git config --local --unset-all extensions.worktreeConfig
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4573370Z ##[group]Checking out the ref
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.4576080Z [command]/opt/homebrew/bin/git checkout --progress --force refs/remotes/pull/95/merge
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5111560Z HEAD is now at 87a17fb Merge 787845764f25af177ece0598002c9cd859529899 into 2a0627fed6fb7af1761e51c4d36ccfdb08ebbc44
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5121610Z ##[endgroup]
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5199760Z [command]/opt/homebrew/bin/git log -1 --format=%H
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5260530Z 87a17fbf9408fc95cb0d28801901fdb80b94fd4b
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5266470Z ##[group]Removing auth
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5267310Z Removing SSH command configuration
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5269980Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5334550Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5987380Z Removing HTTP extra header
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.5989190Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6035330Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6596350Z Removing includeIf entries pointing to credentials config files
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6599510Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6648380Z includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6650230Z includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git/worktrees/*.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6651700Z includeif.gitdir:/github/workspace/.git.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6652990Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6657450Z [command]/opt/homebrew/bin/git config --local --get-all includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6699630Z /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6713060Z [command]/opt/homebrew/bin/git config --local --unset includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git.path /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6761200Z [command]/opt/homebrew/bin/git config --local --get-all includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git/worktrees/*.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6806320Z /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6810870Z [command]/opt/homebrew/bin/git config --local --unset includeif.gitdir:/Users/runner/work/NSCB/NSCB/.git/worktrees/*.path /Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6864970Z [command]/opt/homebrew/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6906390Z /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6910680Z [command]/opt/homebrew/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6955650Z [command]/opt/homebrew/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6996660Z /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.6999460Z [command]/opt/homebrew/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.7044210Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.7619330Z Removing credentials config '/Users/runner/work/_temp/git-credentials-2c96af7f-4dd3-4248-88aa-3324d80be3c9.config'
+macOS 15 ARM64 make all	Check out source	2026-11-30T21:52:45.7624280Z ##[endgroup]
+macOS 15 ARM64 make all	Verify ARM64 runner	﻿2026-11-30T21:52:45.7973890Z ##[group]Run test "$(uname -m)" = "arm64"
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.7974340Z ^[[36;1mtest "$(uname -m)" = "arm64"^[[0m
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.7974920Z ^[[36;1mrustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt^[[0m
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.7975570Z ^[[36;1mrustc_info="$(rustup run "$RUSTUP_TOOLCHAIN" rustc -vV)"^[[0m
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.7975990Z ^[[36;1mprintf '%s\n' "$rustc_info"^[[0m
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.7976420Z ^[[36;1mprintf '%s\n' "$rustc_info" | grep -Fx "host: aarch64-apple-darwin"^[[0m
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.8007130Z shell: /bin/bash --noprofile --norc -e -o pipefail {0}
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.8007510Z env:
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.8007810Z   RUSTUP_TOOLCHAIN: 1.98.1-aarch64-apple-darwin
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.8008170Z ##[endgroup]
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:45.8626940Z info: syncing channel updates for 1.98.1-aarch64-apple-darwin
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:46.0699280Z info: latest update on 2026-09-03 for version 1.98.1 (48a229cea 2026-09-01)
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:46.0703820Z info: downloading 5 components
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.0384920Z 
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.0791300Z   1.98.1-aarch64-apple-darwin installed - rustc 1.98.1 (48a229cea 2026-09-01)
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.0792380Z info: self-update is disabled for this build of rustup
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.0796820Z info: any updates to rustup will need to be fetched with your system package manager
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.0797180Z 
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1345660Z rustc 1.98.1 (48a229cea 2026-09-01)
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1346670Z binary: rustc
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1347850Z commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1350880Z commit-date: 2026-09-01
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1351280Z host: aarch64-apple-darwin
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1351930Z release: 1.98.1
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1352560Z LLVM version: 22.1.8
+macOS 15 ARM64 make all	Verify ARM64 runner	2026-11-30T21:52:52.1483470Z host: aarch64-apple-darwin
+macOS 15 ARM64 make all	Run full repository validation	﻿2026-11-30T21:52:52.1976990Z ##[group]Run make all
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:52.1977680Z ^[[36;1mmake all^[[0m
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:52.2027820Z shell: /bin/bash -e {0}
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:52.2028110Z env:
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:52.2028360Z   RUSTUP_TOOLCHAIN: 1.98.1-aarch64-apple-darwin
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:52.2028720Z ##[endgroup]
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:52:53.1064740Z PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:00.5395620Z Content policy passed for the Git index and working tree.
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:00.5456650Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --all-targets --all-features
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:00.7213220Z     Updating crates.io index
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.1348350Z  Downloading crates ...
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2127690Z   Downloaded autocfg v1.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2199800Z   Downloaded cfg-if v1.0.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2243700Z   Downloaded adler2 v2.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2269120Z   Downloaded byteorder v1.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2299410Z   Downloaded block-buffer v0.10.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2314020Z   Downloaded rand_chacha v0.3.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2356050Z   Downloaded cipher v0.4.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2399830Z   Downloaded base64ct v1.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2473520Z   Downloaded zmij v1.0.23
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2498830Z   Downloaded crypto-common v0.1.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2511820Z   Downloaded cpufeatures v0.2.17
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2533750Z   Downloaded potential_utf v0.1.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2553750Z   Downloaded proc-macro2 v1.0.107
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2601180Z   Downloaded itoa v1.0.18
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2624580Z   Downloaded unicode-normalization v0.1.25
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2681420Z   Downloaded utf8_iter v1.0.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2715030Z   Downloaded xts-mode v0.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2745070Z   Downloaded version_check v0.9.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2781620Z   Downloaded dirs v6.0.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2798590Z   Downloaded lazy_static v1.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2825770Z   Downloaded const-oid v0.9.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2854850Z   Downloaded crc32fast v1.5.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2887190Z   Downloaded inout v0.1.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2910680Z   Downloaded jobserver v0.1.35
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2930910Z   Downloaded num-iter v0.1.46
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.2977430Z   Downloaded ppv-lite86 v0.2.21
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3015140Z   Downloaded stable_deref_trait v1.2.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3017290Z   Downloaded base64 v0.22.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3115280Z   Downloaded dirs-sys v0.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3172970Z   Downloaded fallible-iterator v0.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3197860Z   Downloaded find-msvc-tools v0.1.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3272950Z   Downloaded equivalent v1.0.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3279690Z   Downloaded idna_adapter v1.2.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3296990Z   Downloaded signature v2.2.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3320050Z   Downloaded untrusted v0.9.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3347460Z   Downloaded zerovec-derive v0.11.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3400720Z   Downloaded fallible-streaming-iterator v0.1.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3413380Z   Downloaded subtle v2.6.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3499440Z   Downloaded toml_datetime v0.6.11
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.3550780Z   Downloaded webpki-roots v0.26.11
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4206170Z   Downloaded yoke-derive v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4225830Z   Downloaded generic-array v0.14.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4249050Z   Downloaded option-ext v0.2.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4260830Z   Downloaded quote v1.0.47
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4308720Z   Downloaded rustls-pki-types v1.15.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4350430Z   Downloaded writeable v0.6.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4381700Z   Downloaded zerofrom v0.1.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4409070Z   Downloaded zerofrom-derive v0.1.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4422290Z   Downloaded once_cell v1.21.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4460640Z   Downloaded percent-encoding v2.3.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4471630Z   Downloaded yoke v0.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4500010Z   Downloaded zeroize v1.9.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4520760Z   Downloaded synstructure v0.14.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4533890Z   Downloaded tinystr v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4562830Z   Downloaded bitflags v2.13.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4689810Z   Downloaded errno v0.3.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4760100Z   Downloaded form_urlencoded v1.2.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4760880Z   Downloaded fs2 v0.4.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4761290Z   Downloaded pem-rfc7468 v0.7.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4762430Z   Downloaded pkg-config v0.3.34
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4763420Z   Downloaded rand_core v0.6.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4769880Z   Downloaded sha2 v0.10.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4808580Z   Downloaded spki v0.7.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4835290Z   Downloaded toml_write v0.1.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4853630Z   Downloaded unicode-ident v1.0.27
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4906610Z   Downloaded zopfli v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4943900Z   Downloaded tinyvec v1.13.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.4999270Z   Downloaded ctr v0.9.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5039950Z   Downloaded der v0.7.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5121810Z   Downloaded digest v0.10.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5166430Z   Downloaded displaydoc v0.2.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5187980Z   Downloaded fastrand v2.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5208160Z   Downloaded foldhash v0.1.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5227560Z   Downloaded litemap v0.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5269640Z   Downloaded miniz_oxide v0.9.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5303520Z   Downloaded num-traits v0.2.19
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5350160Z   Downloaded pkcs1 v0.7.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5394220Z   Downloaded pkcs8 v0.10.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5462330Z   Downloaded shlex v2.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5481260Z   Downloaded signal-hook v0.3.18
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5530660Z   Downloaded signal-hook-registry v1.4.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5548050Z   Downloaded simd-adler32 v0.3.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5580200Z   Downloaded smallvec v1.16.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5603540Z   Downloaded spin v0.9.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5643870Z   Downloaded getrandom v0.4.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5723790Z   Downloaded hashlink v0.10.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5750480Z   Downloaded num-integer v0.1.47
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5773160Z   Downloaded zstd v0.14.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5836690Z   Downloaded zstd-safe v8.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5865330Z   Downloaded tempfile v3.27.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5903360Z   Downloaded aes v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.5956760Z   Downloaded bumpalo v3.20.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6007530Z   Downloaded cc v1.8.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6062970Z   Downloaded getrandom v0.2.17
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6110240Z   Downloaded toml_edit v0.22.27
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6186730Z   Downloaded ureq v2.12.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6263510Z   Downloaded zerotrie v0.2.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6336010Z   Downloaded zip v2.6.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6400170Z   Downloaded url v2.5.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6439280Z   Downloaded typenum v1.20.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6493960Z   Downloaded icu_normalizer_data v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6523550Z   Downloaded log v0.4.34
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6560000Z   Downloaded zerovec v0.11.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6664700Z   Downloaded serde_core v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6704660Z   Downloaded serde_derive v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6753730Z   Downloaded rustls-webpki v0.103.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6801250Z   Downloaded winnow v0.7.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.6989860Z   Downloaded vcpkg v0.2.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.7949540Z   Downloaded flate2 v1.1.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8033120Z   Downloaded icu_locale_core v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8161160Z   Downloaded icu_provider v2.3.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8223480Z   Downloaded serde v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8283340Z   Downloaded webpki-roots v1.0.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8320450Z   Downloaded zlib-rs v0.6.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8408700Z   Downloaded icu_collections v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8525350Z   Downloaded memchr v2.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8634790Z   Downloaded rand v0.8.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8702060Z   Downloaded rsa v0.9.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8798940Z   Downloaded icu_properties v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8860200Z   Downloaded indexmap v2.14.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.8927290Z   Downloaded num-bigint-dig v0.8.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.9002140Z   Downloaded zerocopy v0.8.63
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.9572380Z   Downloaded command-group v5.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.9644470Z   Downloaded hashbrown v0.15.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.9726170Z   Downloaded hashbrown v0.17.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:01.9825960Z   Downloaded icu_properties_data v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0028740Z   Downloaded idna v1.1.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0095740Z   Downloaded libm v0.2.16
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0311490Z   Downloaded serde_json v1.0.154
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0443930Z   Downloaded rusqlite v0.37.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0590290Z   Downloaded zstd-sys v2.1.3+zstd.1.5.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.0861530Z   Downloaded nix v0.27.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.1030760Z   Downloaded syn v3.0.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.1229260Z   Downloaded rustls v0.23.46
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.1494130Z   Downloaded rustix v1.1.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.1973190Z   Downloaded icu_normalizer v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.2118800Z   Downloaded libc v0.2.190
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.2915030Z   Downloaded ring v0.17.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.3668430Z   Downloaded libsqlite3-sys v0.35.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.5044270Z    Compiling libc v0.2.190
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.5047290Z    Compiling proc-macro2 v1.0.107
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.5047530Z    Compiling unicode-ident v1.0.27
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:02.9314970Z    Compiling quote v1.0.47
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:05.3424240Z     Checking cfg-if v1.0.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.0192110Z    Compiling shlex v2.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.1439980Z    Compiling syn v3.0.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.1479540Z    Compiling find-msvc-tools v0.1.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.2355020Z    Compiling jobserver v0.1.35
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.3369660Z    Compiling version_check v0.9.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.5097220Z    Compiling cc v1.8.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.5612960Z     Checking stable_deref_trait v1.2.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.5929000Z    Compiling generic-array v0.14.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.7798030Z     Checking zeroize v1.9.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:06.9023680Z     Checking typenum v1.20.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:07.7324280Z    Compiling synstructure v0.14.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.0034650Z     Checking getrandom v0.2.17
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.0335210Z    Compiling pkg-config v0.3.34
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.0663870Z     Checking crypto-common v0.1.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.1153580Z     Checking litemap v0.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.2238520Z     Checking smallvec v1.16.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.3152960Z     Checking writeable v0.6.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.3564320Z     Checking const-oid v0.9.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.3666260Z    Compiling zerofrom-derive v0.1.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.4098880Z    Compiling yoke-derive v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.4204870Z    Compiling zerovec-derive v0.11.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.8721120Z     Checking zerofrom v0.1.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.8850380Z    Compiling displaydoc v0.2.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:08.9191580Z     Checking yoke v0.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.0019440Z    Compiling icu_properties_data v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.1203900Z     Checking zerovec v0.11.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.1812390Z    Compiling libm v0.2.16
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.3756950Z     Checking zerotrie v0.2.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.3768280Z    Compiling icu_normalizer_data v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.5521400Z    Compiling autocfg v1.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.5626330Z     Checking utf8_iter v1.0.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.5736560Z     Checking tinystr v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.6068710Z     Checking potential_utf v0.1.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.6559980Z    Compiling zerocopy v0.8.63
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.6768780Z     Checking icu_locale_core v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.7871810Z    Compiling num-traits v0.2.19
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.9297360Z     Checking icu_collections v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:09.9523690Z    Compiling ring v0.17.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:10.1183050Z     Checking base64ct v1.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:10.2059530Z     Checking icu_provider v2.3.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:10.2451340Z    Compiling crc32fast v1.5.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:10.3118280Z     Checking pem-rfc7468 v0.7.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:11.1961870Z    Compiling zstd-sys v2.1.3+zstd.1.5.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:11.4287690Z     Checking rand_core v0.6.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:11.5053570Z     Checking rustls-pki-types v1.15.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:11.6960380Z     Checking simd-adler32 v0.3.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:11.7815630Z     Checking bitflags v2.13.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:12.9384210Z     Checking ppv-lite86 v0.2.21
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:13.5370180Z     Checking icu_normalizer v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:13.7796480Z     Checking icu_properties v2.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.1941360Z     Checking der v0.7.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.4102160Z     Checking block-buffer v0.10.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.4576600Z     Checking inout v0.1.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.5073800Z     Checking errno v0.3.14
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.5545190Z    Compiling serde_core v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.7099730Z     Checking adler2 v2.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.7401310Z     Checking untrusted v0.9.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.7555800Z     Checking log v0.4.34
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:14.7770440Z    Compiling vcpkg v0.2.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.2251260Z    Compiling libsqlite3-sys v0.35.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.4254240Z     Checking miniz_oxide v0.9.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.6193460Z     Checking spki v0.7.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.6539610Z     Checking cipher v0.4.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.6878600Z     Checking digest v0.10.7
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.7485770Z     Checking idna_adapter v1.2.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.7843570Z     Checking num-integer v0.1.47
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.7962430Z     Checking rand_chacha v0.3.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.8754620Z     Checking cpufeatures v0.2.17
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.8926730Z    Compiling rustls v0.23.46
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.9138330Z     Checking hashbrown v0.17.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:15.9936470Z    Compiling num-bigint-dig v0.8.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.0903230Z     Checking foldhash v0.1.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.1464890Z     Checking equivalent v1.0.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.1716870Z    Compiling zmij v1.0.23
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.2957700Z    Compiling getrandom v0.4.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.4149770Z     Checking spin v0.9.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.5127930Z    Compiling zstd-safe v8.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.5228450Z    Compiling rustix v1.1.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.6889600Z     Checking once_cell v1.21.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.8185610Z     Checking percent-encoding v2.3.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.8305130Z     Checking subtle v2.6.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.8807380Z     Checking form_urlencoded v1.2.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.9390100Z     Checking lazy_static v1.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.9707480Z     Checking indexmap v2.14.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:16.9808790Z     Checking hashbrown v0.15.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.2258290Z     Checking num-iter v0.1.46
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.2555750Z     Checking rand v0.8.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.2661650Z     Checking idna v1.1.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.3367750Z     Checking pkcs8 v0.10.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.3965140Z     Checking flate2 v1.1.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.5703420Z     Checking rustls-webpki v0.103.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.8912180Z     Checking webpki-roots v1.0.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:17.9608430Z     Checking bumpalo v3.20.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:18.1161330Z    Compiling zip v2.6.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:18.2934750Z    Compiling signal-hook v0.3.18
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:18.4339930Z    Compiling serde v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:18.6861200Z    Compiling serde_json v1.0.154
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:18.8197430Z     Checking memchr v2.8.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:19.0191720Z     Checking option-ext v0.2.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:19.0734300Z     Checking dirs-sys v0.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:19.1659520Z     Checking zopfli v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:19.1680170Z     Checking webpki-roots v0.26.11
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:20.5883830Z     Checking pkcs1 v0.7.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:20.8869640Z     Checking url v2.5.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:22.0500050Z     Checking hashlink v0.10.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:23.2394470Z     Checking sha2 v0.10.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:23.4043430Z     Checking signature v2.2.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:23.4964980Z     Checking signal-hook-registry v1.4.8
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:23.5968480Z     Checking nix v0.27.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:24.1318190Z    Compiling serde_derive v1.0.229
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:24.4543010Z     Checking byteorder v1.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:24.5647410Z     Checking winnow v0.7.15
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:24.8069910Z     Checking base64 v0.22.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:24.9786580Z     Checking tinyvec v1.13.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.2405290Z     Checking toml_datetime v0.6.11
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.3425060Z     Checking fallible-iterator v0.3.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.5734740Z     Checking itoa v1.0.18
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.6759120Z     Checking fallible-streaming-iterator v0.1.9
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.7561510Z     Checking toml_write v0.1.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.8775950Z     Checking fastrand v2.5.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:25.9980970Z     Checking tempfile v3.27.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:26.1497130Z     Checking rusqlite v0.37.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:26.4518250Z     Checking toml_edit v0.22.27
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.2425750Z     Checking unicode-normalization v0.1.25
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.4385290Z     Checking ureq v2.12.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.5090350Z     Checking command-group v5.0.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.5867270Z     Checking xts-mode v0.5.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.7128120Z     Checking rsa v0.9.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:28.8013630Z     Checking zstd v0.14.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:29.0045810Z     Checking dirs v6.0.0
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:29.0547810Z     Checking aes v0.8.4
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:29.1451180Z     Checking ctr v0.9.2
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:29.2254720Z     Checking fs2 v0.4.3
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:29.5870860Z     Checking nscb v0.1.0 (/Users/runner/work/NSCB/NSCB)
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:43.6590170Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 43.07s
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:43.7269240Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --lib --no-default-features
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:44.0585030Z     Checking ppv-lite86 v0.2.21
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:44.1847940Z     Checking rand_chacha v0.3.1
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:44.2694100Z     Checking rand v0.8.5
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:44.5420890Z     Checking num-bigint-dig v0.8.6
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:45.0535710Z     Checking rsa v0.9.10
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:45.3124040Z     Checking nscb v0.1.0 (/Users/runner/work/NSCB/NSCB)
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:50.6016140Z     Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.85s
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:50.7218650Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo fmt --all -- --check
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:52.1471750Z env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/runner/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo clippy --locked --all-targets --all-features -- -D warnings
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:53:52.3807410Z     Checking nscb v0.1.0 (/Users/runner/work/NSCB/NSCB)
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.3773760Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.3875970Z     --> src/split_operation/direct_fat32.rs:6963:39
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.3987360Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4088720Z 6963 |                 let manifest_sha256 = manifest_sha256.clone();
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4198040Z      |                                       ^^^^^^^^^^^^^^^^^^^^^^^ help: try dereferencing it: `*manifest_sha256`
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4298420Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4400240Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4524690Z      = note: `-D clippy::clone-on-copy` implied by `-D warnings`
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4624380Z      = help: to override `-D warnings` add `#[allow(clippy::clone_on_copy)]`
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4732530Z 
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4847250Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.4969340Z     --> src/split_operation/direct_fat32.rs:6989:47
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5069980Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5185050Z 6989 |                 let revoker_manifest_sha256 = manifest_sha256.clone();
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5304310Z      |                                               ^^^^^^^^^^^^^^^^^^^^^^^ help: try dereferencing it: `*manifest_sha256`
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5405690Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5507130Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5628770Z 
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5852900Z error: using `clone` on type `Sha256Digest` which implements the `Copy` trait
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.5931590Z     --> src/split_operation/direct_fat32.rs:6994:51
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6037870Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6155380Z 6994 |                     let revoker_manifest_sha256 = revoker_manifest_sha256.clone();
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6256890Z      |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try removing the `clone` call: `revoker_manifest_sha256`
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6358330Z      |
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6492930Z      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#clone_on_copy
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.6595970Z 
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.8737460Z error: could not compile `nscb` (lib test) due to 3 previous errors
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:02.8797000Z warning: build failed, waiting for other jobs to finish...
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:03.1983610Z make: *** [lint] Error 101
+macOS 15 ARM64 make all	Run full repository validation	2026-11-30T21:54:03.2023250Z ##[error]Process completed with exit code 2.
+macOS 15 ARM64 make all	Post Check out source	﻿2026-11-30T21:54:03.2407080Z Post job cleanup.
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6121620Z [command]/opt/homebrew/bin/git version
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6406440Z git version 2.56.1
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6457750Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/65a33f2a-c31f-415d-97cd-010eff1ac24d/.gitconfig'
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6468800Z Temporarily overriding HOME='/Users/runner/work/_temp/65a33f2a-c31f-415d-97cd-010eff1ac24d' before making global git config changes
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6471200Z Adding repository directory to the temporary git global config as a safe directory
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6476840Z [command]/opt/homebrew/bin/git config --global --add safe.directory /Users/runner/work/NSCB/NSCB
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6593870Z Removing SSH command configuration
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6599340Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.6708900Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.7828280Z Removing HTTP extra header
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.7833010Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.7913850Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.8832000Z Removing includeIf entries pointing to credentials config files
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.8842890Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+macOS 15 ARM64 make all	Post Check out source	2026-11-30T21:54:03.9122060Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+macOS 15 ARM64 make all	Complete job	﻿2026-11-30T21:54:04.1256850Z Cleaning up orphan processes

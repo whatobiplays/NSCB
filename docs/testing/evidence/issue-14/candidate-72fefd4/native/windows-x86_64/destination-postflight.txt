@@ -1,0 +1,24 @@
+ Volume in drive G is NSCB
+ Volume Serial Number is 1ED8-A8D8
+ Volume in drive G is NSCB
+ Volume Serial Number is 1ED8-A8D8
+
+ Directory of G:\N72FEFD.BUN
+
+12/01/2026  07:49 PM    <DIR>                       .
+12/01/2026  07:49 PM    <DIR>                       ..
+12/01/2026  07:49 PM    <DIR>          QUALIF~1.NSP qualification-source-4g.nsp
+12/01/2026  07:50 PM               526 QUALIF~1.JSO qualification-source-4g.nsp.nscb-split.json
+               1 File(s)            526 bytes
+
+ Directory of G:\N72FEFD.BUN\qualification-source-4g.nsp
+
+12/01/2026  07:49 PM    <DIR>                       .
+12/01/2026  07:49 PM    <DIR>                       ..
+12/01/2026  07:50 PM        4294901760              00
+12/01/2026  07:50 PM             65536              01
+               2 File(s)     4294967296 bytes
+
+     Total Files Listed:
+               3 File(s)     4294967822 bytes
+               5 Dir(s)      4069650432 bytes free

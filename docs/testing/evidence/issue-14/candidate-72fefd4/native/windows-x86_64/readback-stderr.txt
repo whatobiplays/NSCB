@@ -1,0 +1,9 @@
+Outer bundle entries mismatch: expected 'qualification-source.nsp,qualification-source.nsp.nscb-split.json', found 
+'qualification-source-4g.nsp,qualification-source-4g.nsp.nscb-split.json'
+At C:\Users\nscb-test\AppData\Local\Temp\nscb-issue14\candidate-72fefd4\split_bundle_readback.ps1:111 char:9
++         throw "$Description entries mismatch: expected '$($expectedSo ...
++         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (Outer bundle en...scb-split.json':String) [], RuntimeException
+    + FullyQualifiedErrorId : Outer bundle entries mismatch: expected 'qualification-source.nsp,qualification-source.n 
+   sp.nscb-split.json', found 'qualification-source-4g.nsp,qualification-source-4g.nsp.nscb-split.json'
+ 

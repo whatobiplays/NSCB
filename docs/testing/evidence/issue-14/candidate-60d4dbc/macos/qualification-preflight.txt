@@ -1,0 +1,48 @@
+candidate_commit=60d4dbcb1e0e86990c1136f18ce0324da76f29c1
+candidate_tree=7145b3b2d3a07a1845a1b5dc21523a05f82bc975
+binary_sha256=90c37ce861ff2e2fad58cd057abbcda73a46523179ed8fb757e9686f57ee4990
+source_sha256=49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94
+source_bytes=4294967296
+bundle=/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount/nscb-issue14-60d4dbc-macos.bundle
+outer_absent_before_split=true
+Filesystem    1024-blocks Used Available Capacity iused ifree %iused  Mounted on
+/dev/disk19s1     8371220   60   8371160     1%       0     0     -   /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+   Device Identifier:         disk19s1
+   Device Node:               /dev/disk19s1
+   Whole:                     No
+   Part of Whole:             disk19
+
+   Volume Name:               NSCB-D14
+   Mounted:                   Yes
+   Mount Point:               /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/issue14-native-qualification-d11a23f/mount
+
+   Partition Type:            DOS_FAT_32
+   File System Personality:   MS-DOS FAT32
+   Type (Bundle):             msdos
+   Name (User Visible):       MS-DOS (FAT32)
+
+   OS Can Be Installed:       No
+   Media Type:                Generic
+   Protocol:                  Disk Image
+   SMART Status:              Not Supported
+   Volume UUID:               EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F
+   Partition Offset:          1048576 Bytes (2048 512-Byte-Device-Blocks)
+
+   Disk Size:                 8.6 GB (8588886016 Bytes) (exactly 16775168 512-Byte-Units)
+   Device Block Size:         512 Bytes
+
+   Volume Total Space:        8.6 GB (8572129280 Bytes) (exactly 16742440 512-Byte-Units)
+   Volume Used Space:         61.4 KB (61440 Bytes) (exactly 120 512-Byte-Units) (0.0%)
+   Volume Free Space:         8.6 GB (8572067840 Bytes) (exactly 16742320 512-Byte-Units) (100.0%)
+   Allocation Block Size:     4096 Bytes
+
+   Media OS Use Only:         No
+   Media Read-Only:           No
+   Volume Read-Only:          No
+
+   Device Location:           External
+   Removable Media:           Removable
+   Media Removal:             Software-Activated
+
+   Solid State:               Info not available
+

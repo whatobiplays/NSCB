@@ -1,0 +1,2 @@
+Filesystem    1024-blocks Used Available Capacity  Mounted on
+/dev/disk19s1     8371220   16   8371204     1%    <fixture-mount>

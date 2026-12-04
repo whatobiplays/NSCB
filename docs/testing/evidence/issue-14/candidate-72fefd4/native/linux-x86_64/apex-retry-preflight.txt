@@ -1,0 +1,11 @@
+Apex read-only retry preflight — 2026-12-02 06:08:29 UTC
+
+SSH alias: apex
+Remote UID: 1000
+Fixture mount: /home/daniel/nscb-fat32-a2.7q6co7/mount
+Mounted source and filesystem: /dev/loop28, vfat, read/write
+Loop backing file: /home/daniel/nscb-fat32-a2.7q6co7/fixture.img
+Available bytes: 4,275,908,608
+Minimum logical bytes for the 4 GiB output: 4,294,967,822, before FAT32 allocation and journal overhead
+
+The mount and backing-file identity were rechecked over the configured SSH alias. Available space remains below the minimum. No fixture write, cleanup, remount, or block-device access was attempted. Fresh Apex 4 GiB production remains unverified.

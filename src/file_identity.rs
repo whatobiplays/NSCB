@@ -6,7 +6,6 @@
 //! of the path before and after reading. Platforms that cannot report a stable
 //! file identity fail Split qualification closed.
 
-#[cfg(target_os = "macos")]
 use crate::sha256::Sha256Digest;
 use std::fs::{File, Metadata};
 use std::path::Path;
@@ -21,25 +20,21 @@ pub(crate) struct FileIdentity {
 
 impl FileIdentity {
     /// Reconstructs the two platform identity fields from a durable journal.
-    #[cfg(target_os = "macos")]
     pub(crate) const fn from_parts(first: u64, second: u64) -> Self {
         Self { first, second }
     }
 
     /// Returns the filesystem or volume identifier reported by the host.
-    #[cfg(target_os = "macos")]
     pub(crate) const fn device(self) -> u64 {
         self.first
     }
 
     /// Returns the file identifier reported by the host.
-    #[cfg(target_os = "macos")]
     pub(crate) const fn inode(self) -> u64 {
         self.second
     }
 
     /// Returns an opaque digest suitable for exposing identity evidence publicly.
-    #[cfg(target_os = "macos")]
     pub(crate) fn fingerprint(self) -> Sha256Digest {
         let mut bytes = [0_u8; 29];
         bytes[..13].copy_from_slice(b"nscb-file-id\0");
@@ -49,7 +44,6 @@ impl FileIdentity {
     }
 
     /// Reports whether two filesystem identities belong to the same volume.
-    #[cfg(target_os = "macos")]
     pub(crate) fn same_filesystem_as(self, other: Self) -> bool {
         self.first == other.first
     }

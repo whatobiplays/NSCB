@@ -1,0 +1,53 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (target/debug/build/nscb/3aa1b4bdcf76b220/out/nscb-3aa1b4bdcf76b220)
+
+running 46 tests
+test split_operation::direct_fat32::tests::artifact_inventory_marks_only_missing_or_changed_entries_uncertain ... ok
+test split_operation::direct_fat32::tests::direct_mount_child_identity_rejects_a_replaced_directory_path ... ok
+test split_operation::direct_fat32::tests::destination_lock_serializes_the_same_output_name ... ok
+test split_operation::direct_fat32::tests::direct_publication_rejects_replaced_segment_before_receipt_admission ... ok
+test split_operation::direct_fat32::tests::cancellation_before_new_output_receipt_validation_callback_is_accepted ... ok
+test split_operation::direct_fat32::tests::confirmed_receipt_remains_confirmed_when_journal_append_fails ... ok
+test split_operation::direct_fat32::tests::direct_publication_preserves_active_receipt_when_output_identity_changes ... ok
+test split_operation::direct_fat32::tests::cancellation_before_receipt_admission_is_accepted_with_an_active_prior_receipt ... ok
+test split_operation::direct_fat32::tests::active_prior_receipt_reuse_keeps_cancellation_open_until_completion ... ok
+test split_operation::direct_fat32::tests::cancellation_after_existing_receipt_journal_completion_is_reported ... ok
+test split_operation::direct_fat32::tests::linux_fat32_requires_native_magic_valid_geometry_and_more_than_fat16_clusters ... ok
+test split_operation::direct_fat32::tests::cancellation_at_existing_bundle_completion_is_atomic_and_preserves_receipt ... ok
+test split_operation::direct_fat32::tests::macos_mounted_filesystem_identification_rejects_apfs ... ok
+test split_operation::direct_fat32::tests::occupied_direct_destination_preserves_split_conflict_policy ... ok
+test split_operation::direct_fat32::tests::direct_transaction_does_not_reserve_an_output_while_a_cooperating_writer_holds_its_lock ... ok
+test split_operation::direct_fat32::tests::cancellation_after_existing_receipt_lookup_stops_completion ... ok
+test split_operation::direct_fat32::tests::cancellation_after_receipt_admission_is_refused_until_direct_commit_finishes ... ok
+test split_operation::direct_fat32::tests::partial_journal_path_keeps_observed_size_without_claiming_identity ... ok
+test split_operation::direct_fat32::tests::cancellation_before_already_up_to_date_receipt_validation_is_accepted ... ok
+test split_operation::direct_fat32::tests::receipt_validation_state_requires_consistent_writer_signals ... ok
+test split_operation::direct_fat32::tests::active_receipt_does_not_qualify_output_changed_during_planning_lookup ... ok
+test split_operation::direct_fat32::tests::retained_provisional_output_is_not_reported_as_cleanup_incomplete ... ok
+test split_operation::direct_fat32::tests::malformed_journal_preserves_all_observed_direct_artifacts_as_uncertain ... ok
+test split_operation::direct_fat32::tests::retained_storage_counts_provisional_payload_and_its_journal_once ... ok
+test split_operation::direct_fat32::tests::retained_storage_excludes_qualified_output_but_counts_its_journal ... ok
+test split_operation::direct_fat32::tests::competing_writers_with_same_predecessor_report_competitor_separately ... ok
+test split_operation::direct_fat32::tests::a_preexisting_revocation_allows_a_new_source_backed_split_receipt ... ok
+test split_operation::direct_fat32::tests::unjournaled_directory_entries_are_retained_as_uncertain_artifacts ... ok
+test split_operation::direct_fat32::tests::completed_journal_is_preserved_when_destination_is_published_again ... ok
+test split_operation::direct_fat32::tests::direct_publication_reuses_an_active_receipt_only_after_exact_manifest_installation ... ok
+test split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts ... ok
+test split_operation::direct_fat32::tests::direct_receipt_uncertainty_retains_output_and_does_not_claim_qualification ... ok
+test split_operation::direct_fat32::tests::direct_publication_writes_manifest_last_and_commits_source_backed_receipt ... ok
+test split_operation::direct_fat32::tests::stale_evidence_rejection_is_definite_without_an_active_receipt ... ok
+test split_operation::direct_fat32::tests::existing_direct_bundle_is_reverified_and_reuses_its_active_receipt ... ok
+test split_operation::direct_fat32::tests::receipt_validation_return_error_after_new_output_reuse_is_uncertain ... ok
+test split_operation::direct_fat32::tests::direct_skip_does_not_attribute_a_different_existing_receipt_to_this_operation ... ok
+test split_operation::direct_fat32::tests::receipt_validation_return_error_after_already_up_to_date_completion_is_uncertain ... ok
+test split_operation::direct_fat32::tests::direct_injected_sync_errors_preserve_unqualified_output_without_issuing_receipts ... ok
+test split_operation::direct_fat32::tests::rejected_receipt_journal_blocks_retry_and_preserves_provisional_output ... ok
+test split_operation::direct_fat32::tests::revocation_after_new_output_receipt_lookup_blocks_reuse_without_reissuing ... ok
+test split_operation::direct_fat32::tests::transferred_bundle_skips_without_mutating_destination_namespace ... ok
+test split_operation::direct_fat32::tests::revocation_after_already_up_to_date_lookup_prevents_completion ... ok
+test split_operation::direct_fat32::tests::unrelated_malformed_journal_does_not_block_a_new_destination ... ok
+test split_operation::direct_fat32::tests::direct_interruption_checkpoints_preserve_namespace_and_report_retained_bytes ... ok
+test split_operation::direct_fat32::tests::attribute_only_finalization_failures_continue_after_verified_sync ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 731 filtered out; finished in 3.03s
+

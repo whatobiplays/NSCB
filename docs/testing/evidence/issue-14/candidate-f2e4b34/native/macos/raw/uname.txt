@@ -1,0 +1,1 @@
+Darwin MacBook-Pro.obicloud.net 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 28 21:51:24 PDT 2026; root:xnu-13432.41.4~62/RELEASE_ARM64_T6050 arm64

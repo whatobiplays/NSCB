@@ -566,6 +566,11 @@ The `result` object serializes the complete `OperationResult`: `state`,
 `artifact_id`, `parent_artifact_id`, `relative_name`, parent and artifact
 identity fields, `role`, `path`, `length`, hashes, and `retained`; unavailable
 evidence is null. Only terminal results intentionally contain artifact paths.
+When known, retained file data is also reported as `retained_storage_bytes`;
+when its size cannot be established, `retained_storage_unknown` is true. These
+values remain in the durable result record after a process restart. Split
+results include `split_archive_attribute_status` when archive finalization was
+attempted, including the specific native attribute failure when one occurred.
 
 Copy-batch `job.result` records use schema version 2 in JSON and JSONL. Batch
 `job.event` records use version 2 in JSONL. Both include top-level

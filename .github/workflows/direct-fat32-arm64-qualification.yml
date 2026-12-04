@@ -1,0 +1,498 @@
+name: Direct FAT32 Linux ARM64 qualification
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - examples/**
+      - scripts/generate_split_qualification_source.py
+      - scripts/qualify_direct_fat32_mount_replacement.sh
+      - docs/testing/split_bundle_readback.py
+      - docs/testing/split_bundle_readback.ps1
+      - docs/testing/test_split_bundle_readback.py
+      - docs/testing/test_split_bundle_readback.ps1
+      - .github/workflows/direct-fat32-arm64-qualification.yml
+      - docs/testing/canonical-fat32-split-qualification.md
+      - docs/testing/evidence/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-build:
+    name: Windows x86_64 qualification binary
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1-x86_64-pc-windows-msvc
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out candidate
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:PR_HEAD_SHA) { throw "Expected pull request head $env:PR_HEAD_SHA; got $head" }
+          "candidate_commit=$head"
+
+      - name: Install Rust 1.98.1 MSVC
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+
+      - name: Verify Rust host and version
+        shell: pwsh
+        run: |
+          $info = rustup run $env:RUSTUP_TOOLCHAIN rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($info -notcontains "host: x86_64-pc-windows-msvc") { throw "Expected the x86_64 MSVC Rust host" }
+          $version = rustup run $env:RUSTUP_TOOLCHAIN rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($version -notmatch '^rustc 1\.98\.1(\s|$)') { throw "Expected Rust 1.98.1; got $version" }
+          $info
+
+      - name: Build the native qualification binary
+        id: build
+        shell: pwsh
+        run: |
+          cargo build --locked --release --features standalone-job-history --bin nscb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash target/release/nscb.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  nscb.exe" | Set-Content target/release/nscb.exe.sha256 -Encoding ascii
+          $env:PR_HEAD_SHA | Set-Content target/release/nscb.exe.candidate -Encoding ascii
+
+      - name: Test the PowerShell readback verifier
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'target/direct-fat32-readback'
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          $summary = Join-Path $evidence 'powershell-selftest-summary.json'
+          ./docs/testing/test_split_bundle_readback.ps1 `
+            -FixtureParent $evidence `
+            -SummaryPath $summary
+
+      - name: Cross-check Windows readback against Python
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'target/direct-fat32-readback'
+          $summaryPath = Join-Path $evidence 'powershell-selftest-summary.json'
+          $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+          $pythonReportPath = Join-Path $evidence 'python-cross-check.json'
+          $paths = $summary.paths
+          python -B docs/testing/split_bundle_readback.py `
+            --candidate synthetic `
+            --source $paths.source `
+            --bundle-dir $paths.bundle_directory `
+            --inner-dir $paths.inner_directory `
+            --manifest $paths.manifest `
+            --report $pythonReportPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pythonReport = Get-Content -LiteralPath $pythonReportPath -Raw | ConvertFrom-Json
+          $powerShellReport = $summary.valid_report
+          foreach ($name in @(
+              'candidate', 'source_length', 'source_sha256', 'reconstructed_length',
+              'reconstructed_sha256', 'reconstructed_matches_source',
+              'segments_match_manifest', 'manifest_matches_source', 'manifest_length',
+              'manifest_sha256', 'inventories_match', 'matches'
+          )) {
+            if ([string]$powerShellReport.$name -cne [string]$pythonReport.$name) {
+              throw "Readback implementations disagree on $name"
+            }
+          }
+          foreach ($name in @(
+              'outer_entries', 'expected_outer_entries', 'split_entries', 'expected_split_entries'
+          )) {
+            $left = @($powerShellReport.$name)
+            $right = @($pythonReport.$name)
+            if ($left.Count -ne $right.Count) { throw "Readback implementations disagree on $name count" }
+            for ($index = 0; $index -lt $left.Count; $index++) {
+              if ([string]::Compare([string]$left[$index], [string]$right[$index], [System.StringComparison]::Ordinal) -ne 0) {
+                throw "Readback implementations disagree on $name entry $index"
+              }
+            }
+          }
+          $leftSegments = @($powerShellReport.segments)
+          $rightSegments = @($pythonReport.segments)
+          if ($leftSegments.Count -ne $rightSegments.Count) { throw 'Readback implementations disagree on segment count' }
+          foreach ($index in 0..($leftSegments.Count - 1)) {
+            foreach ($name in @('name', 'length', 'manifest_length', 'sha256', 'manifest_sha256', 'matches_manifest')) {
+              if ([string]$leftSegments[$index].$name -cne [string]$rightSegments[$index].$name) {
+                throw "Readback implementations disagree on segment $index $name"
+              }
+            }
+          }
+          Write-Output 'windows_python_readback_parity=PASS'
+
+      - name: Test the Python readback verifier
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s docs/testing -p 'test_split_bundle_readback.py'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the candidate-bound binary
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: direct-fat32-windows-qualification-binary
+          path: |
+            target/release/nscb.exe
+            target/release/nscb.exe.sha256
+            target/release/nscb.exe.candidate
+            target/direct-fat32-readback/**
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-x86_64-native-build:
+    name: Linux x86_64 qualification binary
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out candidate
+        run: test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+
+      - name: Install Rust 1.98.1
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Verify Rust host and version
+        run: |
+          set -eu
+          info="$(rustup run "$RUSTUP_TOOLCHAIN" rustc -vV)"
+          printf '%s\n' "$info"
+          printf '%s\n' "$info" | grep -Fxq 'host: x86_64-unknown-linux-gnu'
+          rustup run "$RUSTUP_TOOLCHAIN" rustc --version | grep -Eq '^rustc 1\.98\.1( |$)'
+
+      - name: Test Python readback verifier on Linux x86_64
+        run: python3 -B -m unittest discover -s docs/testing -p 'test_split_bundle_readback.py'
+
+      - name: Build the native qualification binary
+        run: |
+          set -eu
+          cargo build --locked --release --features standalone-job-history --bin nscb
+          sha256sum target/release/nscb > target/release/nscb.sha256
+          printf '%s\n' "$PR_HEAD_SHA" > target/release/nscb.candidate
+
+      - name: Upload the candidate-bound binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: direct-fat32-linux-x86_64-qualification-binary
+          path: |
+            target/release/nscb
+            target/release/nscb.sha256
+            target/release/nscb.candidate
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-arm64-production:
+    name: Linux ARM64 direct FAT32 production
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pull request head
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify checked-out candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+
+      - name: Preflight native runner and disposable storage
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(id -u)" -ne 0
+          root="$RUNNER_TEMP/nscb-direct-fat32-qualification"
+          test ! -e "$root"
+          mkdir -p "$root/evidence"
+          printf 'NSCB_DIRECT_FAT32_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          for command in awk basename cat cargo cc cut df find findmnt git head id losetup mkdir mkfs.fat modprobe mount ps python3 rm rmdir rustup sha256sum sleep stat sudo tee touch tr truncate umount; do
+            if ! command -v "$command" >/dev/null 2>&1; then
+              if [[ "$command" == mkfs.fat ]]; then
+                sudo apt-get update
+                sudo apt-get install --yes --no-install-recommends dosfstools
+              else
+                echo "Missing runner command: $command" >&2
+                exit 1
+              fi
+            fi
+          done
+          test -c /dev/loop-control
+          sudo modprobe loop
+          sudo losetup --find >/dev/null
+          printf 'runner_arch=%s\nrunner_uid=%s\n' "$(uname -m)" "$(id -u)" \
+            | tee "$root/evidence/runner.txt"
+          cc --version | head -n 1 | tee -a "$root/evidence/runner.txt"
+
+      - name: Build optimized NSCB for native qualification
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(id -u)" -ne 0
+          rustup toolchain install 1.98.1 --profile minimal
+          cargo build --release --locked --bin nscb --features standalone-job-history
+          sha256sum target/release/nscb \
+            | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/binary-sha256.txt"
+
+      - name: Check space for the source and FAT32 output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          available_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')"
+          printf 'available_kib_after_build=%s\n' "$available_kib" \
+            | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/storage.txt"
+          test "$available_kib" -ge 9437184
+
+      - name: Create the disposable FAT32 image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_DIRECT_FAT32_ROOT"
+          image="$root/fat32.img"
+          mountpoint="$root/mount"
+          mkdir "$mountpoint"
+          truncate -s 8G "$image"
+          loop_device="$(sudo losetup --find --show "$image")"
+          printf 'NSCB_DIRECT_FAT32_LOOP=%s\n' "$loop_device" >> "$GITHUB_ENV"
+          sudo mkfs.fat -F 32 -s 8 "$loop_device"
+          sudo mount -t vfat \
+            -o "uid=$(id -u),gid=$(id -g),umask=077" \
+            "$loop_device" "$mountpoint"
+          test -w "$mountpoint"
+          touch "$mountpoint/.ordinary-user-write-check"
+          rm "$mountpoint/.ordinary-user-write-check"
+          {
+            printf 'fixture_image=%s\n' "$image"
+            printf 'loop_device=%s\n' "$loop_device"
+            printf 'mountpoint=%s\n' "$mountpoint"
+            findmnt --mountpoint "$mountpoint" --output ID,SOURCE,FSTYPE,OPTIONS
+            sudo losetup --list --noheadings --output NAME,MAJ:MIN,BACK-FILE "$loop_device"
+          } | tee "$root/evidence/fixture.txt"
+
+      - name: Run direct FAT32 fault matrix on the native filesystem
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_DIRECT_FAT32_ROOT"
+          test_root="$root/mount/unit-test-tmp"
+          mkdir "$test_root"
+          test "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" = vfat
+          printf 'test_tmpdir=%s\nfilesystem=%s\n' \
+            "$test_root" "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" \
+            | tee "$root/evidence/native-test-filesystem.txt"
+          TMPDIR="$test_root" cargo test --locked --lib --no-default-features \
+            split_operation::direct_fat32::tests -- --quiet
+          rmdir "$test_root"
+
+      - name: Test Python readback verifier on Linux ARM64
+        shell: bash
+        run: python3 -B -m unittest discover -s docs/testing -p 'test_split_bundle_readback.py'
+
+      - name: Generate and verify the independent 4 GiB source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          source="$NSCB_DIRECT_FAT32_ROOT/qualification-source.nsp"
+          python3 scripts/generate_split_qualification_source.py "$source" \
+            > "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json"
+          python3 - "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              result = json.load(stream)
+          assert result["size_bytes"] == 4_294_967_296, result
+          assert result["sha256"] == "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94", result
+          PY
+
+      - name: Run the production CLI and verify source-backed output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_DIRECT_FAT32_ROOT"
+          bundle="$root/mount/direct-fat32-arm64.bundle"
+          split_directory="$bundle/qualification-source.nsp"
+          binary="$GITHUB_WORKSPACE/target/release/nscb"
+
+          git fetch --no-tags --depth=1 origin "$PR_HEAD_SHA"
+          candidate_tree="$(git show -s --format=%T "$PR_HEAD_SHA")"
+          checked_out_sha="$(git rev-parse HEAD)"
+          test "$checked_out_sha" = "$PR_HEAD_SHA"
+          checked_out_tree="$(git show -s --format=%T HEAD)"
+          test "$checked_out_tree" = "$candidate_tree"
+          {
+            printf 'pr_head_sha=%s\n' "$PR_HEAD_SHA"
+            printf 'candidate_tree_sha=%s\n' "$candidate_tree"
+            printf 'checked_out_sha=%s\n' "$checked_out_sha"
+            printf 'checked_out_tree_sha=%s\n' "$checked_out_tree"
+            printf 'binary_sha256=%s\n' "$(sha256sum "$binary" | awk '{ print $1 }')"
+            printf 'kernel=%s\n' "$(uname -srvm)"
+            printf 'rustc=%s\n' "$(rustc --version --verbose | tr '\n' ';')"
+            printf 'ordinary_user=%s uid=%s\n' "$(id -un)" "$(id -u)"
+          } | tee "$root/evidence/candidate.txt"
+
+          XDG_STATE_HOME="$root/state" \
+            "$binary" split "$root/qualification-source.nsp" "$bundle" --json \
+            > "$root/evidence/split-result.json"
+          XDG_STATE_HOME="$root/state" \
+            "$binary" resolve "$split_directory" --json \
+            > "$root/evidence/resolve-result.json"
+
+          python3 docs/testing/split_bundle_readback.py \
+            --candidate "$PR_HEAD_SHA" \
+            --source "$root/qualification-source.nsp" \
+            --bundle-dir "$bundle" \
+            --inner-dir "$split_directory" \
+            --manifest "$bundle/qualification-source.nsp.nscb-split.json" \
+            --report "$root/evidence/independent-readback.json"
+
+          python3 - "$root" <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          source = root / "qualification-source.nsp"
+          bundle = root / "mount" / "direct-fat32-arm64.bundle"
+          split_directory = bundle / "qualification-source.nsp"
+          expected_source = "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"
+          expected_segments = {
+              "00": (4_294_901_760, "7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d"),
+              "01": (65_536, "eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed"),
+          }
+          expected_manifest = "17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3"
+
+          with (root / "evidence" / "split-result.json").open(encoding="utf-8") as stream:
+              document = json.load(stream)
+          assert document["kind"] == "job.result", document
+          result = document["result"]
+          assert result["state"] == "succeeded", result
+          assert result["outcome"] == "split_created", result
+          assert result["split_publication_state"] == "source_backed_qualified", result
+          assert result["split_receipt_commit"] == "confirmed_committed", result
+          assert result["split_receipt_attribution"] == "confirmed_after_issue_attempt", result
+          assert result["split_archive_attribute_status"] == "unqualified_platform", result
+          assert "provisional_output_visible" in result["milestones"], result
+
+          with (root / "evidence" / "independent-readback.json").open(encoding="utf-8") as stream:
+              independent_readback = json.load(stream)
+          assert independent_readback["candidate"] == os.environ["PR_HEAD_SHA"]
+          assert independent_readback["matches"], independent_readback
+          assert independent_readback["source_length"] == 4_294_967_296
+          assert independent_readback["source_sha256"] == expected_source
+          assert independent_readback["reconstructed_length"] == 4_294_967_296
+          assert independent_readback["reconstructed_sha256"] == expected_source
+          assert independent_readback["outer_entries"] == [
+              "qualification-source.nsp", "qualification-source.nsp.nscb-split.json"
+          ]
+          assert independent_readback["split_entries"] == ["00", "01"]
+          assert independent_readback["manifest_length"] == 526
+          assert independent_readback["manifest_sha256"] == expected_manifest
+          assert [
+              (segment["name"], segment["length"], segment["sha256"])
+              for segment in independent_readback["segments"]
+          ] == [
+              (name, size, expected_digest)
+              for name, (size, expected_digest) in expected_segments.items()
+          ], independent_readback
+          assert all(segment["matches_manifest"] for segment in independent_readback["segments"])
+          manifest_length = independent_readback["manifest_length"]
+          reconstructed_digest = independent_readback["reconstructed_sha256"]
+
+          with (root / "evidence" / "resolve-result.json").open(encoding="utf-8") as stream:
+              resolved = json.load(stream)
+          inputs = resolved["result"]["inputs"]
+          assert len(inputs) == 1, resolved
+          qualification = inputs[0]["qualification"]
+          assert qualification["kind"] == "local_split_receipt", qualification
+          assert qualification["original_size_bytes"] == 4_294_967_296, qualification
+          assert qualification["original_sha256"] == expected_source, qualification
+
+          journals = sorted((root / "mount").glob(".nscb-split-direct-*.journal"))
+          assert len(journals) == 1, [str(path) for path in journals]
+          records = [json.loads(line) for line in journals[0].read_text().splitlines()]
+          assert records[-1]["phase"] == "completed", records[-1]
+          report = {
+              "split_state": result["state"],
+              "outcome": result["outcome"],
+              "publication_state": result["split_publication_state"],
+              "receipt_state": result["split_receipt_commit"],
+              "receipt_attribution": result["split_receipt_attribution"],
+              "archive_attribute_status": result["split_archive_attribute_status"],
+              "source_size_bytes": source.stat().st_size,
+              "source_sha256": expected_source,
+              "independent_readback": "matches",
+              "segment_hashes": {name: value[1] for name, value in expected_segments.items()},
+              "manifest_sha256": expected_manifest,
+              "manifest_size_bytes": manifest_length,
+              "reconstructed_sha256": reconstructed_digest,
+              "journal_phase": records[-1]["phase"],
+              "external_consumer_visibility": "not tested",
+              "power_loss_durability": "not established",
+          }
+          (root / "evidence" / "qualification-result.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          PY
+
+      - name: Verify mount replacement fails closed
+        shell: bash
+        run: bash scripts/qualify_direct_fat32_mount_replacement.sh
+
+      - name: Upload candidate-bound evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: direct-fat32-linux-arm64-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nscb-direct-fat32-qualification/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Remove the exact disposable fixture after success
+        if: success()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          root="$NSCB_DIRECT_FAT32_ROOT"
+          image="$root/fat32.img"
+          mountpoint="$root/mount"
+          loop_device="$NSCB_DIRECT_FAT32_LOOP"
+          test "$root" = "$RUNNER_TEMP/nscb-direct-fat32-qualification"
+          test -d "$root"
+          mounted_source="$(findmnt --noheadings --output SOURCE --mountpoint "$mountpoint")"
+          test "$mounted_source" = "$loop_device"
+          sudo umount "$mountpoint"
+          if ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then
+            echo "Could not verify the disposable image loop association" >&2
+            exit 1
+          fi
+          associated_device="$(printf '%s\n' "$associated" | cut -d: -f1)"
+          test "$associated_device" = "$loop_device"
+          sudo losetup --detach "$loop_device"
+          if ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then
+            echo "Could not verify loop detachment" >&2
+            exit 1
+          fi
+          test -z "$associated"
+          rm -rf -- "$root"
+          test ! -e "$root"

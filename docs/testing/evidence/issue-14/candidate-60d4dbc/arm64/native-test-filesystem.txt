@@ -1,0 +1,2 @@
+test_tmpdir=/home/runner/work/_temp/nscb-issue14-direct-fat32/mount/unit-test-tmp
+filesystem=vfat

@@ -1,0 +1,3 @@
+<fixture-mount>/nscb-f2e4b34-reuse.bundle/qualification-source.nsp/00 4294901760 bytes
+<fixture-mount>/nscb-f2e4b34-reuse.bundle/qualification-source.nsp/01 65536 bytes
+<fixture-mount>/nscb-f2e4b34-reuse.bundle/qualification-source.nsp.nscb-split.json 526 bytes

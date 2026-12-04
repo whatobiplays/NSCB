@@ -732,6 +732,9 @@ pub enum OperationMilestone {
     Validated,
     /// Atomic promotion made the validated output visible at its destination.
     Published,
+    /// An exclusively reserved FAT32 destination became visible before its
+    /// contents were complete.
+    ProvisionalOutputVisible,
     /// The host trust store confirmed the receipt for the published Split set.
     ReceiptCommitted,
     /// Execution stopped with a typed failure.
@@ -742,7 +745,42 @@ pub enum OperationMilestone {
     CleanupIncomplete,
 }
 
+/// Describes how far a direct FAT32 Split publication progressed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitPublicationState {
+    /// The final bundle directory was not observed as created by this operation.
+    NotVisible,
+    /// The reserved bundle is visible and may contain incomplete files.
+    VisibleIncomplete,
+    /// The manifest and payload passed verification, but no receipt is confirmed.
+    CompleteUnreceipted,
+    /// Receipt commit or final output verification could not be confirmed.
+    ReceiptUncertain,
+    /// The exact output passed source-backed verification with an active receipt.
+    SourceBackedQualified,
+}
+
+/// Describes what the operation can establish about the active receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitReceiptAttribution {
+    /// Receipt lookup or issuance was not attempted.
+    NotAttempted,
+    /// An active matching receipt existed before this operation's issue call.
+    ExistingActiveReceipt,
+    /// A matching receipt was confirmed during the serialized issue callback.
+    /// The trust-store API does not distinguish this writer from a concurrent writer.
+    ConfirmedAfterIssueAttempt,
+    /// The operation cannot determine whether a matching receipt is active.
+    Uncertain,
+}
+
 /// The result of executing one immutable operation plan.
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct OperationResult {
     state: JobState,
@@ -751,13 +789,22 @@ pub struct OperationResult {
     cleanup_warning: Option<OperationFailure>,
     milestones: Vec<OperationMilestone>,
     cleanup_artifact_retained: bool,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "is_false")]
     retained_storage_unknown: bool,
+    /// Retained bytes derived from this result's immutable artifact inventory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_storage_bytes: Option<u64>,
     artifacts: Vec<OperationArtifact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_output: Option<SplitOutputPaths>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_receipt_commit: Option<SplitReceiptCommitState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_publication_state: Option<SplitPublicationState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_receipt_attribution: Option<SplitReceiptAttribution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_archive_attribute_status: Option<crate::split_finalization::SplitArchiveAttributeStatus>,
 }
 
 impl OperationResult {
@@ -813,6 +860,11 @@ impl OperationResult {
         &self.artifacts
     }
 
+    /// Returns true when the retained byte count cannot be established.
+    pub const fn retained_storage_unknown(&self) -> bool {
+        self.retained_storage_unknown
+    }
+
     /// Returns the outer bundle and inner canonical Split paths for Split jobs.
     pub const fn split_output_paths(&self) -> Option<&SplitOutputPaths> {
         self.split_output.as_ref()
@@ -823,7 +875,42 @@ impl OperationResult {
         self.split_receipt_commit
     }
 
-    #[cfg(target_os = "macos")]
+    /// Returns the direct FAT32 publication state when the operation used that protocol.
+    pub const fn split_publication_state(&self) -> Option<SplitPublicationState> {
+        self.split_publication_state
+    }
+
+    /// Returns the receipt attribution when the operation used direct FAT32 publication.
+    pub const fn split_receipt_attribution(&self) -> Option<SplitReceiptAttribution> {
+        self.split_receipt_attribution
+    }
+
+    /// Returns the archive-attribute result recorded by direct FAT32 publication.
+    pub const fn split_archive_attribute_status(
+        &self,
+    ) -> Option<crate::split_finalization::SplitArchiveAttributeStatus> {
+        self.split_archive_attribute_status
+    }
+
+    /// Adds the direct FAT32 state that the transaction can establish at completion.
+    pub(crate) fn with_direct_split_state(
+        mut self,
+        publication_state: SplitPublicationState,
+        receipt_attribution: SplitReceiptAttribution,
+    ) -> Self {
+        self.split_publication_state = Some(publication_state);
+        self.split_receipt_attribution = Some(receipt_attribution);
+        self
+    }
+
+    pub(crate) fn with_split_archive_attribute_status(
+        mut self,
+        status: Option<crate::split_finalization::SplitArchiveAttributeStatus>,
+    ) -> Self {
+        self.split_archive_attribute_status = status;
+        self
+    }
+
     pub(crate) fn split_success(
         outcome: OperationOutcome,
         mut milestones: Vec<OperationMilestone>,
@@ -836,7 +923,7 @@ impl OperationResult {
         if cleanup_artifact_retained {
             milestones.push(OperationMilestone::CleanupIncomplete);
         }
-        Self {
+        let result = Self {
             state: JobState::Succeeded,
             outcome: Some(outcome),
             failure: None,
@@ -845,10 +932,15 @@ impl OperationResult {
             milestones,
             cleanup_artifact_retained,
             retained_storage_unknown,
+            retained_storage_bytes: None,
             artifacts,
             split_output: Some(output),
             split_receipt_commit: Some(receipt_commit),
-        }
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        };
+        result.with_retained_storage_summary()
     }
 
     pub(crate) fn split_failure(
@@ -870,7 +962,7 @@ impl OperationResult {
         if cleanup_artifact_retained {
             milestones.push(OperationMilestone::CleanupIncomplete);
         }
-        Self {
+        let result = Self {
             state,
             outcome: None,
             failure: Some(OperationFailure::new(code)),
@@ -879,10 +971,15 @@ impl OperationResult {
             milestones,
             cleanup_artifact_retained,
             retained_storage_unknown,
+            retained_storage_bytes: None,
             artifacts,
             split_output: Some(output),
             split_receipt_commit: Some(receipt_commit),
-        }
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        };
+        result.with_retained_storage_summary()
     }
 
     /// Returns the known bytes retained beyond the published destination.
@@ -899,9 +996,38 @@ impl OperationResult {
     /// path-linked competitor alias that has a complete alias identity and
     /// digest but does not match the competitor observed before linking.
     pub fn retained_storage_bytes(&self) -> Option<u64> {
+        self.retained_storage_bytes
+    }
+
+    fn with_retained_storage_summary(mut self) -> Self {
+        let retained_storage_bytes = self.calculate_retained_storage_bytes();
+        self.retained_storage_unknown |= retained_storage_bytes.is_none();
+        self.retained_storage_bytes = retained_storage_bytes;
+        self
+    }
+
+    fn calculate_retained_storage_bytes(&self) -> Option<u64> {
         if self.retained_storage_unknown
             || self.cleanup_artifact_retained && self.artifacts.is_empty()
         {
+            return None;
+        }
+        let retained_child_parents = self
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.retained)
+            .filter_map(|artifact| artifact.parent_artifact_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        if self.artifacts.iter().any(|artifact| {
+            artifact.retained
+                && matches!(
+                    artifact.role,
+                    OperationArtifactRole::WorkspaceDirectory
+                        | OperationArtifactRole::PrivateStagingDirectory
+                        | OperationArtifactRole::ProvisionalDestination
+                )
+                && !retained_child_parents.contains(&artifact.artifact_id)
+        }) {
             return None;
         }
         let mut identities = std::collections::BTreeSet::new();
@@ -924,6 +1050,7 @@ impl OperationResult {
                 && matches!(
                     artifact.role,
                     OperationArtifactRole::StagedOutput
+                        | OperationArtifactRole::SplitTransactionJournal
                         | OperationArtifactRole::PrivateMemberSpool
                         | OperationArtifactRole::DestinationBackup
                         | OperationArtifactRole::DisplacedDestination
@@ -957,7 +1084,8 @@ mod incomplete_retained_storage_tests {
             )),
             milestones: Vec::new(),
             cleanup_artifact_retained: true,
-            retained_storage_unknown: true,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
             artifacts: vec![OperationArtifact {
                 artifact_id: 1,
                 parent_artifact_id: None,
@@ -981,9 +1109,152 @@ mod incomplete_retained_storage_tests {
             }],
             split_output: None,
             split_receipt_commit: None,
-        };
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        }
+        .with_retained_storage_summary();
 
         assert_eq!(result.retained_storage_bytes(), None);
+        assert!(result.retained_storage_unknown());
+        assert!(
+            serde_json::to_value(&result)
+                .unwrap()
+                .get("retained_storage_bytes")
+                .is_none()
+        );
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_unknown"],
+            true
+        );
+    }
+
+    #[test]
+    fn retained_storage_is_unknown_when_cleanup_has_no_artifact_inventory() {
+        let result =
+            super::failed_result(Vec::new(), OperationFailureCode::PublicationUncertain, true);
+
+        assert_eq!(result.retained_storage_bytes(), None);
+        assert!(result.retained_storage_unknown());
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_unknown"],
+            true
+        );
+    }
+
+    #[test]
+    fn unknown_retained_storage_is_serialized_when_present() {
+        let mut result = OperationResult {
+            state: JobState::Failed,
+            outcome: None,
+            failure: Some(OperationFailure::new(
+                OperationFailureCode::PublicationUncertain,
+            )),
+            cleanup_warning: None,
+            milestones: Vec::new(),
+            cleanup_artifact_retained: true,
+            retained_storage_unknown: true,
+            retained_storage_bytes: None,
+            artifacts: Vec::new(),
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: Some(
+                crate::split_finalization::SplitArchiveAttributeStatus::AttributeReadFailed,
+            ),
+        };
+
+        let document = serde_json::to_value(&result).unwrap();
+        assert_eq!(document["retained_storage_unknown"], true);
+        assert_eq!(
+            document["split_archive_attribute_status"],
+            "attribute_read_failed"
+        );
+        assert!(result.retained_storage_unknown());
+
+        result.retained_storage_unknown = false;
+        assert!(
+            serde_json::to_value(result)
+                .unwrap()
+                .get("retained_storage_unknown")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn known_retained_storage_bytes_are_serialized_for_history() {
+        let result = OperationResult {
+            state: JobState::Failed,
+            outcome: None,
+            failure: Some(OperationFailure::new(
+                OperationFailureCode::PublicationUncertain,
+            )),
+            cleanup_warning: Some(OperationFailure::new(
+                OperationFailureCode::CleanupIncomplete,
+            )),
+            milestones: Vec::new(),
+            cleanup_artifact_retained: true,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
+            artifacts: vec![
+                OperationArtifact {
+                    artifact_id: 1,
+                    parent_artifact_id: None,
+                    relative_name: std::path::PathBuf::from("staging"),
+                    parent_device: Some(1),
+                    parent_inode: Some(2),
+                    parent_identity_matches: Some(true),
+                    role: OperationArtifactRole::PrivateStagingDirectory,
+                    path: std::path::PathBuf::from("/private/staging"),
+                    device: Some(1),
+                    inode: Some(3),
+                    length: None,
+                    sha256: None,
+                    recorded_length: None,
+                    recorded_sha256: None,
+                    path_identity_matches: Some(true),
+                    path_device: Some(1),
+                    path_inode: Some(3),
+                    path_length: None,
+                    retained: true,
+                },
+                OperationArtifact {
+                    artifact_id: 2,
+                    parent_artifact_id: Some(1),
+                    relative_name: std::path::PathBuf::from("segment"),
+                    parent_device: Some(1),
+                    parent_inode: Some(3),
+                    parent_identity_matches: Some(true),
+                    role: OperationArtifactRole::StagedOutput,
+                    path: std::path::PathBuf::from("/private/staging/segment"),
+                    device: Some(1),
+                    inode: Some(4),
+                    length: Some(41),
+                    sha256: None,
+                    recorded_length: Some(41),
+                    recorded_sha256: None,
+                    path_identity_matches: Some(true),
+                    path_device: Some(1),
+                    path_inode: Some(4),
+                    path_length: Some(41),
+                    retained: true,
+                },
+            ],
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        }
+        .with_retained_storage_summary();
+
+        assert_eq!(result.retained_storage_bytes(), Some(41));
+        assert!(!result.retained_storage_unknown());
+        assert_eq!(
+            serde_json::to_value(result).unwrap()["retained_storage_bytes"],
+            41
+        );
     }
 }
 
@@ -1002,6 +1273,11 @@ pub enum OperationArtifactRole {
     PrivateMemberSpool,
     /// The planned output name after publication.
     PublishedDestination,
+    /// An exclusively reserved FAT32 output that remains visible while its
+    /// complete manifest and receipt checks are pending.
+    ProvisionalDestination,
+    /// A durable Split transaction record kept for preservation-only recovery.
+    SplitTransactionJournal,
     /// A copy of the destination baseline retained for recovery.
     DestinationBackup,
     /// An entry displaced from the destination during replacement.
@@ -1150,7 +1426,6 @@ impl OperationArtifact {
         self.retained
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn from_split_inventory(record: SplitArtifactInventoryRecord) -> Self {
         Self {
             artifact_id: record.artifact_id,
@@ -1177,7 +1452,6 @@ impl OperationArtifact {
 }
 
 /// Inputs used to build one terminal Split artifact observation.
-#[cfg(target_os = "macos")]
 pub(crate) struct SplitArtifactInventoryRecord {
     pub artifact_id: u64,
     pub parent_artifact_id: Option<u64>,
@@ -1238,7 +1512,6 @@ pub struct PlannedSource {
 }
 
 impl PlannedSource {
-    #[cfg(target_os = "macos")]
     pub(crate) fn new(
         path: PathBuf,
         identity: Sha256Digest,
@@ -1682,6 +1955,9 @@ pub enum OperationSessionPhase {
     /// executing, the atomic destination publication syscall. Cancellation is
     /// refused during this phase.
     Promoting,
+    /// A provisional output has passed final verification and receipt commit
+    /// is being admitted. Cancellation is refused during this phase.
+    CommittingReceipt,
     /// Publication has returned, or an already-identical destination has
     /// completed its final comparison, and the operation is checking
     /// postconditions, inventorying retained evidence, or finalizing a result.
@@ -1689,6 +1965,43 @@ pub enum OperationSessionPhase {
     /// this phase before cleanup, competitor capture, artifact inventory, and
     /// result assembly, including finalization after an earlier execution failure.
     Completing,
+}
+
+#[cfg(test)]
+mod split_receipt_commit_admission_tests {
+    use super::{CancellationHandle, OperationSession, OperationSessionPhase};
+
+    #[test]
+    fn cancellation_is_refused_after_receipt_commit_admission() {
+        let session = OperationSession::new();
+        let cancellation = CancellationHandle::new();
+        let _admission = session
+            .admit_with_cancellation(Some(&cancellation), None)
+            .unwrap();
+
+        assert!(session.begin_receipt_commit().unwrap());
+        assert_eq!(
+            session.current_operation().unwrap().phase(),
+            OperationSessionPhase::CommittingReceipt
+        );
+        assert!(!session.cancel());
+        assert!(!cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn cancellation_before_receipt_commit_admission_is_accepted() {
+        let session = OperationSession::new();
+        let _admission = session.admit_with_cancellation(None, None).unwrap();
+        let cancellation = session.execution_cancellation_handle().unwrap();
+        assert!(session.cancel());
+        assert!(cancellation.is_cancelled());
+
+        assert!(!session.begin_receipt_commit().unwrap());
+        assert_eq!(
+            session.current_operation().unwrap().phase(),
+            OperationSessionPhase::Executing
+        );
+    }
 }
 
 /// The current or most recent terminal status in one shared operation session.
@@ -1837,6 +2150,10 @@ impl OperationCompletion {
 /// not depend on the input size.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep the public event payload type stable for Rust callers."
+)]
 #[non_exhaustive]
 pub enum OperationEventKind {
     /// Admission succeeded and the planned source length is known.
@@ -1928,31 +2245,25 @@ struct SessionState {
     total_bytes: Option<u64>,
     terminal_result: Option<OperationResult>,
     terminal_completion: Option<OperationCompletion>,
-    #[cfg(target_os = "macos")]
     execution_cancellation: Option<CancellationHandle>,
     event_sender: Option<std::sync::mpsc::Sender<OperationEvent>>,
     event_subscription: Option<u64>,
     next_subscription: u64,
     event_sequence: u64,
     cancellation_event_emitted: bool,
-    #[cfg(target_os = "macos")]
     emitted_milestone: Option<OperationMilestone>,
-    #[cfg(target_os = "macos")]
     progress_observer: Option<ProgressObserver>,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct ProgressObserver(std::sync::Arc<dyn Fn(u64) + Send + Sync>);
 
-#[cfg(target_os = "macos")]
 impl ProgressObserver {
     fn report(&self, completed_bytes: u64) {
         (self.0)(completed_bytes);
     }
 }
 
-#[cfg(target_os = "macos")]
 impl std::fmt::Debug for ProgressObserver {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("ProgressObserver(..)")
@@ -1960,7 +2271,6 @@ impl std::fmt::Debug for ProgressObserver {
 }
 
 impl SessionState {
-    #[cfg(target_os = "macos")]
     fn cancellation_flag(&self) -> bool {
         self.cancel_requested
             || self
@@ -1996,7 +2306,6 @@ fn emit_session_event(state: &mut SessionState, event: OperationEventKind) -> Op
     event
 }
 
-#[cfg(target_os = "macos")]
 fn record_session_milestone(state: &mut SessionState, milestone: OperationMilestone) {
     state.milestone = Some(milestone);
     if state.emitted_milestone != Some(milestone) {
@@ -2093,7 +2402,8 @@ impl OperationSession {
     /// Requests cancellation while an operation is executing.
     ///
     /// Returns `true` when cancellation was recorded. Cancellation is refused
-    /// once the operation enters `Promoting` or `Completing`. The finalization
+    /// once the operation enters `Promoting`, `CommittingReceipt`, or
+    /// `Completing`. The finalization
     /// wrapper observes cancellation accepted before that handoff and returns
     /// `Cancelled` unless publication evidence is uncertain, in which case
     /// `PublicationUncertain` takes precedence. It enters `Completing` before
@@ -2106,13 +2416,18 @@ impl OperationSession {
         if state.phase == OperationSessionPhase::Executing {
             if !state.cancel_requested {
                 state.cancel_requested = true;
+                if let Some(cancellation) = state.execution_cancellation.as_ref() {
+                    cancellation.cancel();
+                }
                 record_accepted_cancellation(&mut state);
             }
             return true;
         }
         if matches!(
             state.phase,
-            OperationSessionPhase::Promoting | OperationSessionPhase::Completing
+            OperationSessionPhase::Promoting
+                | OperationSessionPhase::CommittingReceipt
+                | OperationSessionPhase::Completing
         ) && !state.cancellation_event_emitted
             && matches!(
                 state.status,
@@ -2141,7 +2456,6 @@ impl OperationSession {
         self.admit_with_cancellation(None, None)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn admit_with_cancellation(
         &self,
         cancellation: Option<&CancellationHandle>,
@@ -2186,7 +2500,6 @@ impl OperationSession {
         })
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn cancellation_requested(&self) -> Result<bool, OperationFailureCode> {
         self.state
             .lock()
@@ -2194,7 +2507,6 @@ impl OperationSession {
             .map_err(|_| OperationFailureCode::SessionUnavailable)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn execution_cancellation_handle(
         &self,
     ) -> Result<CancellationHandle, OperationFailureCode> {
@@ -2212,7 +2524,6 @@ impl OperationSession {
         Ok(handle)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn record_observed_cancellation(&self) {
         if let Ok(mut state) = self.state.lock()
             && state.cancellation_flag()
@@ -2238,6 +2549,25 @@ impl OperationSession {
         Ok(true)
     }
 
+    /// Applies the cancellation cutoff after output verification and lock acquisition.
+    /// Once admitted, the receipt commit no longer follows the caller's cancellation handle.
+    pub(crate) fn begin_receipt_commit(&self) -> Result<bool, OperationFailureCode> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| OperationFailureCode::SessionUnavailable)?;
+        if state.cancellation_flag() {
+            record_accepted_cancellation(&mut state);
+            return Ok(false);
+        }
+        if state.phase != OperationSessionPhase::Executing {
+            return Err(OperationFailureCode::SessionUnavailable);
+        }
+        state.phase = OperationSessionPhase::CommittingReceipt;
+        state.execution_cancellation = None;
+        Ok(true)
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn finish_promotion(&self) -> Result<(), OperationFailureCode> {
         let mut state = self
@@ -2259,7 +2589,9 @@ impl OperationSession {
             .map_err(|_| OperationFailureCode::SessionUnavailable)?;
         let cancellation_accepted = match state.phase {
             OperationSessionPhase::Executing => state.cancellation_flag(),
-            OperationSessionPhase::Promoting | OperationSessionPhase::Completing => false,
+            OperationSessionPhase::Promoting
+            | OperationSessionPhase::CommittingReceipt
+            | OperationSessionPhase::Completing => false,
             OperationSessionPhase::Idle => return Err(OperationFailureCode::SessionUnavailable),
         };
         if cancellation_accepted {
@@ -2269,7 +2601,6 @@ impl OperationSession {
         Ok(!cancellation_accepted)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn begin_completion(&self) -> Result<bool, OperationFailureCode> {
         let mut state = self
             .state
@@ -2286,14 +2617,12 @@ impl OperationSession {
         Ok(true)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn record_milestone(&self, milestone: OperationMilestone) {
         if let Ok(mut state) = self.state.lock() {
             record_session_milestone(&mut state, milestone);
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn record_progress(&self, completed_bytes: u64) {
         let observer = if let Ok(mut state) = self.state.lock() {
             state.completed_bytes = completed_bytes;
@@ -2363,14 +2692,12 @@ impl OperationSession {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) struct AdmissionGuard {
     state: Arc<Mutex<SessionState>>,
     generation: u64,
     active: bool,
 }
 
-#[cfg(target_os = "macos")]
 impl AdmissionGuard {
     pub(crate) fn finish(&mut self, result: &OperationResult) {
         if let Ok(mut state) = self.state.lock()
@@ -2444,7 +2771,6 @@ impl AdmissionGuard {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for AdmissionGuard {
     fn drop(&mut self) {
         if !self.active {
@@ -6976,9 +7302,13 @@ where
                 milestones,
                 cleanup_artifact_retained,
                 retained_storage_unknown: false,
+                retained_storage_bytes: None,
                 artifacts: operation_artifacts,
                 split_output: None,
                 split_receipt_commit: None,
+                split_publication_state: None,
+                split_receipt_attribution: None,
+                split_archive_attribute_status: None,
             }
         }
         Err(code) => {
@@ -7001,12 +7331,17 @@ where
                 milestones,
                 cleanup_artifact_retained,
                 retained_storage_unknown: false,
+                retained_storage_bytes: None,
                 artifacts: operation_artifacts,
                 split_output: None,
                 split_receipt_commit: None,
+                split_publication_state: None,
+                split_receipt_attribution: None,
+                split_archive_attribute_status: None,
             }
         }
-    };
+    }
+    .with_retained_storage_summary();
     admission.finish(&result);
     drop(source_lock);
     drop(additional_source_locks);
@@ -7034,10 +7369,15 @@ fn failed_result(
         milestones,
         cleanup_artifact_retained,
         retained_storage_unknown: false,
+        retained_storage_bytes: None,
         artifacts: Vec::new(),
         split_output: None,
         split_receipt_commit: None,
+        split_publication_state: None,
+        split_receipt_attribution: None,
+        split_archive_attribute_status: None,
     }
+    .with_retained_storage_summary()
 }
 
 #[cfg(target_os = "macos")]

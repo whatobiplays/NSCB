@@ -1,0 +1,9 @@
+2026-11-30T18:21:48Z
+candidate_commit=68be37fe617052aee02aa2754abd296449a94613
+candidate_tree=ff5836c4c09cf66ba1450ee03c4cf040b899a7df
+binary_sha256=8d09c37e0af64632cb6c43a43b6553ecdb515508b6a09131c0e3f41220432879
+host=Darwin arm64
+ordinary_user=daniel uid=501
+49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94  /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/target/split-qualification-offset-v2-issue14-2026-11-29/qualification-source.nsp
+bundle_before=absent
+state_before=absent

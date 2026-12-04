@@ -1,0 +1,19 @@
+   Compiling nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.29s
+     Running unittests src/lib.rs (target/debug/build/nscb/933cfd70aac06a16/out/nscb-933cfd70aac06a16)
+
+running 1 test
+test split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts ... 
+thread 'split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts' (121055007) panicked at src/split_operation/direct_fat32.rs:7734:25:
+Unfinished: missing retained artifact "/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/output.bundle/game.nsp": OperationResult { state: Failed, outcome: None, failure: Some(OperationFailure { code: PublicationUncertain }), cleanup_warning: None, milestones: [Planned, Executing, Failed], cleanup_artifact_retained: false, retained_storage_unknown: true, artifacts: [OperationArtifact { artifact_id: 0, parent_artifact_id: None, relative_name: ".nscb-split-direct-aa5c736ee8bf78508073a08ab515fb8b1d9d3cf32d5c35022beb09d03ecdbf81.journal", parent_device: Some(16777233), parent_inode: Some(143689611), parent_identity_matches: Some(true), role: SplitTransactionJournal, path: "/private/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/.nscb-split-direct-aa5c736ee8bf78508073a08ab515fb8b1d9d3cf32d5c35022beb09d03ecdbf81.journal", device: Some(16777233), inode: Some(143689616), length: Some(1857), sha256: None, recorded_length: Some(1857), recorded_sha256: None, path_identity_matches: Some(true), path_device: Some(16777233), path_inode: Some(143689616), path_length: None, retained: true }, OperationArtifact { artifact_id: 1, parent_artifact_id: None, relative_name: "output.bundle", parent_device: Some(16777233), parent_inode: Some(143689611), parent_identity_matches: Some(true), role: UncertainEntry, path: "/private/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/output.bundle", device: None, inode: None, length: None, sha256: None, recorded_length: None, recorded_sha256: None, path_identity_matches: None, path_device: Some(16777233), path_inode: Some(143689617), path_length: None, retained: true }], split_output: Some(SplitOutputPaths { bundle_directory: "/private/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/output.bundle", canonical_directory: "/private/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/output.bundle/game.nsp", manifest_path: "/private/var/folders/sm/0s0kcqjn1mnfyr7ytz67r6280000gn/T/.tmpMO8TMn/destination/output.bundle/game.nsp.nscb-split.json", layout: Canonical, recovery_bundle_directory: None }), split_receipt_commit: Some(NotAttempted), split_publication_state: Some(NotVisible), split_receipt_attribution: Some(NotAttempted), split_archive_attribute_status: None }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    split_operation::direct_fat32::tests::production_execution_preserves_unfinished_and_untrusted_journal_artifacts
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 792 filtered out; finished in 0.23s
+
+error: test failed, to rerun pass `--lib`

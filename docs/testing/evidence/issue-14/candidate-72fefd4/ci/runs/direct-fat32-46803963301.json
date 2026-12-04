@@ -1,0 +1,29 @@
+{
+  "run": 46803963301,
+  "headSha": "72fefd4fa93031da5bbf0a599b169dbf479ecd72",
+  "status": "completed",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "Windows x86_64 qualification binary",
+      "databaseId": 143197172652,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963301/job/143197172652"
+    },
+    {
+      "name": "Linux x86_64 qualification binary",
+      "databaseId": 143197172983,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963301/job/143197172983"
+    },
+    {
+      "name": "Linux ARM64 direct FAT32 production",
+      "databaseId": 143197173006,
+      "status": "completed",
+      "conclusion": "success",
+      "url": "https://github.com/whatobiplays/NSCB/actions/runs/46803963301/job/143197173006"
+    }
+  ]
+}

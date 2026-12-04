@@ -1,0 +1,2 @@
+Filesystem    1024-blocks    Used Available Capacity iused ifree %iused  Mounted on
+/dev/disk19s1     8371220 4194388   4176832    51%       0     0     -   <fixture-mount>

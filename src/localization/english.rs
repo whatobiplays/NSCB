@@ -529,7 +529,30 @@ pub(crate) fn split_result(result: &OperationResult) -> String {
         message.push(' ');
         message.push_str(&messages.cleanup_warning);
     }
+    if let Some(status) = result.split_archive_attribute_status() {
+        message.push_str(&split_archive_attribute_suffix(status));
+    }
     message
+}
+
+fn split_archive_attribute_suffix(
+    status: nscb::split_finalization::SplitArchiveAttributeStatus,
+) -> String {
+    format!(" archive attribute: {}", status.as_str())
+}
+
+#[cfg(test)]
+mod archive_attribute_tests {
+    use super::split_archive_attribute_suffix;
+    use nscb::split_finalization::SplitArchiveAttributeStatus;
+
+    #[test]
+    fn archive_attribute_failure_keeps_its_specific_human_label() {
+        assert_eq!(
+            split_archive_attribute_suffix(SplitArchiveAttributeStatus::AttributeReadFailed),
+            " archive attribute: attribute_read_failed"
+        );
+    }
 }
 
 pub(crate) fn inspection_usage() -> &'static str {

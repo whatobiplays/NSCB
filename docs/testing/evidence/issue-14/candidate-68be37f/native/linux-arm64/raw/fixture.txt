@@ -1,0 +1,6 @@
+fixture_image=/home/runner/work/_temp/nscb-direct-fat32-qualification/fat32.img
+loop_device=/dev/loop0
+mountpoint=/home/runner/work/_temp/nscb-direct-fat32-qualification/mount
+ID SOURCE     FSTYPE OPTIONS
+99 /dev/loop0 vfat   rw,relatime,uid=1001,gid=1001,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+/dev/loop0   7:0   /home/runner/work/_temp/nscb-direct-fat32-qualification/fat32.img

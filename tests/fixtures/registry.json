@@ -2,15 +2,572 @@
   "schema_version": 1,
   "fixtures": [
     {
-      "path": "tests/fixtures/xcz-to-xci/upstream-nsz/source.xci",
-      "sha256": "32f9ceef52681b648bfc296e5603e8fb92a452ea23d9e1f529e9e7e059832573",
-      "source": "Synthetic rights-free XCI built from repository test fixtures.",
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46507226334.",
       "provenance": {
         "kind": "synthetic",
-        "generator": "tests/support/synthetic_xci.rs and tests/support/synthetic_nsp_qualification.rs",
-        "reproduction": "Rebuild with the xcz_to_xci_cli test fixture helper and compare the output byte-for-byte."
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the records bind the run, candidate, binary, and disposable fixture."
       },
-      "license_basis": "Original synthetic test data; no proprietary or user-provided content."
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "51dae892d7b8162d622e778ef3fc2e9f6a1dcc6e1ec5624ec11a832ad2ef7b38"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f961b6b8349261b991a5fb18541370748793c04108dcb4ac08956ff7e61bf7"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-050880/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 qualification binary artifact from run 46507226334.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml from candidate 05088066c41e6a4f4afbaaee1d863f630cebaa93; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "07f63fe4c1133f417df93c3f013b899cbc60feb971ea7b8e39c088109e94cfbe"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound records downloaded from native ARM64 qualification run 46483032064.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify this committed archive against its SHA-256 entry; its extracted records bind the run, candidate, binary, and disposable fixture."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-68be37f/native/windows/raw/split-result.json",
+      "source": "PowerShell JSON result from ordinary-user production qualification on the designated disposable G: volume; captured as UTF-16LE.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Candidate Windows qualification script and nscb split --json output.",
+        "reproduction": "Verify the committed bytes against their SHA-256 entry; decode as UTF-16LE to inspect the JSON result."
+      },
+      "license_basis": "Machine-generated qualification metadata; contains paths, status, and hashes but no user payload bytes.",
+      "sha256": "a6fff13393729e476a3c3ed73bba72215330ab2527405915a24c5162fd884332"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-72fefd4/native/linux-x86_64/raw/nscb",
+      "source": "Candidate 72 Linux x86_64 executable retained with the Apex native qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at candidate commit 72fefd4fa93031da5bbf0a599b169dbf479ecd72 on Linux x86_64.",
+        "reproduction": "Rebuild the release executable at the recorded commit and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses.",
+      "sha256": "7916d6e3669bd33f25584a80e2a0d3e78b608e647ae7e9b023bac146361cce59"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-72fefd4/native/macos/history-restart/history-after-restart.sqlite3",
+      "source": "SQLite history database retained from the candidate 72 standalone restart regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The macOS standalone history restart regression that reopens its SQLite history in a child process after the FAT32 split completes.",
+        "reproduction": "Run direct_split_result_survives_history_process_restart with the recorded disposable image and compare the resulting database content and file digest."
+      },
+      "license_basis": "The database contains synthetic qualification records and filesystem identities; it contains no user payload.",
+      "sha256": "f381268b83a551f5c17dd2da366e76a21197bb8d3d1ebbd1fa745b24f2cf7e7b"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-72fefd4/native/windows-x86_64/nscb.exe",
+      "source": "Candidate 72 Windows x86_64 executable retained with the native FAT32 qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at candidate commit 72fefd4fa93031da5bbf0a599b169dbf479ecd72 on Windows x86_64.",
+        "reproduction": "Rebuild the release executable at the recorded commit and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses.",
+      "sha256": "8b07e91b3c59ab158177190990a77429f722381a849292cfe8bf482a1778ce49"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-72fefd4/native/windows-x86_64/raw/direct-fat32-readback/nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86/output.bundle/game.nsp/00",
+      "source": "First 32-byte segment from the synthetic PowerShell readback-verifier self-test fixture.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The Windows PowerShell readback-verifier self-test summarized in native/windows-x86_64/raw/direct-fat32-readback/powershell-selftest-summary.json.",
+        "reproduction": "Run the self-test and compare this segment digest with the report entry for segment 00."
+      },
+      "license_basis": "Synthetic test bytes generated by repository-owned qualification code; no third-party or user content.",
+      "sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-72fefd4/native/windows-x86_64/raw/direct-fat32-readback/nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86/source.nsp",
+      "source": "Synthetic 64-byte source used by the PowerShell readback-verifier self-test.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The Windows PowerShell readback-verifier self-test summarized in native/windows-x86_64/raw/direct-fat32-readback/powershell-selftest-summary.json.",
+        "reproduction": "Run the self-test and compare this source digest with the valid report source_sha256 value."
+      },
+      "license_basis": "Synthetic test bytes generated by repository-owned qualification code; no third-party or user content.",
+      "sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-arm64/raw/qualification-artifact.zip",
+      "source": "Candidate-bound native ARM64 production and readback records from workflow run 46521274217.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "GitHub Actions workflow .github/workflows/direct-fat32-arm64-qualification.yml.",
+        "reproduction": "Verify the committed archive against its SHA-256 entry; the run, candidate, binary, and disposable fixture are identified in the archive and adjacent record."
+      },
+      "license_basis": "Generated from repository-owned qualification code and synthetic input; contains no user or proprietary payload.",
+      "sha256": "9a229110d8f7d91f72ef599e5e1dfb43e49450f24863b21941c7b7e204c543b1"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/linux-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Linux x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "6f8c73115f5e013f91d5dda6230c66d76bebaae8b114fed9ca39c56248559460"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-7878457/native/windows-x86_64/raw/qualification-binary.zip",
+      "source": "Candidate-bound Windows x86_64 build artifact from workflow run 46521274217.",
+      "provenance": {
+        "kind": "redistributable",
+        "details": "Built by the maintained qualification workflow from candidate 787845764f25af177ece0598002c9cd859529899; verify the committed archive against its SHA-256 entry."
+      },
+      "license_basis": "Repository-built software binary and dependencies; no user payload or external test fixture.",
+      "sha256": "5ecc5e5eb3980268c072f39c1cf3f53ec63288b8d1bfd71d9a17c3bf22160866"
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/coverage.json.gz",
+      "sha256": "6b239afd11a35f430cc781f8924020287bee3b19a2234c7805f0712eadbd63bd",
+      "source": "Compressed LLVM coverage export for candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The recorded serial cargo-llvm-cov run with Rust 1.98.1 at the candidate commit.",
+        "reproduction": "Decompress the gzip stream and compare its SHA-256 with coverage/profile-archive-manifest.json."
+      },
+      "license_basis": "The export contains repository coverage metadata and file paths, not third-party payloads."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.00",
+      "sha256": "c42270f455cc0f5f138032d75e6746048cd75e038f0c6be2e29f5ad294179bf2",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.01",
+      "sha256": "c2474a9d17a1f5b547cd3daa61a9f154fd3d1a2fd2af31fd754357cb66495321",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/coverage/profraw-archive.tar.gz.part.02",
+      "sha256": "694f61f1c489922c6d76752bf7f8b4c5c55295f265b58dae7e06d75fc889994e",
+      "source": "Compressed raw LLVM instrumentation profiles from candidate f2e4b3464e615cff609211df2e3b0368d93a0296.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Test processes from the candidate-bound coverage run wrote 230 profile files.",
+        "reproduction": "Concatenate the numbered parts, verify the archive SHA-256 in the manifest, then extract the tar.gz members."
+      },
+      "license_basis": "The archive contains test instrumentation counters and repository build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-arm64/raw/direct-fat32-linux-arm64-qualification-46536741140-1.zip",
+      "sha256": "8ce68e1543489d6f13397212dff4a28c20d6f93f07fd2b1bde808ed2fb22c0a2",
+      "source": "Native ARM64 qualification artifact retained from the candidate-bound GitHub Actions run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The direct FAT32 ARM64 qualification workflow for candidate f2e4b3464e615cff609211df2e3b0368d93a0296, run 46536741140.",
+        "reproduction": "Download the recorded workflow artifact for the same run and compare the archive SHA-256."
+      },
+      "license_basis": "The archive contains repository-generated qualification results and build metadata."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-x86_64/raw/nscb",
+      "sha256": "249be87d1ad791be9cb05cba4ea7c4b1fdc86301e52def468891be17fa391520",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "667d0a3b051216f8a1c7327bf40b82887e980674584b9aa6d18acf523b6ad8b3",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/nscb",
+      "sha256": "0a2be1c9f980e08917dd0549a82902f41b24b45ed77716570677d00cd2f05877",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/transaction-journal-reuse.bin",
+      "sha256": "819749881e6d777a9142786aac90d598c07fa7eb96c59e3a227c395464c43465",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/macos/raw/transaction-journal.bin",
+      "sha256": "d8122ca92d59da66a2f2718ca162dcc936a9ff44da3c6ffbe99737c3e0f03a5c",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/windows-x86_64/raw/nscb.exe",
+      "sha256": "1387ac48ea4c1ec36b22cec4c39219a01d43ba470abefa9df846f0cb612b2707",
+      "source": "Repository-built NSCB executable retained to bind native results to candidate f2e4b34.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build at commit f2e4b3464e615cff609211df2e3b0368d93a0296 using the recorded platform toolchain.",
+        "reproduction": "Rebuild the release executable at the bound commit and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective project licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f2e4b34/native/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "cd99198917847a957dee21c3b93fd16d167a1fb788e57605c0fc8b44c9a4f2c7",
+      "source": "Host-generated direct FAT32 transaction journal retained as candidate-specific qualification evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate f2e4b3464e615cff609211df2e3b0368d93a0296 direct FAT32 production run on the recorded native target.",
+        "reproduction": "Inspect the journal record and compare its SHA-256 with this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage-before-artifact-recovery-expansion.json.gz",
+      "sha256": "7ee9e90f124baba5a52caee782ddfa22ffcac07926092bf37b03b4e3f79ca206",
+      "source": "Earlier pinned LLVM coverage report for candidate F486, before the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Earlier cargo llvm-cov all-features run using Rust 1.98.1; see coverage/coverage-pinned.log.",
+        "reproduction": "Decompress and compare the report digest with coverage/coverage-before-artifact-recovery-expansion.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/coverage/coverage.json.gz",
+      "sha256": "138ccaf4c5ef5e518afd67b6b2c818aa8f551e8c088b64fbae3c4cda241b8939",
+      "source": "Pinned LLVM coverage report for candidate F486 including the expanded recovery-artifact regression.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "cargo llvm-cov all-features and all-targets using Rust 1.98.1; see coverage/coverage-pinned-final.log.",
+        "reproduction": "Decompress to coverage.json and verify its SHA-256 against coverage/coverage.json.sha256."
+      },
+      "license_basis": "Generated from repository-owned source and tests; contains coverage metadata and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/nscb",
+      "sha256": "8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478",
+      "source": "Candidate f486ec06 Linux x86_64 executable retained for native FAT32 qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build from candidate f486ec06 on Linux x86_64.",
+        "reproduction": "Rebuild the candidate release binary and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "d1d895c4bcf8744661b543d9e5f03419a86bb07613ab0e4f7c0beeb58c11f136",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 Linux x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on Apex's disposable file-backed FAT32 volume.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/macos/raw/transaction-journal.bin",
+      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 macOS arm64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on the designated disposable FAT32 disk image.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/linux-x86_64/raw/transaction-journal.bin",
+      "sha256": "f6667b1d7061b65018ebfa9e3db20a82b06ebbc72e4dd651be8abfb3fc5bd14d",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Linux x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the Apex file-backed FAT32 image.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/nscb",
+      "sha256": "e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f",
+      "source": "Candidate F486 macOS executable retained for the 2026-12-01 FAT32 rerun.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Production release binary used by the candidate F486 macOS qualification script.",
+        "reproduction": "Compare the executable digest with the fresh macOS preflight record and this registry entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/macos/raw/transaction-journal.bin",
+      "sha256": "e5c7b38082c6e126a13ed8fd4d6d4f1b5f9bde5720a434409cbe450d8b810a24",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 macOS run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on the disposable macOS FAT32 image.",
+        "reproduction": "Compare the journal digest with the adjacent split result and this registry entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/blocked-pipes-targeted-coverage.log.gz",
+      "sha256": "d5e7334ff4c14c27aee74ff00e0786e8af69abdcb1de0348d98a77d51f525b41",
+      "source": "Targeted blocked-pipe coverage log retained from the initial toolchain selection attempt.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/cli-subprocess-full-target-coverage.log.gz",
+      "sha256": "5d416493035699a4e28fb52bc0d13b444023f99acbd354e363365ea15187851c",
+      "source": "Full CLI subprocess coverage log for correction candidate 9231eb1 using the initial Homebrew Rust toolchain.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-correction-9231eb110ff59c2.log.gz",
+      "sha256": "d5efcf806b79250e2fc2bec8b5f36e8125758dcc6452a57ad3d32f20b8cf3ed1",
+      "source": "Parallel coverage attempt for correction candidate 9231eb1; one subprocess test failed and the run is retained as diagnostic evidence.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-6855504.log.gz",
+      "sha256": "91ad8913f4b83a993eb9594b3d4dcc9b587fa0a0cf30872097a557bb87ee2a0f",
+      "source": "Rust 1.98.1 all-features/all-targets coverage on candidate 6855504; 1,502 passed, 0 failed, 4 ignored.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Pinned repository validation and LLVM coverage commands recorded in the adjacent run log and manifest.",
+        "reproduction": "Decompress the registered gzip file and compare its digest with the adjacent log-artifacts.json entry."
+      },
+      "license_basis": "The log contains repository test and validation output with no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-9231eb110ff59c2.log.gz",
+      "sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
+      "source": "All-features/all-targets coverage run for candidate 9231eb1 using Rust 1.98.1 and LLVM 22.1.8; the associated summary records the passing test counts.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-serial-correction-9231eb110ff59c2.log.gz",
+      "sha256": "b3735f52c414419a4038d73c1afdde5fab14803ad6f6f8dc1f1e46234b06eebb",
+      "source": "Serial coverage attempt for correction candidate 9231eb1; tests passed but profile merge failed because the selected LLVM tool path was unavailable.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage.log.gz",
+      "sha256": "d125fb9263af770472786ab2c8476b83ab46ef4d1acba6b1e16e5cd96ef79051",
+      "source": "Earlier parallel coverage attempt retained with its subprocess failure for comparison against the later passing runs.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all-candidate-6855504.log.gz",
+      "sha256": "1b800e771f43c3a3e77a463608fa739bc7f6fe27de37e1fa5ba33f4edd83230b",
+      "source": "Pinned make all repository validation on candidate 6855504; all Rust and Python test summaries passed.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Pinned repository validation and LLVM coverage commands recorded in the adjacent run log and manifest.",
+        "reproduction": "Decompress the registered gzip file and compare its digest with the adjacent log-artifacts.json entry."
+      },
+      "license_basis": "The log contains repository test and validation output with no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all-correction.log.gz",
+      "sha256": "2993a3fd4b258e38c9567fb1527a6bfc93e06b1ff37afa28389b4acc74f444f9",
+      "source": "Full local make all validation log retained for the direct FAT32 correction worktree.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository build and test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/make-all.log.gz",
+      "sha256": "b551bf63faa7650aa1239358099daa110b82761e987181d9579629366668dbc6",
+      "source": "Earlier full local make all validation log retained as qualification history.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository build and test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/stalled-stderr-coverage-correction.log.gz",
+      "sha256": "58d0ed3642376230c560a310d89447120a0b287630db557be0f288a702531552",
+      "source": "Focused stalled-stderr subprocess test run retained after increasing the outer liveness watchdog.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/stalled-stderr-coverage-repro.log.gz",
+      "sha256": "a38b404525efc83299ff16e0c101c9dc07792122958a34f1830f293cf7e1924e",
+      "source": "Focused stalled-stderr subprocess test reproduction retained from the initial watchdog investigation.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The log records repository test output and contains no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "f2e59b17e24d5ed2fee1b36f3fed9d91015aeae532bef58f9c4ec28eb744947f",
+      "source": "Direct FAT32 transaction journal from the fresh candidate F486 Windows x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "F486 production Split on OBIGAMING G:.",
+        "reproduction": "The journal was copied from the path recorded by split-result.json; compare its digest with this entry."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-9231eb110ff59c2/linux-arm64/artifact.zip",
+      "sha256": "785ef6cfb653bcfa3ee5b10e9c7319bc82541677d8407201cbbe6941038cf808",
+      "source": "Native Linux ARM64 qualification artifact from workflow run 46635908226, candidate 9231eb1. It contains result records and an independent readback report.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Repository qualification or validation tooling recorded in the adjacent run manifest.",
+        "reproduction": "Verify the file hash against this registry entry; inspect its adjacent candidate-bound report or log manifest."
+      },
+      "license_basis": "The archive contains generated test metadata and verification reports, not the 4 GiB source payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/nscb.exe",
+      "sha256": "04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174",
+      "source": "Candidate f486ec06 Windows x86_64 executable retained for native FAT32 qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "Cargo release build from candidate f486ec06 on Windows x86_64.",
+        "reproduction": "Rebuild the candidate release binary and compare its SHA-256 with this entry."
+      },
+      "license_basis": "The executable contains repository code and declared dependencies under their respective licenses."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/raw/transaction-journal.bin",
+      "sha256": "04070442ee92a91a7d198a76928a4eec3ade1f4d2573a1d895c2d706815000c9",
+      "source": "Direct FAT32 transaction journal from the candidate f486ec06 Windows x86_64 run.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate executable's production Split run on OBIGAMING's disposable G: FAT32 volume.",
+        "reproduction": "Compare the journal digest with this registry entry and the adjacent native run record."
+      },
+      "license_basis": "The journal contains transaction metadata and filesystem identities, not source payload bytes."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/windows-x86_64/skip/raw/source.nsp",
+      "sha256": "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be",
+      "source": "Small synthetic source used in the candidate-bound Windows Skip qualification.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The candidate Skip qualification script generated deterministic UTF-8 text bytes.",
+        "reproduction": "Compare the source digest with this registry entry and the Skip qualification report."
+      },
+      "license_basis": "The source contains synthetic text and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/source.bin",
+      "sha256": "32a44e41d17ed4dc59587e3e7cc43c1159ac562c0dd02674828b78f5cf8f97ef",
+      "source": "Synthetic input used to reproduce the Windows readback runner exit-handling failure.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The runner reproduction script wrote deterministic bytes on OBIGAMING.",
+        "reproduction": "Compare the source digest with this entry and the adjacent mismatch report."
+      },
+      "license_basis": "The source contains synthetic test bytes and no user payload."
+    },
+    {
+      "path": "docs/testing/evidence/issue-14/candidate-f486ec06/reviews/readback-runner-reproduction/obigaming/success/source.bin",
+      "sha256": "6e749cd68ce7ec9d5857936ee2edbdf4ba3039bc369fa3e83d9b81fe551957f6",
+      "source": "Synthetic input used to verify the Windows readback runner success path.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "The runner reproduction script wrote deterministic bytes on OBIGAMING.",
+        "reproduction": "Compare the source digest with this entry and the adjacent success report."
+      },
+      "license_basis": "The source contains synthetic test bytes and no user payload."
     },
     {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/meta.nca",
@@ -44,6 +601,17 @@
         "reproduction": "Run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py with the pinned upstream checkout and requirements.lock."
       },
       "license_basis": "Generated from original synthetic test data; no proprietary or user-provided content."
+    },
+    {
+      "path": "tests/fixtures/xcz-to-xci/upstream-nsz/source.xci",
+      "sha256": "32f9ceef52681b648bfc296e5603e8fb92a452ea23d9e1f529e9e7e059832573",
+      "source": "Synthetic rights-free XCI built from repository test fixtures.",
+      "provenance": {
+        "kind": "synthetic",
+        "generator": "tests/support/synthetic_xci.rs and tests/support/synthetic_nsp_qualification.rs",
+        "reproduction": "Rebuild with the xcz_to_xci_cli test fixture helper and compare the output byte-for-byte."
+      },
+      "license_basis": "Original synthetic test data; no proprietary or user-provided content."
     },
     {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/upstream-raw.xcz",

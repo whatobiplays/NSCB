@@ -1,0 +1,965 @@
+Linux ARM64 direct FAT32 production	Set up job	﻿2026-11-30T21:52:39.9210086Z Current runner version: '2.338.2'
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9241906Z ##[group]Runner Image Provisioner
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9243023Z Hosted Compute Agent
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9243671Z Version: 20261111.635
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9244441Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9245185Z Build Date: 2026-11-11T01:49:01Z
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9245885Z Worker ID: {ece7cd3a-df0e-4927-8c3a-1343553e94ee}
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9247112Z Region: northcentralus
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9247768Z Cloud: Azure
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9248463Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9250973Z ##[group]Operating System
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9251676Z Ubuntu
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9252382Z 24.04.5
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9252897Z LTS
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9253462Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9254034Z ##[group]Runner Image
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9254660Z Image: ubuntu-24.04-arm
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9255376Z Version: 20261122.193.1
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9256864Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261122.193/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9258907Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261122.193
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9259893Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9261190Z ##[group]GITHUB_TOKEN Permissions
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9264270Z Contents: read
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9265110Z Metadata: read
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9265678Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9269076Z Secret source: Actions
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9270124Z Cache mode: write
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9270901Z Prepare workflow directory
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9837998Z Prepare all required actions
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:39.9912001Z Getting action download info
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:40.2708410Z Download action repository 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803' (SHA:d23441a48e516b6c34aea4fa41551a30e30af803)
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:40.4176118Z Download action repository 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+Linux ARM64 direct FAT32 production	Set up job	2026-11-30T21:52:40.5758382Z Complete job name: Linux ARM64 direct FAT32 production
+Linux ARM64 direct FAT32 production	Check out the pull request head	﻿2026-11-30T21:52:40.6733368Z ##[group]Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6734924Z with:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6735805Z   ref: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6736977Z   persist-credentials: false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6737671Z   repository: whatobiplays/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6741558Z   token: ***
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6742187Z   ssh-strict: true
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6742839Z   ssh-user: git
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6743469Z   clean: true
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6744065Z   sparse-checkout-cone-mode: true
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6744812Z   fetch-depth: 1
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6745438Z   fetch-tags: false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6746080Z   show-progress: true
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6747058Z   lfs: false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6747635Z   submodules: false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6748336Z   set-safe-directory: true
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6749086Z   allow-unsafe-pr-checkout: false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6750346Z env:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6751124Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6751852Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.6752784Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7706182Z Syncing repository: whatobiplays/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7709250Z ##[group]Getting Git version info
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7710116Z Working directory is '/home/runner/work/NSCB/NSCB'
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7711561Z [command]/usr/bin/git version
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7828582Z git version 2.56.1
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7835317Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7853544Z Temporarily overriding HOME='/home/runner/work/_temp/cacd1b6b-4bf3-48b5-b875-2270da47e691' before making global git config changes
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7855383Z Adding repository directory to the temporary git global config as a safe directory
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7870919Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/NSCB/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7913875Z Deleting the contents of '/home/runner/work/NSCB/NSCB'
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7935148Z ##[group]Determining repository object format
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7936570Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7937982Z ##[group]Initializing the repository
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.7938804Z [command]/usr/bin/git init /home/runner/work/NSCB/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8047066Z hint: Using 'master' as the name for the initial branch. This default branch name
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8048743Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8050339Z hint: to use in all of your new repositories, which will suppress this warning,
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8051508Z hint: call:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8052368Z hint:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8053439Z hint: 	git config --global init.defaultBranch <name>
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8054403Z hint:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8055372Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8057274Z hint: 'development'. The just-created branch can be renamed via this command:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8058510Z hint:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8068575Z hint: 	git branch -m <name>
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8070322Z hint:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8071752Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8073119Z Initialized empty Git repository in /home/runner/work/NSCB/NSCB/.git/
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8075215Z [command]/usr/bin/git remote add origin https://github.com/whatobiplays/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8118483Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8119615Z ##[group]Disabling automatic garbage collection
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8121782Z [command]/usr/bin/git config --local gc.auto 0
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8161055Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8162116Z ##[group]Setting up auth
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8162962Z Removing SSH command configuration
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8179284Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8215503Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8580213Z Removing HTTP extra header
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8587297Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8622397Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8852606Z Removing includeIf entries pointing to credentials config files
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8862408Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.8894750Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9127686Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9172909Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/NSCB/NSCB/.git.path /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9215026Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9252278Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9285459Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9315510Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9316794Z ##[group]Fetching the repository
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:40.9324173Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5757493Z From https://github.com/whatobiplays/NSCB
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5758957Z  * branch            787845764f25af177ece0598002c9cd859529899 -> FETCH_HEAD
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5767601Z [command]/usr/bin/git rev-parse --verify --quiet 787845764f25af177ece0598002c9cd859529899^{object}
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5794132Z 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5798087Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5799178Z ##[group]Determining the checkout info
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5800595Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5803585Z [command]/usr/bin/git sparse-checkout disable
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5851146Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5884780Z ##[group]Checking out the ref
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.5886038Z [command]/usr/bin/git checkout --progress --force 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6205853Z Note: switching to '787845764f25af177ece0598002c9cd859529899'.
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6206993Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6207524Z You are in 'detached HEAD' state. You can look around, make experimental
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6209057Z changes and commit them, and you can discard any commits you make in this
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6210244Z state without impacting any branches by switching back to a branch.
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6210857Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6211427Z If you want to create a new branch to retain commits you create, you may
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6212615Z do so (now or later) by using -c with the switch command. Example:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6213245Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6213578Z   git switch -c <new-branch-name>
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6214122Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6214462Z Or undo this operation with:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6214857Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6215149Z   git switch -
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6215480Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6216018Z Turn off this advice by setting config variable advice.detachedHead to false
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6217055Z 
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6217927Z HEAD is now at 7878457 Merge remote-tracking branch 'origin/codex/issue-14-direct-fat32-publication' into codex/issue-14-direct-fat32-publication
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6221456Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6258583Z [command]/usr/bin/git log -1 --format=%H
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6283479Z 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6292163Z ##[group]Removing auth
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6293526Z Removing SSH command configuration
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6295831Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6329932Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6560122Z Removing HTTP extra header
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6563424Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6599037Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6827439Z Removing includeIf entries pointing to credentials config files
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6829277Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6854657Z includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6855978Z includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6857730Z includeif.gitdir:/github/workspace/.git.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6859107Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6865068Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6890517Z /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6900487Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/NSCB/NSCB/.git.path /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6937362Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6960846Z /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.6970955Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/NSCB/NSCB/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7006032Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7033443Z /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7049974Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7090532Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7114341Z /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7120517Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7157549Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7376201Z Removing credentials config '/home/runner/work/_temp/git-credentials-5fb37c03-db21-48c1-b747-6700f1402594.config'
+Linux ARM64 direct FAT32 production	Check out the pull request head	2026-11-30T21:52:41.7385396Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	﻿2026-11-30T21:52:41.7639854Z ##[group]Run test "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7641587Z ^[[36;1mtest "$(git rev-parse HEAD)" = "$PR_HEAD_SHA"^[[0m
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7680043Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7681356Z env:
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7682422Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7683486Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Verify checked-out candidate	2026-11-30T21:52:41.7684642Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	﻿2026-11-30T21:52:41.7880233Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7881577Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7882453Z ^[[36;1mtest "$(uname -m)" = aarch64^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7883469Z ^[[36;1mtest "$(id -u)" -ne 0^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7884573Z ^[[36;1mroot="$RUNNER_TEMP/nscb-direct-fat32-qualification"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7885640Z ^[[36;1mtest ! -e "$root"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7887519Z ^[[36;1mmkdir -p "$root/evidence"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7888721Z ^[[36;1mprintf 'NSCB_DIRECT_FAT32_ROOT=%s\n' "$root" >> "$GITHUB_ENV"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7891390Z ^[[36;1mfor command in awk basename cat cargo cc cut df find findmnt git head id losetup mkdir mkfs.fat modprobe mount ps python3 rm rmdir rustup sha256sum sleep stat sudo tee touch tr truncate umount; do^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7893969Z ^[[36;1m  if ! command -v "$command" >/dev/null 2>&1; then^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7895056Z ^[[36;1m    if [[ "$command" == mkfs.fat ]]; then^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7896177Z ^[[36;1m      sudo apt-get update^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7897931Z ^[[36;1m      sudo apt-get install --yes --no-install-recommends dosfstools^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7899396Z ^[[36;1m    else^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7900268Z ^[[36;1m      echo "Missing runner command: $command" >&2^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7901342Z ^[[36;1m      exit 1^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7902090Z ^[[36;1m    fi^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7902825Z ^[[36;1m  fi^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7903651Z ^[[36;1mdone^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7904413Z ^[[36;1mtest -c /dev/loop-control^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7905302Z ^[[36;1msudo modprobe loop^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7906543Z ^[[36;1msudo losetup --find >/dev/null^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7908229Z ^[[36;1mprintf 'runner_arch=%s\nrunner_uid=%s\n' "$(uname -m)" "$(id -u)" \^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7909662Z ^[[36;1m  | tee "$root/evidence/runner.txt"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7910849Z ^[[36;1mcc --version | head -n 1 | tee -a "$root/evidence/runner.txt"^[[0m
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7942465Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7943610Z env:
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7944490Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7945400Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.7946698Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.8248375Z runner_arch=aarch64
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.8249553Z runner_uid=1001
+Linux ARM64 direct FAT32 production	Preflight native runner and disposable storage	2026-11-30T21:52:41.8310381Z cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	﻿2026-11-30T21:52:41.8402073Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8403465Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8404550Z ^[[36;1mtest "$(id -u)" -ne 0^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8405628Z ^[[36;1mrustup toolchain install 1.98.1 --profile minimal^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8407420Z ^[[36;1mcargo build --release --locked --bin nscb --features standalone-job-history^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8408748Z ^[[36;1msha256sum target/release/nscb \^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8409966Z ^[[36;1m  | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/binary-sha256.txt"^[[0m
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8441940Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8443085Z env:
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8443765Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8444750Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8446134Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.8447673Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:41.9293504Z info: syncing channel updates for 1.98.1-aarch64-unknown-linux-gnu
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:42.1327716Z info: latest update on 2026-09-03 for version 1.98.1 (48a229cea 2026-09-01)
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:42.1329679Z info: downloading 3 components
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:46.9995733Z 
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.0066930Z   1.98.1-aarch64-unknown-linux-gnu installed - rustc 1.98.1 (48a229cea 2026-09-01)
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.0067474Z 
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.0489905Z     Updating crates.io index
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.2689207Z  Downloading crates ...
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3159016Z   Downloaded adler2 v2.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3174636Z   Downloaded autocfg v1.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3195958Z   Downloaded base64ct v1.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3211865Z   Downloaded dirs-sys v0.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3221921Z   Downloaded crypto-common v0.1.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3229448Z   Downloaded displaydoc v0.2.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3240974Z   Downloaded equivalent v1.0.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3246111Z   Downloaded foldhash v0.1.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3257509Z   Downloaded aes v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3278293Z   Downloaded crc32fast v1.5.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3297305Z   Downloaded base64 v0.22.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3325973Z   Downloaded miniz_oxide v0.9.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3344058Z   Downloaded bitflags v2.13.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3368894Z   Downloaded byteorder v1.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3387438Z   Downloaded ctr v0.9.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3403216Z   Downloaded digest v0.10.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3409427Z   Downloaded dirs v6.0.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3417283Z   Downloaded errno v0.3.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3427830Z   Downloaded fallible-streaming-iterator v0.1.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3428705Z   Downloaded find-msvc-tools v0.1.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3447791Z   Downloaded flate2 v1.1.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3511655Z   Downloaded fastrand v2.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3531687Z   Downloaded fallible-iterator v0.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3554074Z   Downloaded cipher v0.4.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3573738Z   Downloaded tempfile v3.27.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3607071Z   Downloaded subtle v2.6.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3615307Z   Downloaded stable_deref_trait v1.2.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3620760Z   Downloaded synstructure v0.14.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3628132Z   Downloaded rand_chacha v0.3.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3636983Z   Downloaded rand_core v0.6.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3645279Z   Downloaded rsa v0.9.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3675130Z   Downloaded smallvec v1.16.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3684278Z   Downloaded tinystr v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3697039Z   Downloaded pkcs1 v0.7.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3711520Z   Downloaded simd-adler32 v0.3.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3721995Z   Downloaded idna_adapter v1.2.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3727910Z   Downloaded pkcs8 v0.10.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3743085Z   Downloaded unicode-ident v1.0.27
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3759561Z   Downloaded webpki-roots v0.26.11
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3766957Z   Downloaded zerofrom-derive v0.1.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3773363Z   Downloaded hashbrown v0.17.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3807452Z   Downloaded hashlink v0.10.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3818696Z   Downloaded syn v3.0.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3884595Z   Downloaded ppv-lite86 v0.2.21
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3893226Z   Downloaded cfg-if v1.0.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3901059Z   Downloaded utf8_iter v1.0.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3906895Z   Downloaded version_check v0.9.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3914019Z   Downloaded itoa v1.0.18
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3922654Z   Downloaded block-buffer v0.10.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3929540Z   Downloaded toml_write v0.1.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3937738Z   Downloaded zerofrom v0.1.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3943780Z   Downloaded yoke-derive v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3951702Z   Downloaded zeroize v1.9.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3961761Z   Downloaded zerovec-derive v0.11.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3973041Z   Downloaded zmij v1.0.23
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3983751Z   Downloaded toml_datetime v0.6.11
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.3991556Z   Downloaded untrusted v0.9.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4001482Z   Downloaded writeable v0.6.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4017227Z   Downloaded xts-mode v0.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4037535Z   Downloaded yoke v0.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4057542Z   Downloaded num-iter v0.1.46
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4077508Z   Downloaded signature v2.2.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4078031Z   Downloaded toml_edit v0.22.27
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4078465Z   Downloaded zopfli v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4091401Z   Downloaded tinyvec v1.13.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4111710Z   Downloaded zerotrie v0.2.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4136036Z   Downloaded typenum v1.20.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4159085Z   Downloaded url v2.5.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4176171Z   Downloaded zerovec v0.11.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4212147Z   Downloaded zip v2.6.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4238828Z   Downloaded unicode-normalization v0.1.25
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4261442Z   Downloaded ureq v2.12.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4290885Z   Downloaded winnow v0.7.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4345952Z   Downloaded vcpkg v0.2.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4600462Z   Downloaded webpki-roots v1.0.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4622971Z   Downloaded zlib-rs v0.6.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4656920Z   Downloaded sha2 v0.10.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4671458Z   Downloaded inout v0.1.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4678223Z   Downloaded percent-encoding v2.3.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4683527Z   Downloaded zerocopy v0.8.63
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4824900Z   Downloaded cpufeatures v0.2.17
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4833459Z   Downloaded form_urlencoded v1.2.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4838797Z   Downloaded fs2 v0.4.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4845684Z   Downloaded potential_utf v0.1.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4853380Z   Downloaded generic-array v0.14.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4862666Z   Downloaded option-ext v0.2.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4867682Z   Downloaded lazy_static v1.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4877132Z   Downloaded litemap v0.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4891214Z   Downloaded num-integer v0.1.47
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4900890Z   Downloaded pem-rfc7468 v0.7.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4912116Z   Downloaded pkg-config v0.3.34
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4920887Z   Downloaded quote v1.0.47
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4935658Z   Downloaded rustls-pki-types v1.15.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4951298Z   Downloaded shlex v2.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4959325Z   Downloaded signal-hook-registry v1.4.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4966567Z   Downloaded spin v0.9.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4979950Z   Downloaded spki v0.7.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.4990379Z   Downloaded icu_provider v2.3.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5007203Z   Downloaded jobserver v0.1.35
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5018153Z   Downloaded getrandom v0.2.17
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5035087Z   Downloaded log v0.4.34
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5050612Z   Downloaded once_cell v1.21.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5064981Z   Downloaded proc-macro2 v1.0.107
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5082638Z   Downloaded icu_properties_data v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5141070Z   Downloaded num-traits v0.2.19
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5156636Z   Downloaded serde_core v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5173208Z   Downloaded serde_derive v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5191301Z   Downloaded const-oid v0.9.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5203167Z   Downloaded getrandom v0.4.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5224778Z   Downloaded icu_collections v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5260023Z   Downloaded serde v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5281369Z   Downloaded signal-hook v0.3.18
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5298820Z   Downloaded hashbrown v0.15.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5330210Z   Downloaded icu_locale_core v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5369065Z   Downloaded icu_normalizer_data v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5384413Z   Downloaded rand v0.8.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5406089Z   Downloaded bumpalo v3.20.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5424919Z   Downloaded der v0.7.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5456245Z   Downloaded indexmap v2.14.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5484750Z   Downloaded memchr v2.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5518400Z   Downloaded rustls-webpki v0.103.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5539486Z   Downloaded icu_properties v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5562675Z   Downloaded libm v0.2.16
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5623587Z   Downloaded serde_json v1.0.154
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5668738Z   Downloaded cc v1.8.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5695646Z   Downloaded num-bigint-dig v0.8.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5725795Z   Downloaded idna v1.1.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5752259Z   Downloaded rusqlite v0.37.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5794919Z   Downloaded command-group v5.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5822123Z   Downloaded nix v0.27.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5886186Z   Downloaded rustls v0.23.46
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.5965782Z   Downloaded rustix v1.1.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.6116949Z   Downloaded icu_normalizer v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.6190260Z   Downloaded libc v0.2.190
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.6454613Z   Downloaded ring v0.17.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.6727285Z   Downloaded linux-raw-sys v0.12.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.7156392Z   Downloaded libsqlite3-sys v0.35.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8141682Z    Compiling libc v0.2.190
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8143471Z    Compiling proc-macro2 v1.0.107
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8144267Z    Compiling unicode-ident v1.0.27
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8145159Z    Compiling quote v1.0.47
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8637871Z    Compiling cfg-if v1.0.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.8918530Z    Compiling version_check v0.9.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:47.9822980Z    Compiling stable_deref_trait v1.2.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.0107838Z    Compiling zeroize v1.9.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.0795807Z    Compiling generic-array v0.14.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.1082078Z    Compiling typenum v1.20.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.1797614Z    Compiling find-msvc-tools v0.1.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.3189645Z    Compiling shlex v2.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.5336086Z    Compiling cc v1.8.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:48.5852703Z    Compiling syn v3.0.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.0857829Z    Compiling crypto-common v0.1.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.1407891Z    Compiling litemap v0.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.2677636Z    Compiling const-oid v0.9.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.3377755Z    Compiling getrandom v0.2.17
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.4423442Z    Compiling writeable v0.6.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.5023071Z    Compiling smallvec v1.16.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.6262637Z    Compiling icu_properties_data v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.6521259Z    Compiling icu_normalizer_data v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.7101669Z    Compiling autocfg v1.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.7597738Z    Compiling libm v0.2.16
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.9065230Z    Compiling zerocopy v0.8.63
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.9161980Z    Compiling utf8_iter v1.0.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.9788788Z    Compiling num-traits v0.2.19
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:49.9957675Z    Compiling ring v0.17.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:50.0898479Z    Compiling crc32fast v1.5.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:50.1434462Z    Compiling synstructure v0.14.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:50.2387481Z    Compiling base64ct v1.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:50.4538121Z    Compiling pem-rfc7468 v0.7.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:50.9837505Z    Compiling zerofrom-derive v0.1.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:51.0037580Z    Compiling yoke-derive v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:51.6321905Z    Compiling zerofrom v0.1.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:51.6439979Z    Compiling zerovec-derive v0.11.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:51.6961736Z    Compiling yoke v0.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:51.8258655Z    Compiling displaydoc v0.2.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:52.3387781Z    Compiling zerotrie v0.2.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:52.4087566Z    Compiling zerovec v0.11.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:52.9147947Z    Compiling tinystr v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:53.0323636Z    Compiling icu_locale_core v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:53.5757733Z    Compiling potential_utf v0.1.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:53.6557166Z    Compiling icu_collections v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:54.0095628Z    Compiling icu_provider v2.3.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:54.2587828Z    Compiling rand_core v0.6.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:54.4117729Z    Compiling rustls-pki-types v1.15.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:54.5107748Z    Compiling bitflags v2.13.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:54.7579598Z    Compiling simd-adler32 v0.3.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.4077635Z    Compiling icu_normalizer v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.5287679Z    Compiling icu_properties v2.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.5727768Z    Compiling ppv-lite86 v0.2.21
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.7402444Z    Compiling der v0.7.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.8737587Z    Compiling inout v0.1.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:55.9361770Z    Compiling block-buffer v0.10.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.0117589Z    Compiling log v0.4.34
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.1348850Z    Compiling vcpkg v0.2.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.4077691Z    Compiling untrusted v0.9.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.4627474Z    Compiling pkg-config v0.3.34
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.6496593Z    Compiling adler2 v2.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.7257267Z    Compiling serde_core v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.8745940Z    Compiling libsqlite3-sys v0.35.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.8991695Z    Compiling miniz_oxide v0.9.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:56.9247684Z    Compiling spki v0.7.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:57.1288065Z    Compiling idna_adapter v1.2.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:57.1897462Z    Compiling digest v0.10.7
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:57.3317620Z    Compiling cipher v0.4.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:57.4775763Z    Compiling rand_chacha v0.3.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.1522918Z    Compiling num-integer v0.1.47
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.2067721Z    Compiling cpufeatures v0.2.17
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.2357524Z    Compiling subtle v2.6.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.3196619Z    Compiling once_cell v1.21.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.3835419Z    Compiling equivalent v1.0.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.4207149Z    Compiling percent-encoding v2.3.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.4642076Z    Compiling rustls v0.23.46
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.5378158Z    Compiling foldhash v0.1.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.5428913Z    Compiling zmij v1.0.23
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.5847721Z    Compiling spin v0.9.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.6471218Z    Compiling getrandom v0.4.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.6488629Z    Compiling num-bigint-dig v0.8.6
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.6851408Z    Compiling rustix v1.1.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.7397355Z    Compiling hashbrown v0.17.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.7889029Z    Compiling lazy_static v1.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.8236970Z    Compiling hashbrown v0.15.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:58.9326608Z    Compiling form_urlencoded v1.2.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.0824016Z    Compiling num-iter v0.1.46
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.1295905Z    Compiling rustls-webpki v0.103.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.3049494Z    Compiling indexmap v2.14.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.3348689Z    Compiling rand v0.8.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.7218927Z    Compiling flate2 v1.1.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:52:59.9745556Z    Compiling idna v1.1.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:00.6747689Z    Compiling pkcs8 v0.10.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.3077484Z    Compiling webpki-roots v1.0.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.3527540Z    Compiling errno v0.3.14
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.4397040Z    Compiling zip v2.6.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.5287208Z    Compiling signal-hook v0.3.18
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.6107523Z    Compiling linux-raw-sys v0.12.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.7476241Z    Compiling memchr v2.8.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.8451119Z    Compiling option-ext v0.2.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:01.8750304Z    Compiling bumpalo v3.20.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:02.0588173Z    Compiling serde v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:02.2097906Z    Compiling serde_json v1.0.154
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:02.3147655Z    Compiling zopfli v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:02.3398010Z    Compiling dirs-sys v0.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:03.0347534Z    Compiling signal-hook-registry v1.4.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:03.3587842Z    Compiling webpki-roots v0.26.11
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:03.3847642Z    Compiling pkcs1 v0.7.5
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:03.7087639Z    Compiling url v2.5.8
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:05.7417251Z    Compiling hashlink v0.10.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:06.3408021Z    Compiling sha2 v0.10.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:07.1038362Z    Compiling signature v2.2.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:07.1812816Z    Compiling nix v0.27.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.0349133Z    Compiling serde_derive v1.0.229
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.1014251Z    Compiling tinyvec v1.13.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.4176983Z    Compiling byteorder v1.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.5327598Z    Compiling fallible-iterator v0.3.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.7747820Z    Compiling fallible-streaming-iterator v0.1.9
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:09.8498041Z    Compiling winnow v0.7.15
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.2207574Z    Compiling base64 v0.22.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.4647710Z    Compiling fastrand v2.5.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.5758276Z    Compiling toml_write v0.1.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.6482742Z    Compiling toml_datetime v0.6.11
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.7126887Z    Compiling itoa v1.0.18
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:11.8698022Z    Compiling toml_edit v0.22.27
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:13.9937179Z    Compiling tempfile v3.27.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:14.7277668Z    Compiling ureq v2.12.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:20.3513095Z    Compiling xts-mode v0.5.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:20.3811071Z    Compiling unicode-normalization v0.1.25
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:20.4167663Z    Compiling command-group v5.0.1
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:20.5828389Z    Compiling rsa v0.9.10
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:22.5447738Z    Compiling dirs v6.0.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:22.6363414Z    Compiling aes v0.8.4
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:22.6995882Z    Compiling ctr v0.9.2
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:22.7627471Z    Compiling fs2 v0.4.3
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:44.4683466Z    Compiling rusqlite v0.37.0
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:53:45.1570484Z    Compiling nscb v0.1.0 (/home/runner/work/NSCB/NSCB)
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:54:01.2054665Z     Finished `release` profile [optimized] target(s) in 1m 14s
+Linux ARM64 direct FAT32 production	Build optimized NSCB for native qualification	2026-11-30T21:54:01.2474998Z dcc1a20cc78d820d214c7f18bc29fa80e7bf3dbe059fac6a3539b3f804990318  target/release/nscb
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	﻿2026-11-30T21:54:01.2532047Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2532509Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2533015Z ^[[36;1mavailable_kib="$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')"^[[0m
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2533548Z ^[[36;1mprintf 'available_kib_after_build=%s\n' "$available_kib" \^[[0m
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2534066Z ^[[36;1m  | tee "$NSCB_DIRECT_FAT32_ROOT/evidence/storage.txt"^[[0m
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2534445Z ^[[36;1mtest "$available_kib" -ge 9437184^[[0m
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2557327Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2557716Z env:
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2558052Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2558391Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2558866Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2559410Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Check space for the source and FAT32 output	2026-11-30T21:54:01.2643587Z available_kib_after_build=109926392
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	﻿2026-11-30T21:54:01.2693032Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2693644Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2693958Z ^[[36;1mroot="$NSCB_DIRECT_FAT32_ROOT"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2694376Z ^[[36;1mimage="$root/fat32.img"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2694709Z ^[[36;1mmountpoint="$root/mount"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2694986Z ^[[36;1mmkdir "$mountpoint"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2695826Z ^[[36;1mtruncate -s 8G "$image"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2696206Z ^[[36;1mloop_device="$(sudo losetup --find --show "$image")"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2696996Z ^[[36;1mprintf 'NSCB_DIRECT_FAT32_LOOP=%s\n' "$loop_device" >> "$GITHUB_ENV"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2697472Z ^[[36;1msudo mkfs.fat -F 32 -s 8 "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2698096Z ^[[36;1msudo mount -t vfat \^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2698467Z ^[[36;1m  -o "uid=$(id -u),gid=$(id -g),umask=077" \^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2698879Z ^[[36;1m  "$loop_device" "$mountpoint"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2699215Z ^[[36;1mtest -w "$mountpoint"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2699558Z ^[[36;1mtouch "$mountpoint/.ordinary-user-write-check"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2700109Z ^[[36;1mrm "$mountpoint/.ordinary-user-write-check"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2700452Z ^[[36;1m{^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2700742Z ^[[36;1m  printf 'fixture_image=%s\n' "$image"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2701146Z ^[[36;1m  printf 'loop_device=%s\n' "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2701510Z ^[[36;1m  printf 'mountpoint=%s\n' "$mountpoint"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2701953Z ^[[36;1m  findmnt --mountpoint "$mountpoint" --output ID,SOURCE,FSTYPE,OPTIONS^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2702623Z ^[[36;1m  sudo losetup --list --noheadings --output NAME,MAJ:MIN,BACK-FILE "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2703103Z ^[[36;1m} | tee "$root/evidence/fixture.txt"^[[0m
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2724208Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2724809Z env:
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2725072Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2725401Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2725911Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.2726556Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4407773Z mkfs.fat 4.2 (2021-01-31)
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4589476Z fixture_image=/home/runner/work/_temp/nscb-direct-fat32-qualification/fat32.img
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4590412Z loop_device=/dev/loop0
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4590912Z mountpoint=/home/runner/work/_temp/nscb-direct-fat32-qualification/mount
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4594862Z ID SOURCE     FSTYPE OPTIONS
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4595521Z 65 /dev/loop0 vfat   rw,relatime,uid=1001,gid=1001,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+Linux ARM64 direct FAT32 production	Create the disposable FAT32 image	2026-11-30T21:54:01.4652987Z /dev/loop0   7:0   /home/runner/work/_temp/nscb-direct-fat32-qualification/fat32.img
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	﻿2026-11-30T21:54:01.4711479Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4711976Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4712253Z ^[[36;1mroot="$NSCB_DIRECT_FAT32_ROOT"^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4712724Z ^[[36;1mtest_root="$root/mount/unit-test-tmp"^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4713043Z ^[[36;1mmkdir "$test_root"^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4713458Z ^[[36;1mtest "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" = vfat^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4713907Z ^[[36;1mprintf 'test_tmpdir=%s\nfilesystem=%s\n' \^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4714337Z ^[[36;1m  "$test_root" "$(findmnt -T "$test_root" --noheadings --output FSTYPE)" \^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4714897Z ^[[36;1m  | tee "$root/evidence/native-test-filesystem.txt"^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4715353Z ^[[36;1mTMPDIR="$test_root" cargo test --locked --lib --no-default-features \^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4715833Z ^[[36;1m  split_operation::direct_fat32::tests -- --quiet^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4716212Z ^[[36;1mrmdir "$test_root"^[[0m
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4738912Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4739425Z env:
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4739752Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4740057Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4740594Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4741036Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4741310Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4838819Z test_tmpdir=/home/runner/work/_temp/nscb-direct-fat32-qualification/mount/unit-test-tmp
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.4839391Z filesystem=vfat
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.5677008Z    Compiling proc-macro2 v1.0.107
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.5677554Z    Compiling libc v0.2.190
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.5679518Z    Compiling unicode-ident v1.0.27
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.5680110Z    Compiling quote v1.0.47
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.6197609Z    Compiling cfg-if v1.0.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.6431428Z    Compiling stable_deref_trait v1.2.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.6680985Z    Compiling version_check v0.9.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.7719884Z    Compiling zeroize v1.9.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.8727453Z    Compiling typenum v1.20.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:01.8737144Z    Compiling generic-array v0.14.7
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.0831425Z    Compiling litemap v0.8.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.3347810Z    Compiling syn v3.0.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.3835309Z    Compiling const-oid v0.9.6
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.4874488Z    Compiling find-msvc-tools v0.1.14
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.6357523Z    Compiling writeable v0.6.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.7917690Z    Compiling crypto-common v0.1.7
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.8178503Z    Compiling shlex v2.0.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.8511664Z    Compiling libm v0.2.16
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:02.9282342Z    Compiling cc v1.8.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.0615944Z    Compiling getrandom v0.2.17
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.1188884Z    Compiling autocfg v1.5.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.1867773Z    Compiling utf8_iter v1.0.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.2537989Z    Compiling icu_normalizer_data v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.3867815Z    Compiling smallvec v1.16.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.3868296Z    Compiling icu_properties_data v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.5128664Z    Compiling zerocopy v0.8.63
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.5227994Z    Compiling num-traits v0.2.19
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.6808262Z    Compiling crc32fast v1.5.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.8037034Z    Compiling base64ct v1.8.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:03.9758096Z    Compiling synstructure v0.14.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:04.3797732Z    Compiling pem-rfc7468 v0.7.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:04.4797919Z    Compiling ring v0.17.14
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:04.8547788Z    Compiling zerofrom-derive v0.1.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:04.8947866Z    Compiling yoke-derive v0.8.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:05.5962145Z    Compiling zerofrom v0.1.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:05.6110375Z    Compiling zerovec-derive v0.11.6
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:05.6536128Z    Compiling yoke v0.8.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:05.6576112Z    Compiling displaydoc v0.2.7
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.2477441Z    Compiling zerotrie v0.2.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.4347961Z    Compiling zerovec v0.11.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.5860763Z    Compiling rand_core v0.6.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.6768212Z    Compiling rustls-pki-types v1.15.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.7258378Z    Compiling simd-adler32 v0.3.10
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.8125508Z    Compiling tinystr v0.8.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.8617408Z    Compiling potential_utf v0.1.6
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.8727704Z    Compiling ppv-lite86 v0.2.21
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.9290150Z    Compiling icu_locale_core v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:06.9417657Z    Compiling icu_collections v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.0697630Z    Compiling der v0.7.10
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.4687822Z    Compiling inout v0.1.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.4837748Z    Compiling block-buffer v0.10.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.5217773Z    Compiling icu_provider v2.3.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.5375580Z    Compiling log v0.4.34
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.6407512Z    Compiling untrusted v0.9.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.7027716Z    Compiling icu_properties v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.7532158Z    Compiling icu_normalizer v2.3.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:07.9277956Z    Compiling serde_core v1.0.229
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.1300956Z    Compiling adler2 v2.0.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.1899944Z    Compiling bitflags v2.13.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.2788190Z    Compiling miniz_oxide v0.9.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.2937951Z    Compiling spki v0.7.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.4017879Z    Compiling digest v0.10.7
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.5167942Z    Compiling idna_adapter v1.2.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.5697969Z    Compiling cipher v0.4.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.6887672Z    Compiling num-integer v0.1.47
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.8607896Z    Compiling rand_chacha v0.3.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.8985031Z    Compiling cpufeatures v0.2.17
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.9287807Z    Compiling zmij v1.0.23
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.9303845Z    Compiling spin v0.9.9
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:08.9865412Z    Compiling hashbrown v0.17.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.1087405Z    Compiling rustix v1.1.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.1649833Z    Compiling rustls v0.23.46
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.2895475Z    Compiling equivalent v1.0.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.3167572Z    Compiling getrandom v0.4.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.3437713Z    Compiling num-bigint-dig v0.8.6
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.4257593Z    Compiling once_cell v1.21.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.4784690Z    Compiling subtle v2.6.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.4847347Z    Compiling percent-encoding v2.3.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.5534248Z    Compiling form_urlencoded v1.2.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.5647666Z    Compiling indexmap v2.14.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.6265927Z    Compiling rustls-webpki v0.103.15
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.6738236Z    Compiling lazy_static v1.5.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:09.7087727Z    Compiling rand v0.8.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.0697638Z    Compiling num-iter v0.1.46
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.1110947Z    Compiling flate2 v1.1.10
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.2278023Z    Compiling idna v1.1.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.3147766Z    Compiling pkcs8 v0.10.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.5144506Z    Compiling webpki-roots v1.0.9
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.5640834Z    Compiling errno v0.3.14
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.5697589Z    Compiling memchr v2.8.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.6561373Z    Compiling linux-raw-sys v0.12.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.8867660Z    Compiling option-ext v0.2.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.9157649Z    Compiling zip v2.6.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.9464362Z    Compiling bumpalo v3.20.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:10.9570891Z    Compiling signal-hook v0.3.18
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.0576448Z    Compiling serde v1.0.229
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.0878160Z    Compiling serde_json v1.0.154
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.1241541Z    Compiling zopfli v0.8.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.2305370Z    Compiling dirs-sys v0.5.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.4384215Z    Compiling signal-hook-registry v1.4.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.6507674Z    Compiling webpki-roots v0.26.11
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.6782437Z    Compiling url v2.5.8
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:11.7757511Z    Compiling pkcs1 v0.7.5
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:12.6835360Z    Compiling sha2 v0.10.9
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:12.8367625Z    Compiling signature v2.2.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:12.8497688Z    Compiling nix v0.27.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:12.9027826Z    Compiling serde_derive v1.0.229
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.1528553Z    Compiling byteorder v1.5.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.2611138Z    Compiling itoa v1.0.18
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.3712148Z    Compiling tinyvec v1.13.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.6327979Z    Compiling toml_write v0.1.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.7367786Z    Compiling toml_datetime v0.6.11
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:13.9087713Z    Compiling fastrand v2.5.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:14.0437559Z    Compiling winnow v0.7.15
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:14.1900205Z    Compiling base64 v0.22.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:14.4397726Z    Compiling tempfile v3.27.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:14.7941600Z    Compiling ureq v2.12.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:15.3933179Z    Compiling toml_edit v0.22.27
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:15.5437581Z    Compiling command-group v5.0.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:15.6598002Z    Compiling unicode-normalization v0.1.25
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:16.2036017Z    Compiling xts-mode v0.5.1
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:16.2759069Z    Compiling rsa v0.9.10
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:17.0724890Z    Compiling dirs v6.0.0
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:17.1207569Z    Compiling aes v0.8.4
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:17.3723552Z    Compiling ctr v0.9.2
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:17.4634646Z    Compiling fs2 v0.4.3
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.0217675Z    Compiling nscb v0.1.0 (/home/runner/work/NSCB/NSCB)
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5245458Z warning: unused import: `inspect_with_containment`
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5247225Z    --> src/provider/mod.rs:490:9
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5247842Z     |
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5248275Z 490 |         inspect_with_containment, nstool, open_regular, prepare_inputs, prepare_inputs_with,
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5248759Z     |         ^^^^^^^^^^^^^^^^^^^^^^^^
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5249092Z     |
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5249619Z     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:18.5249989Z 
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.0964592Z warning: `nscb` (lib test) generated 1 warning (run `cargo fix --lib -p nscb --tests` to apply 1 suggestion)
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.0965337Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 28.60s
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.1024882Z      Running unittests src/lib.rs (target/debug/deps/nscb-766e8c69c1ab58d6)
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.1041786Z 
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.1042004Z running 48 tests
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.6545606Z ................................................
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.6546539Z test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 384 filtered out; finished in 0.55s
+Linux ARM64 direct FAT32 production	Run direct FAT32 fault matrix on the native filesystem	2026-11-30T21:54:30.6546922Z 
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	﻿2026-11-30T21:54:30.6855040Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6855592Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6855969Z ^[[36;1msource="$NSCB_DIRECT_FAT32_ROOT/qualification-source.nsp"^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6856712Z ^[[36;1mpython3 scripts/generate_split_qualification_source.py "$source" \^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6857281Z ^[[36;1m  > "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json"^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6857812Z ^[[36;1mpython3 - "$NSCB_DIRECT_FAT32_ROOT/evidence/source-generator.json" <<'PY'^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6858281Z ^[[36;1mimport json^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6858533Z ^[[36;1mimport sys^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6858798Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6859136Z ^[[36;1mwith open(sys.argv[1], encoding="utf-8") as stream:^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6859536Z ^[[36;1m    result = json.load(stream)^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6859922Z ^[[36;1massert result["size_bytes"] == 4_294_967_296, result^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6860503Z ^[[36;1massert result["sha256"] == "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94", result^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6861215Z ^[[36;1mPY^[[0m
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6880985Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6881528Z env:
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6881823Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6882211Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6882680Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6883118Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Generate and verify the independent 4 GiB source	2026-11-30T21:54:30.6883461Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	﻿2026-11-30T21:54:48.1499392Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1499797Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1500028Z ^[[36;1mroot="$NSCB_DIRECT_FAT32_ROOT"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1500335Z ^[[36;1mbundle="$root/mount/direct-fat32-arm64.bundle"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1500691Z ^[[36;1msplit_directory="$bundle/qualification-source.nsp"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1501042Z ^[[36;1mbinary="$GITHUB_WORKSPACE/target/release/nscb"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1501313Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1501534Z ^[[36;1mgit fetch --no-tags --depth=1 origin "$PR_HEAD_SHA"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1501909Z ^[[36;1mcandidate_tree="$(git show -s --format=%T "$PR_HEAD_SHA")"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1502264Z ^[[36;1mchecked_out_sha="$(git rev-parse HEAD)"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1502559Z ^[[36;1mtest "$checked_out_sha" = "$PR_HEAD_SHA"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1502880Z ^[[36;1mchecked_out_tree="$(git show -s --format=%T HEAD)"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1503213Z ^[[36;1mtest "$checked_out_tree" = "$candidate_tree"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1503527Z ^[[36;1m{^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1503728Z ^[[36;1m  printf 'pr_head_sha=%s\n' "$PR_HEAD_SHA"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1504055Z ^[[36;1m  printf 'candidate_tree_sha=%s\n' "$candidate_tree"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1504409Z ^[[36;1m  printf 'checked_out_sha=%s\n' "$checked_out_sha"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1504759Z ^[[36;1m  printf 'checked_out_tree_sha=%s\n' "$checked_out_tree"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1505177Z ^[[36;1m  printf 'binary_sha256=%s\n' "$(sha256sum "$binary" | awk '{ print $1 }')"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1505560Z ^[[36;1m  printf 'kernel=%s\n' "$(uname -srvm)"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1505913Z ^[[36;1m  printf 'rustc=%s\n' "$(rustc --version --verbose | tr '\n' ';')"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1506599Z ^[[36;1m  printf 'ordinary_user=%s uid=%s\n' "$(id -un)" "$(id -u)"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1506962Z ^[[36;1m} | tee "$root/evidence/candidate.txt"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1507210Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1507386Z ^[[36;1mXDG_STATE_HOME="$root/state" \^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1507733Z ^[[36;1m  "$binary" split "$root/qualification-source.nsp" "$bundle" --json \^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1508120Z ^[[36;1m  > "$root/evidence/split-result.json"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1508391Z ^[[36;1mXDG_STATE_HOME="$root/state" \^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1509094Z ^[[36;1m  "$binary" resolve "$split_directory" --json \^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1509409Z ^[[36;1m  > "$root/evidence/resolve-result.json"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1509660Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1509828Z ^[[36;1mpython3 - "$root" <<'PY'^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510053Z ^[[36;1mimport hashlib^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510249Z ^[[36;1mimport json^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510431Z ^[[36;1mimport os^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510615Z ^[[36;1mimport pathlib^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510813Z ^[[36;1mimport sys^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1510989Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1511164Z ^[[36;1mroot = pathlib.Path(sys.argv[1])^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1511450Z ^[[36;1msource = root / "qualification-source.nsp"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1511787Z ^[[36;1mbundle = root / "mount" / "direct-fat32-arm64.bundle"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1512169Z ^[[36;1msplit_directory = bundle / "qualification-source.nsp"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1512646Z ^[[36;1mexpected_source = "49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1513070Z ^[[36;1mexpected_segments = {^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1513467Z ^[[36;1m    "00": (4_294_901_760, "7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d"),^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1514028Z ^[[36;1m    "01": (65_536, "eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed"),^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1514406Z ^[[36;1m}^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1514755Z ^[[36;1mexpected_manifest = "17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1515166Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1515331Z ^[[36;1mdef digest(path):^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1515551Z ^[[36;1m    value = hashlib.sha256()^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1515809Z ^[[36;1m    with path.open("rb") as stream:^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1516139Z ^[[36;1m        for block in iter(lambda: stream.read(1024 * 1024), b""):^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1517475Z ^[[36;1m            value.update(block)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1517721Z ^[[36;1m    return value.hexdigest()^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1517951Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1518248Z ^[[36;1mwith (root / "evidence" / "split-result.json").open(encoding="utf-8") as stream:^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1518650Z ^[[36;1m    document = json.load(stream)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1518948Z ^[[36;1massert document["kind"] == "job.result", document^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1519248Z ^[[36;1mresult = document["result"]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1519520Z ^[[36;1massert result["state"] == "succeeded", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1519855Z ^[[36;1massert result["outcome"] == "split_created", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1520285Z ^[[36;1massert result["split_publication_state"] == "source_backed_qualified", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1520786Z ^[[36;1massert result["split_receipt_commit"] == "confirmed_committed", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1521306Z ^[[36;1massert result["split_receipt_attribution"] == "confirmed_after_issue_attempt", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1521863Z ^[[36;1massert result["split_archive_attribute_status"] == "unqualified_platform", result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1522374Z ^[[36;1massert "provisional_output_visible" in result["milestones"], result^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1522716Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1522922Z ^[[36;1massert source.stat().st_size == 4_294_967_296^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1523226Z ^[[36;1massert digest(source) == expected_source^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1523579Z ^[[36;1massert sorted(entry.name for entry in bundle.iterdir()) == [^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1524048Z ^[[36;1m    "qualification-source.nsp", "qualification-source.nsp.nscb-split.json"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1524429Z ^[[36;1m]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1524730Z ^[[36;1massert sorted(entry.name for entry in split_directory.iterdir()) == ["00", "01"]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1525203Z ^[[36;1mfor name, (size, expected_digest) in expected_segments.items():^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1525559Z ^[[36;1m    path = split_directory / name^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1525906Z ^[[36;1m    assert path.stat().st_size == size, (name, path.stat().st_size)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1526778Z ^[[36;1m    assert digest(path) == expected_digest, name^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1527171Z ^[[36;1mmanifest = bundle / "qualification-source.nsp.nscb-split.json"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1527539Z ^[[36;1massert manifest.stat().st_size == 526^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1527838Z ^[[36;1massert digest(manifest) == expected_manifest^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1528130Z ^[[36;1mstream_digest = hashlib.sha256()^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1528375Z ^[[36;1mfor name in ("00", "01"):^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1528653Z ^[[36;1m    with (split_directory / name).open("rb") as stream:^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1529026Z ^[[36;1m        for block in iter(lambda: stream.read(1024 * 1024), b""):^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1529366Z ^[[36;1m            stream_digest.update(block)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1529687Z ^[[36;1massert stream_digest.hexdigest() == expected_source^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1530027Z ^[[36;1massert digest(source) == expected_source^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1530282Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1530586Z ^[[36;1mwith (root / "evidence" / "resolve-result.json").open(encoding="utf-8") as stream:^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1530995Z ^[[36;1m    resolved = json.load(stream)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1531264Z ^[[36;1minputs = resolved["result"]["inputs"]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1531539Z ^[[36;1massert len(inputs) == 1, resolved^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1531825Z ^[[36;1mqualification = inputs[0]["qualification"]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1532211Z ^[[36;1massert qualification["kind"] == "local_split_receipt", qualification^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1532690Z ^[[36;1massert qualification["original_size_bytes"] == 4_294_967_296, qualification^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1533197Z ^[[36;1massert qualification["original_sha256"] == expected_source, qualification^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1533561Z ^[[36;1m^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1533840Z ^[[36;1mjournals = sorted((root / "mount").glob(".nscb-split-direct-*.journal"))^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1534612Z ^[[36;1massert len(journals) == 1, [str(path) for path in journals]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1535063Z ^[[36;1mrecords = [json.loads(line) for line in journals[0].read_text().splitlines()]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1535510Z ^[[36;1massert records[-1]["phase"] == "completed", records[-1]^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1535814Z ^[[36;1mreport = {^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1536022Z ^[[36;1m    "split_state": result["state"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1536506Z ^[[36;1m    "outcome": result["outcome"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1536844Z ^[[36;1m    "publication_state": result["split_publication_state"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1537217Z ^[[36;1m    "receipt_state": result["split_receipt_commit"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1537593Z ^[[36;1m    "receipt_attribution": result["split_receipt_attribution"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1538042Z ^[[36;1m    "archive_attribute_status": result["split_archive_attribute_status"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1538442Z ^[[36;1m    "source_size_bytes": source.stat().st_size,^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1538743Z ^[[36;1m    "source_sha256": expected_source,^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1539134Z ^[[36;1m    "segment_hashes": {name: value[1] for name, value in expected_segments.items()},^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1539552Z ^[[36;1m    "manifest_sha256": expected_manifest,^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1539862Z ^[[36;1m    "manifest_size_bytes": manifest.stat().st_size,^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1540208Z ^[[36;1m    "reconstructed_sha256": stream_digest.hexdigest(),^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1540540Z ^[[36;1m    "journal_phase": records[-1]["phase"],^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1540856Z ^[[36;1m    "external_consumer_visibility": "not tested",^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1541183Z ^[[36;1m    "power_loss_durability": "not established",^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1541451Z ^[[36;1m}^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1541703Z ^[[36;1m(root / "evidence" / "qualification-result.json").write_text(^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1542139Z ^[[36;1m    json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1542489Z ^[[36;1m)^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1542642Z ^[[36;1mPY^[[0m
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1563036Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1563575Z env:
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1563752Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1563997Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1564394Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1564771Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.1565036Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7669372Z From https://github.com/whatobiplays/NSCB
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7669839Z  * branch            787845764f25af177ece0598002c9cd859529899 -> FETCH_HEAD
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7739305Z pr_head_sha=787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7739836Z candidate_tree_sha=8e10381882b18fe4fe17bfa1200b5aef413ded0f
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7740287Z checked_out_sha=787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7740768Z checked_out_tree_sha=8e10381882b18fe4fe17bfa1200b5aef413ded0f
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7791082Z binary_sha256=dcc1a20cc78d820d214c7f18bc29fa80e7bf3dbe059fac6a3539b3f804990318
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7801685Z kernel=Linux 7.0.0-1020-azure #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:19:17 UTC 2026 aarch64
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7920042Z rustc=rustc 1.98.1 (48a229cea 2026-09-01);binary: rustc;commit-hash: 48a229ceaefd4985c50990b14116b6d856af0985;commit-date: 2026-09-01;host: aarch64-unknown-linux-gnu;release: 1.98.1;LLVM version: 22.1.8;
+Linux ARM64 direct FAT32 production	Run the production CLI and verify source-backed output	2026-11-30T21:54:48.7945741Z ordinary_user=runner uid=1001
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	﻿2026-11-30T21:58:08.0808662Z ##[group]Run bash scripts/qualify_direct_fat32_mount_replacement.sh
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0809162Z ^[[36;1mbash scripts/qualify_direct_fat32_mount_replacement.sh^[[0m
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0844038Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0844366Z env:
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0844537Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0844785Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0845183Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0845563Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.0845814Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:08.1281827Z mkfs.fat 4.2 (2021-01-31)
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:20.2543653Z retained_journal=.nscb-split-direct-1f1c05201427e1db002b9d954a20ca5204ec495f1d648be6190ebe6c60696d17.journal
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:20.2545433Z retained_partial_segment_bytes=1572864
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:20.2549655Z manifest_present=false
+Linux ARM64 direct FAT32 production	Verify mount replacement fails closed	2026-11-30T21:58:20.2550237Z receipt_issued=false
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	﻿2026-11-30T21:58:20.3164584Z ##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3165009Z with:
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3165255Z   name: direct-fat32-linux-arm64-qualification-46521274217-1
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3165672Z   path: /home/runner/work/_temp/nscb-direct-fat32-qualification/evidence
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3166056Z   if-no-files-found: warn
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3166262Z   retention-days: 14
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3166706Z   compression-level: 6
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3166901Z   overwrite: false
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3167089Z   include-hidden-files: false
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3167323Z   archive: true
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3167490Z env:
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3167656Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3167900Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3168292Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3168669Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.3168892Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.5678271Z With the provided path, there will be 14 files uploaded
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.5678810Z Artifact name is valid!
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.5679026Z Root directory input is valid!
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.8284321Z Uploading artifact: direct-fat32-linux-arm64-qualification-46521274217-1.zip
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.8317315Z Beginning upload of artifact content to blob storage
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:20.9876533Z Uploaded bytes 5682
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.0181792Z Finished uploading artifact content to blob storage!
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.0184923Z SHA256 digest of uploaded artifact is 9a229110d8f7d91f72ef599e5e1dfb43e49450f24863b21941c7b7e204c543b1
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.0186210Z Finalizing artifact upload
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.4280849Z Artifact direct-fat32-linux-arm64-qualification-46521274217-1 successfully finalized. Artifact ID 15427438171
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.4282032Z Artifact direct-fat32-linux-arm64-qualification-46521274217-1 has been successfully uploaded! Final size is 5682 bytes. Artifact ID is 15427438171
+Linux ARM64 direct FAT32 production	Upload candidate-bound evidence	2026-11-30T21:58:21.4287433Z Artifact download URL: https://github.com/whatobiplays/NSCB/actions/runs/46521274217/artifacts/15427438171
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	﻿2026-11-30T21:58:21.4414367Z ##[group]Run set -Eeuo pipefail
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4414784Z ^[[36;1mset -Eeuo pipefail^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4415024Z ^[[36;1mroot="$NSCB_DIRECT_FAT32_ROOT"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4415282Z ^[[36;1mimage="$root/fat32.img"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4415519Z ^[[36;1mmountpoint="$root/mount"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4415778Z ^[[36;1mloop_device="$NSCB_DIRECT_FAT32_LOOP"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4416132Z ^[[36;1mtest "$root" = "$RUNNER_TEMP/nscb-direct-fat32-qualification"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4416749Z ^[[36;1mtest -d "$root"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4417125Z ^[[36;1mmounted_source="$(findmnt --noheadings --output SOURCE --mountpoint "$mountpoint")"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4417567Z ^[[36;1mtest "$mounted_source" = "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4417845Z ^[[36;1msudo umount "$mountpoint"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4418200Z ^[[36;1mif ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4418668Z ^[[36;1m  echo "Could not verify the disposable image loop association" >&2^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4419091Z ^[[36;1m  exit 1^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4419268Z ^[[36;1mfi^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4419544Z ^[[36;1massociated_device="$(printf '%s\n' "$associated" | cut -d: -f1)"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4419935Z ^[[36;1mtest "$associated_device" = "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4420238Z ^[[36;1msudo losetup --detach "$loop_device"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4420616Z ^[[36;1mif ! associated="$(sudo losetup --associated "$image" 2>/dev/null)"; then^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4421035Z ^[[36;1m  echo "Could not verify loop detachment" >&2^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4421312Z ^[[36;1m  exit 1^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4421487Z ^[[36;1mfi^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4421693Z ^[[36;1mtest -z "$associated"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4421924Z ^[[36;1mrm -rf -- "$root"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4422136Z ^[[36;1mtest ! -e "$root"^[[0m
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4474852Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4475177Z env:
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4475352Z   RUSTUP_TOOLCHAIN: 1.98.1
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4475626Z   PR_HEAD_SHA: 787845764f25af177ece0598002c9cd859529899
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4476028Z   NSCB_DIRECT_FAT32_ROOT: /home/runner/work/_temp/nscb-direct-fat32-qualification
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4476630Z   NSCB_DIRECT_FAT32_LOOP: /dev/loop0
+Linux ARM64 direct FAT32 production	Remove the exact disposable fixture after success	2026-11-30T21:58:21.4476866Z ##[endgroup]
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	﻿2026-11-30T21:58:21.7559756Z Post job cleanup.
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8363920Z [command]/usr/bin/git version
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8411028Z git version 2.56.1
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8446232Z Temporarily overriding HOME='/home/runner/work/_temp/b67efa86-c074-4039-a4df-3842eb126e65' before making global git config changes
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8449787Z Adding repository directory to the temporary git global config as a safe directory
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8451965Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/NSCB/NSCB
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8506146Z Removing SSH command configuration
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8506888Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8539345Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8781084Z Removing HTTP extra header
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8786503Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.8823397Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.9043782Z Removing includeIf entries pointing to credentials config files
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.9052997Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Linux ARM64 direct FAT32 production	Post Check out the pull request head	2026-11-30T21:58:21.9087801Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Linux ARM64 direct FAT32 production	Complete job	﻿2026-11-30T21:58:21.9446667Z Cleaning up orphan processes

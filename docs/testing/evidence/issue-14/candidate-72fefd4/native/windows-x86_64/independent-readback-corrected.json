@@ -1,0 +1,49 @@
+{
+    "candidate":  "72fefd4fa93031da5bbf0a599b169dbf479ecd72",
+    "source_length":  4294967296,
+    "source_sha256":  "8931882db4b4f88fad1f9685ab5027c34f33a97b8c0b530f4e95525cd3d3b7ca",
+    "reconstructed_length":  4294967296,
+    "reconstructed_sha256":  "8931882db4b4f88fad1f9685ab5027c34f33a97b8c0b530f4e95525cd3d3b7ca",
+    "reconstructed_matches_source":  true,
+    "segments_match_manifest":  true,
+    "manifest_matches_source":  true,
+    "manifest_length":  526,
+    "manifest_sha256":  "54f31e0764570ae32e06bcbf2cba26e68680b8f4c706fc94f793c6ff5a30cc4a",
+    "outer_entries":  [
+                          "qualification-source-4g.nsp",
+                          "qualification-source-4g.nsp.nscb-split.json"
+                      ],
+    "expected_outer_entries":  [
+                                   "qualification-source-4g.nsp",
+                                   "qualification-source-4g.nsp.nscb-split.json"
+                               ],
+    "split_entries":  [
+                          "00",
+                          "01"
+                      ],
+    "expected_split_entries":  [
+                                   "00",
+                                   "01"
+                               ],
+    "inventories_match":  true,
+    "segments":  [
+                     {
+                         "name":  "00",
+                         "length":  4294901760,
+                         "manifest_length":  4294901760,
+                         "sha256":  "7c4ccf3d78e1e5a35900fcdaf015ba0bb8af2659176edbd2e925d9490aa6b767",
+                         "manifest_sha256":  "7c4ccf3d78e1e5a35900fcdaf015ba0bb8af2659176edbd2e925d9490aa6b767",
+                         "matches_manifest":  true
+                     },
+                     {
+                         "name":  "01",
+                         "length":  65536,
+                         "manifest_length":  65536,
+                         "sha256":  "8af0f5a9c647e9bc917a804679aa32890cb4665677b679d0ba5f2d26f8606c8c",
+                         "manifest_sha256":  "8af0f5a9c647e9bc917a804679aa32890cb4665677b679d0ba5f2d26f8606c8c",
+                         "matches_manifest":  true
+                     }
+                 ],
+    "method":  "Single-handle ordered stream readback with PowerShell and .NET IncrementalHash",
+    "matches":  true
+}

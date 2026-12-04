@@ -19,7 +19,6 @@ pub(crate) const MAX_SPLIT_SEGMENTS: usize = 100;
 
 const MAX_SPLIT_MANIFEST_DEPTH: usize = 16;
 const MANIFEST_KIND: &str = "nscb.split_manifest";
-#[cfg(any(target_os = "macos", test))]
 pub(crate) const MAX_LEGACY_SPLIT_SEGMENTS: usize = 10;
 
 /// Names the on-disk layout used for a Split set.
@@ -39,7 +38,6 @@ impl SplitLayout {
         matches!(self, Self::Canonical)
     }
 
-    #[cfg(any(target_os = "macos", test))]
     fn manifest_name(self) -> Option<&'static str> {
         match self {
             Self::Canonical => None,
@@ -84,7 +82,6 @@ impl SplitManifestSegment {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Serialize)]
 struct ManifestDocument {
     schema_version: u8,
@@ -94,7 +91,6 @@ struct ManifestDocument {
     segments: Vec<ManifestSegment>,
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Serialize)]
 struct LegacyManifestDocument {
     schema_version: u8,
@@ -105,14 +101,12 @@ struct LegacyManifestDocument {
     segments: Vec<ManifestSegment>,
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Serialize)]
 struct ManifestSource {
     size_bytes: u64,
     sha256: String,
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Serialize)]
 struct ManifestSegment {
     name: String,
@@ -121,7 +115,6 @@ struct ManifestSegment {
 }
 
 /// Encodes deterministic v1 sidecar bytes after checking their segment arithmetic.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn encode_manifest(
     source_size: u64,
     source_sha256: Sha256Digest,
@@ -164,7 +157,6 @@ pub(crate) fn encode_manifest(
 }
 
 /// Encodes a v2 manifest whose segment names use one of the legacy layouts.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn encode_legacy_manifest(
     layout: SplitLayout,
     source_size: u64,

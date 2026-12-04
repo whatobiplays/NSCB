@@ -1,0 +1,15 @@
+# Final local validation
+
+The production behavior base is `128d01781cdcf7fe77f9b9114306fd3c049169a3`. The current source-only correction diff has SHA-256 `6f335778003fd402e775820384932f22458b3b379f09478fe9f8018f40cdf80f`. Independent review found no production behavior change; see [the checkpoint correction review](../reviews/checkpoint-correction-review.md).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Pinned `make all` on macOS arm64 | PASS, exit 0; 2,386 Rust tests passed, 0 failed, 11 ignored across 37 groups; 97 Python tests passed. | [Compact run record](/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/make-all-final-source-diff-20261202.json), SHA-256 `b73e465be94f2ac4221d55b42161c268f0ee1fa8c65de73ce0090d03d58e7021`. The full command output was streamed but not retained as a separate text log. A detailed earlier full log remains preserved and is not substituted for this final-diff run. |
+| Process-loss tests on macOS arm64 | PASS, 6 tests; child termination at 21 durable transitions and the receipt-admission boundary, followed by production recovery. | [Run log](/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/process-loss-final-source-diff-20261202.txt), SHA-256 `f312b85ead520bd4d7f0484d34d375606db3c084ca3e0478731af98f1a1c52e9`. |
+| Rust formatting and library check | PASS: `cargo fmt --all -- --check`; `cargo check --locked --lib --no-default-features`, using toolchain 1.98.1. | [Final check record](/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/final-checks-20261202.json), SHA-256 `97d3dcc471849bdf3f4cb25933a270b021855517a3c5454a80fd76689fcfd052`. |
+| Content policy and whitespace checks | PASS on the final staged evidence tree; `scripts/check_content_policy.py` and `git diff --cached --check HEAD` both passed. | Latest results were checked again after removing verified duplicate raw captures. |
+| Candidate evidence Markdown links | PASS, 22 Markdown files and 71 local targets checked; no missing links. | Checked against the staged evidence tree. |
+| Skip with complete namespace snapshots | PASS; the transferred bundle is skipped without destination-specific lock, journal, directory, or receipt namespace mutation. | Regression log `/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-128d017/validation/skip-full-inventory-regression.log`, SHA-256 `b6e634daa5525a0ebd4bc8094f20f73acec5af0a531d3379f5b9762f15a914f8`; the test also ran under `make all`. |
+| Archive-status result reporting | PASS for human CLI, JSON, JSONL, and reopened durable history. | [Candidate-bound reporting record](../native/macos/archive-reporting.md). |
+
+The final source diff adds deterministic process-loss checkpoints behind test-only compilation gates and fixes their subprocess synchronization. It does not alter the optimized production path. The final focused test log and compact validation records are retained outside the implementation worktree. Final-head CI remains required after the candidate commit.

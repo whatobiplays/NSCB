@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "nscb.split_manifest",
+  "required_features": [],
+  "source": {
+    "size_bytes": 63,
+    "sha256": "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be"
+  },
+  "segments": [
+    {
+      "name": "00",
+      "size_bytes": 63,
+      "sha256": "fa9c431462d28229cac158decf872ebd7f615d739a1d3c6eef8de9a183f1c4be"
+    }
+  ]
+}

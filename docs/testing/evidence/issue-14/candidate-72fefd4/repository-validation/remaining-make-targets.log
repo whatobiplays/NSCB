@@ -1,0 +1,195 @@
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --all-targets --all-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.99s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --lib --no-default-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.00s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo fmt --all -- --check
+Diff in /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/src/cli.rs:7626:
+         let _ = fs::remove_dir_all(root);
+     }
+ 
+-#[cfg(target_os = "macos")]
+-#[test]
+-fn split_cli_jsonl_preserves_native_archive_attribute_status() {
+-    let (Some(source), Some(bundle), Some(expected_status)) = (
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_SOURCE")
+-            .map(std::path::PathBuf::from),
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_BUNDLE")
+-            .map(std::path::PathBuf::from),
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_ARCHIVE_STATUS"),
+-    ) else {
+-        return;
+-    };
+-    let expected_status = expected_status.to_string_lossy();
+-    assert!(source.is_file());
+-    assert!(!bundle.exists(), "native JSONL destination must be unused");
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn split_cli_jsonl_preserves_native_archive_attribute_status() {
++        let (Some(source), Some(bundle), Some(expected_status)) = (
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_SOURCE").map(std::path::PathBuf::from),
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_BUNDLE").map(std::path::PathBuf::from),
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_JSONL_ARCHIVE_STATUS"),
++        ) else {
++            return;
++        };
++        let expected_status = expected_status.to_string_lossy();
++        assert!(source.is_file());
++        assert!(!bundle.exists(), "native JSONL destination must be unused");
+ 
+-    let state = tempfile::tempdir().unwrap();
+-    let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
+-    let invocation = vec![
+-        OsString::from("split"),
+-        OsString::from("--jsonl"),
+-        source.as_os_str().to_owned(),
+-        bundle.as_os_str().to_owned(),
+-    ];
+-    let mut stdout = Vec::new();
+-    let mut stderr = Vec::new();
++        let state = tempfile::tempdir().unwrap();
++        let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
++        let invocation = vec![
++            OsString::from("split"),
++            OsString::from("--jsonl"),
++            source.as_os_str().to_owned(),
++            bundle.as_os_str().to_owned(),
++        ];
++        let mut stdout = Vec::new();
++        let mut stderr = Vec::new();
+ 
+-    let exit = run_split_with_trust_store(
+-        &invocation,
+-        &Engine::new(),
+-        None,
+-        &store,
+-        &mut stdout,
+-        &mut stderr,
+-    );
++        let exit = run_split_with_trust_store(
++            &invocation,
++            &Engine::new(),
++            None,
++            &store,
++            &mut stdout,
++            &mut stderr,
++        );
+ 
+-    assert_eq!(exit, 0);
+-    assert!(stderr.is_empty());
+-    let records = stdout
+-        .split(|byte| *byte == b'\n')
+-        .filter(|line| !line.is_empty())
+-        .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+-        .collect::<Vec<_>>();
+-    let terminal = records.last().expect("JSONL stream has terminal result");
+-    assert_eq!(terminal["kind"], "job.result");
+-    assert_eq!(
+-        terminal["result"]["split_archive_attribute_status"],
+-        expected_status.as_ref()
+-    );
+-}
++        assert_eq!(exit, 0);
++        assert!(stderr.is_empty());
++        let records = stdout
++            .split(|byte| *byte == b'\n')
++            .filter(|line| !line.is_empty())
++            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
++            .collect::<Vec<_>>();
++        let terminal = records.last().expect("JSONL stream has terminal result");
++        assert_eq!(terminal["kind"], "job.result");
++        assert_eq!(
++            terminal["result"]["split_archive_attribute_status"],
++            expected_status.as_ref()
++        );
++    }
+ 
+-#[cfg(target_os = "macos")]
+-#[test]
+-fn split_cli_human_output_preserves_native_archive_attribute_status() {
+-    let (Some(source), Some(bundle), Some(expected_status)) = (
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_SOURCE")
+-            .map(std::path::PathBuf::from),
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_BUNDLE")
+-            .map(std::path::PathBuf::from),
+-        std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_ARCHIVE_STATUS"),
+-    ) else {
+-        return;
+-    };
+-    let expected_status = expected_status.to_string_lossy();
+-    assert!(source.is_file());
+-    assert!(!bundle.exists(), "native human-output destination must be unused");
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn split_cli_human_output_preserves_native_archive_attribute_status() {
++        let (Some(source), Some(bundle), Some(expected_status)) = (
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_SOURCE").map(std::path::PathBuf::from),
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_BUNDLE").map(std::path::PathBuf::from),
++            std::env::var_os("NSCB_TEST_DIRECT_SPLIT_HUMAN_ARCHIVE_STATUS"),
++        ) else {
++            return;
++        };
++        let expected_status = expected_status.to_string_lossy();
++        assert!(source.is_file());
++        assert!(
++            !bundle.exists(),
++            "native human-output destination must be unused"
++        );
+ 
+-    let state = tempfile::tempdir().unwrap();
+-    let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
+-    let invocation = vec![
+-        OsString::from("split"),
+-        source.as_os_str().to_owned(),
+-        bundle.as_os_str().to_owned(),
+-    ];
+-    let mut stdout = Vec::new();
+-    let mut stderr = Vec::new();
++        let state = tempfile::tempdir().unwrap();
++        let store = LocalSplitTrustStore::new(state.path().join("split-trust"));
++        let invocation = vec![
++            OsString::from("split"),
++            source.as_os_str().to_owned(),
++            bundle.as_os_str().to_owned(),
++        ];
++        let mut stdout = Vec::new();
++        let mut stderr = Vec::new();
+ 
+-    let exit = run_split_with_trust_store(
+-        &invocation,
+-        &Engine::new(),
+-        None,
+-        &store,
+-        &mut stdout,
+-        &mut stderr,
+-    );
++        let exit = run_split_with_trust_store(
++            &invocation,
++            &Engine::new(),
++            None,
++            &store,
++            &mut stdout,
++            &mut stderr,
++        );
+ 
+-    assert_eq!(exit, 0);
+-    assert!(stderr.is_empty());
+-    let human = String::from_utf8(stdout).unwrap();
+-    assert!(
+-        human.contains(&format!("archive attribute: {expected_status}")),
+-        "human output omitted the native archive status: {human}"
+-    );
+-}
++        assert_eq!(exit, 0);
++        assert!(stderr.is_empty());
++        let human = String::from_utf8(stdout).unwrap();
++        assert!(
++            human.contains(&format!("archive attribute: {expected_status}")),
++            "human output omitted the native archive status: {human}"
++        );
++    }
+ }
+ 
+ #[cfg(test)]
+make: *** [lint] Error 1

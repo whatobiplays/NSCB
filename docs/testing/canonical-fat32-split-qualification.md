@@ -2,15 +2,15 @@
 
 ## Purpose and evidence boundaries
 
-This procedure keeps four claims separate: manifest consistency, source-backed completeness, archive-attribute finalization, and Horizon consumption. A successful host-side manifest check does not establish source completeness, attribute state, or device compatibility. Record the evidence for each claim independently.
+Record manifest consistency, source-backed completeness, archive-attribute finalization, and Horizon consumption as separate results. A host-side manifest check does not establish source completeness, attribute state, or device compatibility. Direct FAT32 production has its own native qualification gate below.
 
-## Implemented behavior and limits
+## Approved publication contract and limits
 
-The producer writes through the local APFS publication path. Production-sized members and canonical names make the layout suitable for ordinary FAT32 transfer; they do not mean the producer writes directly to FAT32. Publication does not set a FAT32 archive attribute.
+The approved direct FAT32 path reserves the final outer bundle directory exclusively and uses it as destination-local staging. Its contents can be visible before completion. The producer writes and validates the canonical segments on the destination, synchronizes them, then installs the existing sidecar manifest last. It does not require a complete APFS bundle copy. The direct path, its acceptance tests, and native production qualification remain required; the four-target status is NOT QUALIFIED until evidence is recorded.
 
-The finalizer checks the selected inner directory, its manifest, and member inventory. On macOS it reports that archive-attribute finalization is external. The finalizer does not issue or replace a local trust receipt, and does not establish source-backed completeness or Horizon compatibility. A missing archive bit does not invalidate a separately verified byte stream.
+APFS publication retains its existing staged and atomic behavior. The finalizer checks the selected inner directory, its manifest, and member inventory. On macOS it reports that archive-attribute finalization is external. The finalizer does not issue or replace a local trust receipt, and does not establish source-backed completeness or Horizon compatibility. A missing archive bit does not invalidate a separately verified byte stream.
 
-Do not format or erase a qualification medium, write raw volume data, automatically unmount or remount it, modify unrelated entries, or publish the source directly to FAT32. Use ordinary filesystem operations and disposable copies. Before physical work, obtain authorization for the identified medium, Windows host, and Switch. Stop if an attached device does not match the recorded identity.
+Do not format or erase a qualification medium, write raw volume data, automatically unmount or remount it, or modify unrelated entries. Direct-production tests use designated disposable fixtures, never physical media. Before physical work, obtain authorization for the identified medium, Windows host, and Switch. Stop if an attached device does not match the recorded identity.
 
 ## Reproducible APFS fixture
 
@@ -45,7 +45,9 @@ The bundle contains `qualification-source.nsp/00`, `qualification-source.nsp/01`
 
 ## Ordinary-filesystem FAT32 transfer
 
-The copy recipe below transfers only the manifest and the two named segment files. It creates the canonical directory with no Finder metadata, AppleDouble files, or other unexpected members. It refuses an unexpected source entry and refuses to overwrite an existing destination.
+This section is an APFS-to-FAT32 transfer procedure. It is separate from direct NSCB production and does not qualify that path. The copy recipe transfers only the manifest and the two named segment files. It creates the canonical directory with no Finder metadata, AppleDouble files, or other unexpected members. It refuses an unexpected source entry and refuses to overwrite an existing destination.
+
+The transfer script below writes the manifest before the segment files. That manifest-first order applies only to this transfer fixture. It does not provide a coherent-publication boundary, and it must not be used for direct production. Keep consumers out of the destination until the copy and independent measurements finish.
 
 Set `APFS_BUNDLE` and `FAT32_ROOT` to the verified mounted paths. Use an empty destination directory on the mounted FAT32 volume.
 
@@ -152,9 +154,96 @@ Keep the full JSON output for the APFS source bundle and FAT32 destination. The 
 
 Run `nscb finalize-split-set <FAT32_INNER> --json` from the host. On macOS, expect `manifest_consistency=verified`, `archive_attribute=external_finalization_required`, and `consumer_interoperability=not_established`; exit status 8 reports that external finalization remains. The command validates the destination inventory and manifest. It does not set the archive bit on macOS. A missing archive bit does not undo the byte-stream measurements.
 
-## Physical FAT32 and Horizon procedure
+## Direct FAT32 production qualification
 
-Before any physical step, ask the owner to identify the disposable FAT32 medium (model, capacity, volume label, and volume serial), Windows host (computer name, edition, version, and build), and Switch (model and firmware), and provide the Goldleaf release or commit. Record the selected drive or mount path with those identities. Stop if a connected device does not match. Do not format media, write raw sectors, automatically unmount or remount storage, modify unrelated data, or publish directly to FAT32.
+Each native run must confirm that the initial `Prepared` journal record is unbound. After writing and synchronizing it, NSCB must confirm that the held descriptor and path identities match, then append and synchronize a second `Prepared` record containing that identity. Later journal records must carry the binding. If interruption leaves an unbound journal, recovery must preserve it and must not reclaim its artifacts.
+
+Keep each created segment and manifest descriptor open through readback. After receipt lookup, repeat source, content, and descriptor/path identity checks before completing with an active receipt or admitting a new receipt. A matching active receipt may qualify complete, exact reverified output and remains attributed to its earlier operation. An identity mismatch fails the current operation, retains the destination and journal, leaves the existing receipt unchanged, and prevents a new receipt attempt.
+
+Every target below is a required gate. The status is NOT QUALIFIED until an ordinary-user run completes against its identified disposable FAT32 fixture and the evidence is retained. Checkpoint A2 verified native primitives. Production qualification requires a complete ordinary-user Split transaction.
+
+### Windows synchronization capability evidence
+
+On OBIGAMING, the ordinary `nscb-test` account opened the destination parent, outer bundle, and inner Split directory with `CreateFileW` using `GENERIC_WRITE`, `OPEN_EXISTING`, read/write/delete sharing, and `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT`. Each reopened handle matched the held directory identity and current path. `FlushFileBuffers` succeeded for those directories, both segment files, the manifest, and the inner directory after its archive bit was set with `SetFileAttributesW`.
+
+The read-only directory handle used for identity checks returned `ERROR_ACCESS_DENIED` (5) from `FlushFileBuffers`. Opening `\\.\G:` with `GENERIC_WRITE` for a volume-wide flush also returned error 5. The qualification account was not elevated.
+
+These probes establish that the ordinary account can issue the required per-file and per-directory synchronization calls on the disposable FAT32 fixture. They do not prove persistence through power loss. Production qualification remains a separate required gate.
+
+Use the maintained 4 GiB source from the APFS fixture section. Keep the source and independent measurements off the FAT32 target. Run the candidate's normal canonical Split operation directly to a new destination on the mounted FAT32 filesystem. Do not create a complete APFS Split bundle for this run. Record the candidate hash, command, host and user identity, FAT32 subtype and capacity, free space, fixture backing identity, mount or volume identity, and the identity recheck after the operation.
+
+For each run, verify the outer directory was absent before the attempt and reserved with exclusive creation. Capture the transaction states defined in [Split-set contract acceptance](split-set-contract-acceptance.md#direct-publication-transitions). Confirm the exact member inventory and compare the source, ordered segment, reconstructed-stream, and manifest evidence. Record synchronization and archive-finalization results separately. Confirm that no current receipt precedes exact source-backed verification, that the existing manifest is installed last, and that the result attributes any active prior receipt to its earlier transaction. A prior receipt may independently qualify matching complete bytes; it does not establish completion of the current attempt. Manifest-last does not prevent other processes from seeing the reserved directory or its contents.
+
+Use the maintained [Python readback verifier](split_bundle_readback.py) on macOS and Linux or the [PowerShell readback verifier](split_bundle_readback.ps1) on Windows. Both check the exact outer and inner inventories and compare the source, ordered segments, reconstructed stream, and manifest.
+
+Run the reservation, alias, interruption, cancellation, receipt-attribution, and preservation cases in the PAC-D/TAC crosswalk. A failed or interrupted direct run must retain its journal and destination artifacts. Recovery must preserve them without automatic resumption, adoption, trust issuance, trust revocation, or deletion. Record the CLI `split_archive_attribute_status`, NSCB recognition, current-attempt source-backed qualification, and external-consumer visibility as distinct outcomes. A failure before finalization may omit the archive status; it must not imply that the attribute was set or read back.
+
+### Recorded direct production results
+
+Records from macOS attempt 3, Windows attempt 3, and Apex attempt 2 cover earlier candidate binaries. They remain useful for historical traceability, but they do not qualify this candidate. Qualification requires a native run record bound to the candidate tree, binary, fixture, and result.
+
+The macOS arm64 attempt 3 and Apex Linux x86_64 attempt 2 returned `SplitCreated` with state `Succeeded`. Their verification records show that the ordered segment stream matches the 4,294,967,296-byte source, SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`. Each recorded manifest SHA-256 `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3` and a `ConfirmedCommitted` receipt attributed as `ConfirmedAfterIssueAttempt`. The evidence is under `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/macos-attempt3` and `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/apex-attempt2`.
+
+On 2026-11-29, the non-administrator OBIGAMING account `nscb-test` ran `nscb split --json` on G:, FAT32 volume serial `1ED8-A8D8`, capacity 8,371,830,784 bytes. The command used the default fail-on-collision policy and wrote attempt 3 to `nscb-issue14-direct-qualification-20261129-attempt3.bundle`. The Windows CLI SHA-256 was `820d2b3ce260eeb3bd2ff63222de2384e43e0405a133c61e1eb40456df7a656f`. The result was `split_created`, state `succeeded`, and publication state `source_backed_qualified`; the receipt was `confirmed_committed` with attribution `confirmed_after_issue_attempt`. The 526-byte manifest has SHA-256 `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3`, matching the receipt filename and its `manifest_sha256`. Segment sizes were 4,294,901,760 and 65,536 bytes, summing to the source length.
+
+The 65,546-byte Windows journal has SHA-256 `8bd9fc7459b324645fb85b6480661415f6bd3af33f8ee44e9fb4f06261eec985`. Its phases were `prepared`, `provisional_output_visible`, `staging`, `verified`, `receipt_commit_started`, `receipt_committed`, and `completed`, in that order. The journal remains on G: with the earlier 3,365-byte failed-attempt journal, whose SHA-256 `60579cf2ece1205465a504f8d08057d7e6c4f98c1a928f1c100ff74638661d53` is unchanged. Per-file and per-directory `FlushFileBuffers` calls succeeded. A volume-wide flush returned access denied, and the run does not establish power-loss durability. Evidence is under `target/split-qualification-offset-v2-issue14-2026-11-29/evidence/b-validation`.
+
+The inner Split directory reports attribute mask 48, with both Directory and Archive set. Read-only postflight hashes of segments `00` and `01` matched the manifest.
+
+### Candidate 68be37f result
+
+Candidate `68be37fe617052aee02aa2754abd296449a94613` (tree `ff5836c4c09cf66ba1450ee03c4cf040b899a7df`) completed fresh 4 GiB direct production on macOS ARM64, Windows x86_64, and Linux ARM64. Those runs used the same independently generated source and expected member hashes above. The durable result records and scripts are in [`candidate-68be37f`](evidence/issue-14/candidate-68be37f/README.md).
+
+| Required target | Candidate-bound environment and evidence | Result |
+| --- | --- | --- |
+| macOS arm64 | Disposable file-backed FAT32 image; `/dev/disk19s1`; UUID `EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F`; ordinary user `daniel`; binary SHA-256 `8d09c37e0af64632cb6c43a43b6553ecdb515508b6a09131c0e3f41220432879` | PASS for candidate `68be37f`: fresh production, independent ordered-stream readback, manifest verification, and receipt confirmation. Archive status `external_finalization_required`. |
+| Windows x86_64 | OBIGAMING `G:` FAT32; volume serial `1ED8-A8D8`; non-administrator `OBIGAMING\nscb-test`; binary SHA-256 `91d8b6876af872cc0eaa9c521dfa875bf66a06219b746c449e16e6ce242433d8` | PASS for candidate `68be37f`: fresh production and independent readback. Case-alias reuse returned `already_up_to_date` without namespace or trust changes; occupied alias returned `destination_conflict` with sentinel retained. Archive status `set`. |
+| Linux x86_64 | Apex file-backed FAT32; `/dev/loop28`; UUID `6B82-500B`; existing bundle preserved | NOT QUALIFIED for candidate `68be37f`: available space was 4,277,960,704 bytes, below the 4,294,967,822 logical output bytes required before filesystem allocation. No fresh C3 production write was attempted. |
+| Linux aarch64 | Native `ubuntu-24.04-arm`; ordinary runner process; disposable file-backed FAT32 image | PASS for candidate `68be37f`: workflow run `46483032064`, production job `142075148741`, evidence artifact `15408402829`, artifact SHA-256 `b9520f15f2df26afb294d9252826fd911782b9434f9bca10ee5c52b5ba30757e`. The artifact was downloaded and preserved in the candidate evidence directory. Archive status `unqualified_platform`. |
+
+The three successful results include independent ordered-stream readback and source-backed receipt evidence. The macOS and Windows result records do not retain a per-call native synchronization trace; their completed production path reports no required-sync failure, which is an implementation-path inference. None of these results establishes power-loss durability. The native ARM64 workflow also verified mount replacement fails closed. No physical media, `/boot/efi`, or external consumer was used.
+
+For candidate `68be37f`, the four-target gate remains NOT QUALIFIED because Linux x86_64 production and independent readback are missing. Those results are historical and do not qualify a later code candidate. Do not substitute a different architecture or fixture. Elevated setup is permitted only to provision an isolated runner fixture; NSCB must run as the ordinary account. Physical media and external-consumer tests remain separate obligations.
+
+### Current candidate 05088066 result
+
+Candidate `05088066c41e6a4f4afbaaee1d863f630cebaa93` (tree `585f2feac423d0ab8e2e4929e981881756188d5c`) has one fresh candidate-bound 4 GiB direct-production run. Its regression and repository validation evidence is in [`candidate-050880`](evidence/issue-14/candidate-050880/README.md); the complete PAC-D/TAC-D crosswalk is in that directory's `acceptance-reconciliation.md`.
+
+| Required target | Candidate-bound environment and evidence | Result |
+| --- | --- | --- |
+| macOS arm64 | Current Mac; repository validation and coverage used the candidate tree. No fresh direct FAT32 production or independent output readback was performed. Candidate-68 results remain historical. | NOT QUALIFIED for fresh production |
+| Windows x86_64 | Current Windows binary SHA-256 `cdb71b3292284d60f1c2bf760d6245958cf8ce55abfddd3200aee08fc1cccb53`; OBIGAMING G: FAT32, serial `1ED8-A8D8`, non-administrator account. Existing-receipt case-alias reuse and occupied case-alias collision passed. Available space was 4,076,609,536 bytes, below the 4,294,967,822 logical bytes required for a fresh boundary output. | Native reuse and conflict checks passed; fresh production NOT QUALIFIED |
+| Linux x86_64 | The candidate binary build passed on `ubuntu-22.04`; artifact ZIP SHA-256 `07f961b6b8349261b991a5fb18541370748793c04108dcb4ac08956ff7e61bf7`. Apex remained below the fresh-output requirement. The binary was not executed on the arm64 Mac. | NOT QUALIFIED for production |
+| Linux arm64 | Native `ubuntu-24.04-arm`; ordinary user `runner` (UID 1001); 8 GiB loop-backed `vfat` fixture. Workflow run `46507226334`, production job `142160635062`, artifact `15421327825`, ZIP SHA-256 `51dae892d7b8162d622e778ef3fc2e9f6a1dcc6e1ec5624ec11a832ad2ef7b38`. Binary SHA-256 `dcc1a20cc78d820d214c7f18bc29fa80e7bf3dbe059fac6a3539b3f804990318`. | PASS for fresh production and independent readback; archive status `unqualified_platform` |
+
+The ARM64 workflow's separate Python verifier read the source, segments `00` and `01`, and manifest from the mounted fixture. The ordered reconstructed stream matched the 4,294,967,296-byte source SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`. Segment hashes were `7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d` and `eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed`; the 526-byte manifest hash was `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3`. The resolver returned one receipt-qualified logical input. The result records provisional output visibility, current-attempt receipt confirmation, and `unqualified_platform` archive status separately. External-consumer visibility and power-loss durability were not established.
+
+Candidate `05088066` has not completed the four-target matrix. Fresh direct production and independent readback remain outstanding on macOS arm64, Windows x86_64, and Linux x86_64. Previous candidate results remain preserved and are not counted toward this gate. Issue #47's physical-device and external-consumer obligations are unchanged.
+
+### Current candidate F486 direct-production result
+
+Candidate `f486ec06e1380d7ff135932ff05f788aac0ccf18` (tree `ab57139c9f15838bfbd319f0ec53a6ae805b94cb`) completed direct production of the maintained 4 GiB source on all four native targets. Each run used the ordinary production process, the canonical Split layout, and an independently generated source with SHA-256 `49d348020480cca3fd51331db42ac1ef3b0377ccdea296f54c629346be78fe94`.
+
+The refreshed Linux ARM64 run used correction candidate `9231eb110ff59c2aa26527be9c9feb6df495f597` (tree `1836167b13c6d125f7301f45fc440f636c6f79c0`). Its correction delta changes tests and qualification reporting; the F486 production implementation and binary are unchanged.
+
+Repository correction candidate `685550488006d60d52bd0c71717eff2a80f627c9` (tree `ce0f6a88a87c982c8e41e37c3174b5c5cd3323fa`) raised the stalled-stderr test watchdog from 10 to 15 seconds and refreshed candidate-bound validation and coverage records. It changes no production source. The pinned `make all` and all-target coverage results are recorded in [`candidate-f486ec06/README.md`](evidence/issue-14/candidate-f486ec06/README.md).
+
+| Required target | Candidate-bound fixture and executable | Result |
+| --- | --- | --- |
+| macOS arm64 | Disposable file-backed FAT32 volume `/dev/disk19s1`, UUID `EA89EC7F-F34B-3AF5-A65E-AAB3A456FA2F`; binary SHA-256 `e07ceaaa2ab602cc4b9932635a2ad096097a5c7f8aea3a14313d728beef4955f`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched the source, segments, and manifest. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `external_finalization_required`. |
+| Windows x86_64 | OBIGAMING `G:` FAT32, volume serial `1ED8-A8D8`; non-administrator `OBIGAMING\scb-test`; binary SHA-256 `04eb15e6c6119257dcb90cfd97ebb3e2fa999c365c58ed3f8bbea77dd201b174`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `set`. A separate small Skip run preserved the destination namespace, receipts, and direct journals. |
+| Linux x86_64 | Apex file-backed FAT32, `/dev/loop28`, UUID `6B82-500B`; binary SHA-256 `8d819a7abf17bd5b1b1b57037f16fbe7a16e57f939ecdc8302f761d39005f478`. | PASS for the positive 4 GiB run. Independent ordered-stream report matched. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `unqualified_platform`. |
+| Linux arm64 | Native `ubuntu-24.04-arm`, ordinary account `runner` (UID 1001); run `46635908226`, job `142602215504`, artifact `15481454657`, ZIP digest `sha256:785ef6cfb653bcfa3ee5b10e9c7319bc82541677d8407201cbbe6941038cf808`; binary SHA-256 `204186ba756eda4e718d95d862155365a2ba16219b31f15f710f5ea9276ce131`. | PASS for the positive 4 GiB run and independent ordered-stream readback. Source, segments `00` and `01`, and the 526-byte manifest matched. Receipt attribution was `confirmed_after_issue_attempt`; archive status was `unqualified_platform`. Mount replacement failed closed with `destination_changed`; the original fixture retained the journal and 1,179,648-byte partial segment, with no manifest or receipt. Durable files are under `evidence/issue-14/candidate-f486ec06/native/rerun-9231eb110ff59c2/linux-arm64/`. External-consumer visibility and power-loss durability were not tested. |
+
+The expected segment sizes are 4,294,901,760 bytes and 65,536 bytes. Their SHA-256 values are `7aceda50e41813a6f1ee4e29b214f4f362ee424e88e284fe27fbaeb4b757b33d` and `eb132cd4f23c648973f9e383c4aff2b1344ad681cd1576076ca7353259fe52ed`. The 526-byte manifest SHA-256 is `17436697a5ecc0c35961bccef815f41bdd7f06a55a8e0b30f39d989bf6f263e3`.
+
+The full PAC-D/TAC-D matrix remains incomplete. These positive runs do not qualify native negative identification, the complete alias and conflict matrix, all cancellation and interruption boundaries, capacity or short-write injection, readback-mismatch injection, process loss or disconnection, or power-loss durability. The ARM64 report refresh passed; final-head CI remains pending the evidence and review-record commits. Candidate-bound results and the full reconciliation are in [`candidate-f486ec06`](evidence/issue-14/candidate-f486ec06/README.md) and `acceptance-reconciliation.md`. Issue #47's physical-device and external-consumer obligations remain separate and unchanged.
+
+## Physical-device and external-consumer qualification
+
+This procedure records two separate results. Physical-device evidence covers medium identity, transfer integrity, and preservation. External-consumer evidence covers Horizon's exact readback of the split stream and rejection of the corrupted control. Neither result qualifies direct production or any row in the four-target matrix. Physical-device work remains a separate release gate.
+
+Before any physical step, ask the owner to identify the disposable FAT32 medium (model, capacity, volume label, and volume serial), Windows host (computer name, edition, version, and build), and Switch (model and firmware), and provide the Goldleaf release or commit. Record the selected drive or mount path with those identities. Stop if a connected device does not match. Do not format media, write raw sectors, automatically unmount or remount storage, modify unrelated data, or use a physical medium for direct-production testing. Use only the APFS-to-FAT32 transfer recipe above for this procedure.
 
 The PowerShell examples use drive `E:`. Replace it with the identified volume's drive letter.
 The Windows host must provide PowerShell and Python 3 available as `python3` for the control-copy measurements.
@@ -430,3 +519,17 @@ This test exercises Windows native finalization only. It does not run Goldleaf o
 - The pinned [libnx HID header](https://github.com/switchbrew/libnx/blob/20cbcfd90567f7bf84df7725f27e345e2164fa6b/nx/include/switch/services/hid.h) defines the Npad styles, state getters, and button masks used to close the checker.
 - Goldleaf's inspected [selected-directory action](https://github.com/XorTroll/Goldleaf/blob/1b94ca0a448abab03219f1cd887fdf481cc7227f/Goldleaf/source/ui/ui_BrowserLayout.cpp#L585-L592) passes one selected path to its [archive-bit setter](https://github.com/XorTroll/Goldleaf/blob/1b94ca0a448abab03219f1cd887fdf481cc7227f/Goldleaf/source/fs/fs_StdExplorer.cpp#L263-L267). This source inspection does not replace the physical test.
 - Linux documents [FAT_IOCTL_GET_ATTRIBUTES and FAT_IOCTL_SET_ATTRIBUTES](https://man7.org/linux/man-pages/man2/ioctl_fat.2.html). API availability does not qualify filesystem identification or Horizon interoperability.
+
+## Issue #14 candidate 72fefd4 E1/E2 results
+
+The maintained candidate-bound CLI, history, native artifact, review, and acceptance records are in [`evidence/issue-14/candidate-72fefd4/README.md`](evidence/issue-14/candidate-72fefd4/README.md) and [`acceptance-reconciliation.md`](evidence/issue-14/candidate-72fefd4/acceptance-reconciliation.md). The correction delta adds tests only; it does not change production behavior.
+
+The 72f standard CI run and direct qualification workflow both passed. Windows and Linux arm64 have fresh direct production evidence; the Mac output was produced by a runtime-equivalent earlier revision and rechecked with the 72f exact-inventory verifier. Apex's retained output is historical and no fresh 4 GiB write was attempted because the designated file-backed image had 4,275,908,608 bytes free, below the output requirement. Therefore the four-target current-production gate remains **UNVERIFIED**.
+
+Human CLI, JSONL, and process-restart history tests passed on the disposable Mac FAT32 image. The records distinguish those results from the direct native identification, alias, cooperating-writer, interruption, synchronization-trace, external-consumer, physical-device, and power-loss cases that remain open. Issue #47's physical-device and external-consumer obligations are unchanged.
+
+The pinned post-correction all-target coverage run passed for the 72fefd4 production base plus its test-only working diff: 1,515 passed, 0 failed, and 6 ignored tests across 34 targets. Function coverage was 83.73%, line coverage 89.48%, and region coverage 88.60%. The retained report hashes and explicit Mac fixture invocation are recorded in `evidence/issue-14/candidate-72fefd4/coverage/summary.md` and `evidence/issue-14/candidate-72fefd4/native/macos/archive-status-ignored-tests-invocation.md`.
+
+The Mac human and JSONL tests exercised `external_finalization_required`. Although `attribute_read_failed` is covered in result serialization, direct failure handling, and the human-label helper, its end-to-end propagation through human, JSON, JSONL, and restarted history remains UNVERIFIED. Required file and directory sync calls and injected-failure behavior are recorded in `evidence/issue-14/candidate-72fefd4/repository-validation/required-sync-evidence.md`; that evidence makes no power-loss durability claim.
+
+Apex is reachable and the authorized fixture still identifies as `/dev/loop28` vfat, mounted read/write by UID 1000. It has 4,275,908,608 bytes free, below the 4,294,967,822 logical bytes required for a fresh 4 GiB result. No output or retained evidence was deleted to make room. Fresh Apex production and the four-target gate remain UNVERIFIED.

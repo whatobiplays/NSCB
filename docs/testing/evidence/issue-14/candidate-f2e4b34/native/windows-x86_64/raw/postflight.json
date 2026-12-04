@@ -1,0 +1,11 @@
+{
+    "observed_at":  "2026-12-01T00:00:33.7882122Z",
+    "volume":  {
+                   "name":  "<fixture-volume>\\",
+                   "format":  "FAT32",
+                   "label":  "NSCB",
+                   "total_bytes":  8371830784,
+                   "free_bytes":  4076756992
+               },
+    "volume_serial":  " Volume in drive G is NSCB\n Volume Serial Number is 1ED8-A8D8"
+}

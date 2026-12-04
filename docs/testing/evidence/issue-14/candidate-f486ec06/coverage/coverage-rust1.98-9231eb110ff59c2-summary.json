@@ -1,0 +1,74 @@
+{
+  "candidate_commit": "9231eb110ff59c2aa26527be9c9feb6df495f597",
+  "cargo": "1.98.1 (797e8a9bc 2026-08-05)",
+  "coverage_totals": {
+    "functions": {
+      "count": 6254,
+      "covered": 5230,
+      "percent": 83.62647905340583
+    },
+    "lines": {
+      "count": 80714,
+      "covered": 72214,
+      "percent": 89.46898927075848
+    },
+    "regions": {
+      "count": 126130,
+      "covered": 111746,
+      "notcovered": 14384,
+      "percent": 88.5958931261397
+    }
+  },
+  "direct_fat32_module": {
+    "functions": {
+      "count": 445,
+      "covered": 358,
+      "percent": 80.4494382022472
+    },
+    "lines": {
+      "count": 6671,
+      "covered": 6108,
+      "percent": 91.5604856843052
+    },
+    "regions": {
+      "count": 10421,
+      "covered": 9531,
+      "notcovered": 890,
+      "percent": 91.45955282602436
+    }
+  },
+  "failed_attempt_profiles": [
+    "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-failed-attempt-1/profiles.tar.gz",
+    "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-failed-attempt-2/profiles.tar.gz",
+    "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-focused-attempt-3/profiles.tar.gz",
+    "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-toolchain-mismatch-attempt/profiles.tar.gz"
+  ],
+  "host": "macOS ARM64",
+  "llvm_tools": "LLVM 22.1.8-rust-1.98.1-stable",
+  "log": {
+    "gzip_sha256": "d2df806d87f86980afe64d9119c3ffc1ca7987c551754e3bc43fb30886d0c5be",
+    "path": "docs/testing/evidence/issue-14/candidate-f486ec06/native/rerun-61598569c6587357/repository-validation/coverage-rust1.98-9231eb110ff59c2.log.gz"
+  },
+  "policy_release": "2026.11.27",
+  "policy_revision": "a536fa90a473c346ac5df8b12125a6d2e877ee78",
+  "report": {
+    "compressed_bytes": 4439395,
+    "compressed_sha256": "465f8ac2fa32d7ce43c7f6925de068f7cb40ac4a23a1ac75ef12e96518332415",
+    "path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-report-rust1.98-9231eb110ff59c2.json.gz",
+    "uncompressed_bytes": 98756327,
+    "uncompressed_sha256": "cb9b98801bb16a2446b1fa728dec3d880a96261a6589f76f55f7855332e0d804",
+    "checksum_path": "/Users/daniel/.codex/evidence/NSCB/issue-14/candidate-f486ec06/coverage-report-rust1.98-9231eb110ff59c2.json.gz.sha256"
+  },
+  "rustc": "1.98.1 (48a229cea 2026-09-01)",
+  "scope": [
+    "all-features",
+    "all-targets"
+  ],
+  "source_tree": "1836167b13c6d125f7301f45fc440f636c6f79c0",
+  "status": "passed",
+  "test_harness_threads": 1,
+  "test_targets": 34,
+  "tests_failed": 0,
+  "tests_ignored": 4,
+  "tests_passed": 1502
+}

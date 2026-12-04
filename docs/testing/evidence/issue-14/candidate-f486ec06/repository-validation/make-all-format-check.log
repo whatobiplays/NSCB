@@ -1,0 +1,56 @@
+PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/check_content_policy.py
+Content policy passed for the Git index and working tree.
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --all-targets --all-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.79s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo check --locked --lib --no-default-features
+    Checking nscb v0.1.0 (/Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.79s
+env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustc RUSTFMT=/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt PATH="/Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin:$PATH" /Users/daniel/.rustup/toolchains/1.98.1-aarch64-apple-darwin/bin/cargo fmt --all -- --check
+Diff in /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/src/split_operation/direct_fat32.rs:7608:
+                 &OperationSession::new(),
+                 None,
+             );
+-            assert!(prior_result.failure().is_none(), "{case:?}: {prior_result:?}");
++            assert!(
++                prior_result.failure().is_none(),
++                "{case:?}: {prior_result:?}"
++            );
+             let prior_receipt = trust
+                 .lookup(&manifest_sha256)
+                 .unwrap()
+Diff in /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/src/split_operation/direct_fat32.rs:7728:
+                 let artifact = result
+                     .artifacts()
+                     .iter()
+-                    .find(|artifact| {
+-                        artifact.path().ends_with(relative_path)
+-                    })
++                    .find(|artifact| artifact.path().ends_with(relative_path))
+                     .or_else(|| {
+                         path.strip_prefix(&bundle_path).ok().and_then(|_| {
+                             let relative_bundle = bundle_path.strip_prefix(root.path()).unwrap();
+Diff in /Users/daniel/.codex/worktrees/issue-14-direct-fat32-publication/NSCB/src/split_operation/direct_fat32.rs:7756:
+                 );
+                 if artifact_matches_path {
+                     if let Some(bytes) = bytes.as_ref() {
+-                    assert_eq!(
+-                        artifact
+-                            .path_length()
+-                            .or(artifact.length())
+-                            .or(artifact.recorded_length()),
+-                        Some(bytes.len() as u64),
+-                        "{case:?} {path:?}"
+-                    );
++                        assert_eq!(
++                            artifact
++                                .path_length()
++                                .or(artifact.length())
++                                .or(artifact.recorded_length()),
++                            Some(bytes.len() as u64),
++                            "{case:?} {path:?}"
++                        );
+                     }
+                 }
+             }
+make: *** [lint] Error 1

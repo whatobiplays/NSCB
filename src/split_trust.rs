@@ -114,6 +114,14 @@ pub type SplitTrustCommitAction<'a> = dyn FnMut(
     ) -> Result<(), SplitTrustStoreError>
     + 'a;
 
+/// Runs source-backed completion while the authoritative receipt state is locked.
+pub type SplitTrustReceiptValidationAction<'a> = dyn FnMut(
+        Result<Option<SplitTrustReceipt>, SplitTrustStoreError>,
+        Option<&dyn SplitTrustStore>,
+        bool,
+    ) -> Result<(), SplitTrustStoreError>
+    + 'a;
+
 /// A host-owned write capability for source-backed Split evidence.
 ///
 /// Only a producer that independently observed the original source and
@@ -161,6 +169,29 @@ pub trait SplitTrustWriter: SplitTrustStore {
             return Err(SplitTrustStoreError::Unavailable);
         }
         self.lookup(manifest_sha256)
+    }
+
+    /// Revalidates receipt state while the writer serializes revocation and issuance.
+    ///
+    /// The default keeps existing implementations compatible but reports that
+    /// receipt changes are not serialized. Producers must not qualify output then.
+    /// A serialized writer calls the action once while holding the receipt lock.
+    /// The action can perform final checks and complete the operation before the
+    /// writer releases that lock.
+    fn with_receipt_validation(
+        &self,
+        manifest_sha256: &Sha256Digest,
+        is_cancelled: &dyn Fn() -> bool,
+        action: &mut SplitTrustReceiptValidationAction<'_>,
+    ) -> Result<(), SplitTrustStoreError> {
+        if is_cancelled() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        let receipt = self.lookup_for_recovery(manifest_sha256, is_cancelled);
+        if is_cancelled() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        action(receipt, None, false)
     }
 
     /// Attempts to hold an exclusive lease for cleanup of one exact manifest.
@@ -1067,6 +1098,33 @@ impl SplitTrustWriter for LocalSplitTrustStore {
         self.lookup_receipt_for_recovery(manifest_sha256, is_cancelled)
     }
 
+    fn with_receipt_validation(
+        &self,
+        manifest_sha256: &Sha256Digest,
+        is_cancelled: &dyn Fn() -> bool,
+        action: &mut SplitTrustReceiptValidationAction<'_>,
+    ) -> Result<(), SplitTrustStoreError> {
+        let Some(paths) = self.existing_store_paths()? else {
+            return Err(SplitTrustStoreError::Unavailable);
+        };
+        let Some(lock) = self.acquire_cleanup_store_lock(&paths, is_cancelled)? else {
+            return Err(SplitTrustStoreError::Unavailable);
+        };
+        let result = recover_pending_commit(&paths).and_then(|()| {
+            if is_cancelled() {
+                return Err(SplitTrustStoreError::Unavailable);
+            }
+            let receipt = Self::lookup_receipt_locked(&paths, manifest_sha256);
+            let locked_view = LocalSplitTrustLockedView { paths: &paths };
+            action(receipt, Some(&locked_view), true)
+        });
+        let unlock_result = lock.unlock();
+        if unlock_result.is_err() {
+            return Err(SplitTrustStoreError::Unavailable);
+        }
+        result
+    }
+
     fn acquire_cleanup_lease(
         &self,
         manifest_sha256: &Sha256Digest,
@@ -1202,7 +1260,22 @@ fn write_index_pair(
     let mut continuity = authority.clone();
     continuity.kind = CONTINUITY_KIND;
     atomic_write(&paths.authority, &encode_index(authority)?)?;
-    atomic_write(&paths.continuity, &encode_index(&continuity)?)
+    #[cfg(test)]
+    if !authority.receipts.is_empty() {
+        direct_test_process_loss_checkpoint("trust-authority-index-synced");
+    }
+    #[cfg(test)]
+    {
+        let result = atomic_write(&paths.continuity, &encode_index(&continuity)?);
+        if result.is_ok() && !authority.receipts.is_empty() {
+            direct_test_process_loss_checkpoint("trust-continuity-index-synced");
+        }
+        result
+    }
+    #[cfg(not(test))]
+    {
+        atomic_write(&paths.continuity, &encode_index(&continuity)?)
+    }
 }
 
 fn commit_indexes(
@@ -1212,11 +1285,52 @@ fn commit_indexes(
 ) -> Result<(), SplitTrustStoreError> {
     let journal = encode_commit(authority, receipt)?;
     atomic_write(&paths.pending, &journal)?;
+    #[cfg(test)]
+    if receipt.is_some() {
+        direct_test_process_loss_checkpoint("trust-commit-pending-synced");
+    }
     if let Some((path, bytes)) = receipt {
         atomic_write(path, bytes)?;
+        #[cfg(test)]
+        direct_test_process_loss_checkpoint("trust-receipt-synced");
     }
     write_index_pair(paths, authority)?;
-    remove_pending(paths)
+    #[cfg(test)]
+    {
+        remove_pending(paths)?;
+        if receipt.is_some() {
+            direct_test_process_loss_checkpoint("trust-commit-pending-removed");
+        }
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        remove_pending(paths)
+    }
+}
+
+#[cfg(test)]
+pub(crate) const DIRECT_PROCESS_LOSS_CHECKPOINT_ENV: &str =
+    "NSCB_TEST_DIRECT_PROCESS_LOSS_CHECKPOINT";
+#[cfg(test)]
+pub(crate) const DIRECT_PROCESS_LOSS_MARKER_ENV: &str = "NSCB_TEST_DIRECT_PROCESS_LOSS_MARKER";
+
+/// Blocks after a synchronized transaction update for process-loss tests.
+#[cfg(test)]
+pub(crate) fn direct_test_process_loss_checkpoint(checkpoint: &str) {
+    if std::env::var(DIRECT_PROCESS_LOSS_CHECKPOINT_ENV)
+        .ok()
+        .as_deref()
+        != Some(checkpoint)
+    {
+        return;
+    }
+    let marker = std::env::var_os(DIRECT_PROCESS_LOSS_MARKER_ENV)
+        .expect("process-loss checkpoint requires a parent marker path");
+    fs::write(marker, checkpoint.as_bytes()).expect("publish process-loss checkpoint marker");
+    loop {
+        std::thread::park();
+    }
 }
 
 fn remove_pending(paths: &StorePaths) -> Result<(), SplitTrustStoreError> {
@@ -1445,16 +1559,14 @@ fn validate_store_directory(path: &Path) -> Result<bool, SplitTrustStoreError> {
 const ERROR_LOCK_VIOLATION: i32 = 33;
 
 fn is_retryable_lock_contention(error: &std::io::Error) -> bool {
-    if error.kind() == std::io::ErrorKind::WouldBlock {
-        return true;
-    }
     #[cfg(windows)]
     {
-        error.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
+        error.kind() == std::io::ErrorKind::WouldBlock
+            || error.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
     }
     #[cfg(not(windows))]
     {
-        false
+        error.kind() == std::io::ErrorKind::WouldBlock
     }
 }
 

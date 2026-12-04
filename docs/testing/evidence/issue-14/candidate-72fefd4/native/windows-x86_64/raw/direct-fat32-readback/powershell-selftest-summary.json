@@ -1,0 +1,95 @@
+{
+  "observed_at": "2026-12-02T03:40:36.9004135Z",
+  "account": "runnervmop6rv\\runneradmin",
+  "is_administrator": true,
+  "verifier_sha256": "619320a15736ac53c784d8ba105635dec92aa7f7806513672cf1f9bd16b96849",
+  "fixture_root": "D:\\a\\NSCB\\NSCB\\target\\direct-fat32-readback\\nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86",
+  "paths": {
+    "source": "D:\\a\\NSCB\\NSCB\\target\\direct-fat32-readback\\nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86\\source.nsp",
+    "bundle_directory": "D:\\a\\NSCB\\NSCB\\target\\direct-fat32-readback\\nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86\\output.bundle",
+    "inner_directory": "D:\\a\\NSCB\\NSCB\\target\\direct-fat32-readback\\nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86\\output.bundle\\game.nsp",
+    "manifest": "D:\\a\\NSCB\\NSCB\\target\\direct-fat32-readback\\nscb-readback-selftest-ec16f3e41c05429da72805a5057c2a86\\output.bundle\\game.nsp.nscb-split.json"
+  },
+  "valid_report": {
+    "candidate": "synthetic",
+    "source_length": 64,
+    "source_sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+    "reconstructed_length": 64,
+    "reconstructed_sha256": "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108",
+    "reconstructed_matches_source": true,
+    "segments_match_manifest": true,
+    "manifest_matches_source": true,
+    "manifest_length": 441,
+    "manifest_sha256": "b22241e533a2abdfac3e8c44933a93bc51c1f6ccafd46482e02273aafb1df8bc",
+    "outer_entries": [
+      "game.nsp",
+      "game.nsp.nscb-split.json"
+    ],
+    "expected_outer_entries": [
+      "game.nsp",
+      "game.nsp.nscb-split.json"
+    ],
+    "split_entries": [
+      "00",
+      "01"
+    ],
+    "expected_split_entries": [
+      "00",
+      "01"
+    ],
+    "inventories_match": true,
+    "segments": [
+      {
+        "name": "00",
+        "length": 32,
+        "manifest_length": 32,
+        "sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+        "manifest_sha256": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+        "matches_manifest": true
+      },
+      {
+        "name": "01",
+        "length": 32,
+        "manifest_length": 32,
+        "sha256": "72dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c1229084",
+        "manifest_sha256": "72dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c1229084",
+        "matches_manifest": true
+      }
+    ],
+    "method": "Single-handle ordered stream readback with PowerShell and .NET IncrementalHash",
+    "matches": true
+  },
+  "exclusive_reservation_collision_preserved": true,
+  "cases": [
+    {
+      "name": "valid-exact-inventory",
+      "result": "PASS",
+      "exit_code": 0,
+      "output": "candidate=synthetic match=True"
+    },
+    {
+      "name": "extra-outer-entry",
+      "result": "PASS",
+      "exit_code": 1,
+      "output": "\u001b[31;1mException: \u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1mLine |\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m 111 | \u001b[0m         \u001b[36;1mthrow \"$Description entries mismatch: expected '$($expectedSo\u001b[0m …\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m     | \u001b[31;1m         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[31;1m\u001b[31;1m\u001b[36;1m     | \u001b[31;1mOuter bundle entries mismatch: expected 'game.nsp,game.nsp.nscb-split.json', found 'game.nsp,game.nsp.nscb-split.json,unexpected'\u001b[0m\r\n"
+    },
+    {
+      "name": "missing-inner-entry",
+      "result": "PASS",
+      "exit_code": 1,
+      "output": "\u001b[31;1mException: \u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1mLine |\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m 111 | \u001b[0m         \u001b[36;1mthrow \"$Description entries mismatch: expected '$($expectedSo\u001b[0m …\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m     | \u001b[31;1m         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[31;1m\u001b[31;1m\u001b[36;1m     | \u001b[31;1mSplit directory entries mismatch: expected '00,01', found '00'\u001b[0m\r\n"
+    },
+    {
+      "name": "extra-inner-entry",
+      "result": "PASS",
+      "exit_code": 1,
+      "output": "\u001b[31;1mException: \u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1mLine |\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m 111 | \u001b[0m         \u001b[36;1mthrow \"$Description entries mismatch: expected '$($expectedSo\u001b[0m …\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m     | \u001b[31;1m         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[31;1m\u001b[31;1m\u001b[36;1m     | \u001b[31;1mSplit directory entries mismatch: expected '00,01', found '.unexpected,00,01'\u001b[0m\r\n"
+    },
+    {
+      "name": "source-reparse-ancestor",
+      "result": "PASS",
+      "exit_code": 1,
+      "output": "\u001b[31;1mException: \u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1mLine |\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m 132 | \u001b[0m             \u001b[36;1mthrow \"$Description path must not traverse a reparse poin\u001b[0m …\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m     | \u001b[31;1m             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\u001b[0m\r\n\r\n\u001b[31;1m\u001b[36;1m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[0m\u001b[36;1m\u001b[31;1m\u001b[31;1m\u001b[36;1m     | \u001b[31;1mSource path must not traverse a reparse point\u001b[0m\r\n"
+    }
+  ]
+}
