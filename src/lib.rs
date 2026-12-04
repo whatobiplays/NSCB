@@ -102,8 +102,8 @@ pub use device::{
     DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceIdentityEvidence,
     DeviceIdentityState, DeviceInspection, DeviceObservation, DevicePlanBinding, DeviceProtocol,
     DeviceSelection, DeviceSelector, DeviceSelectorParseError, DeviceSummary, DeviceTransportKind,
-    EvidenceProvenance, ResponderIdentity, StableIdentityProof, TransportIdentity,
-    UnavailableDeviceDiscoveryHost,
+    EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
+    TransportIdentity, UnavailableDeviceDiscoveryHost,
 };
 pub use engine::{
     ContainerFormat, ContainerProbeEntry, ContainerProbeRequest, ContainerProbeResult, Engine,

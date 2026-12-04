@@ -1346,9 +1346,6 @@ fn parse_device_command(
             let Some(value) = args.get(index + 1).and_then(|argument| argument.to_str()) else {
                 return Err(DeviceCommandParseError::Usage);
             };
-            if value == "--json" || value == "--device" {
-                return Err(DeviceCommandParseError::Usage);
-            }
             selector = Some(
                 DeviceSelector::parse(value.to_owned())
                     .map_err(|_| DeviceCommandParseError::InvalidSelector)?,
@@ -1490,19 +1487,23 @@ fn exit_for_device_error(code: DeviceDiscoveryErrorCode) -> i32 {
         | Code::TransportChanged
         | Code::ProtocolChanged
         | Code::EvidenceChanged
-        | Code::CapabilityChanged => EXIT_CONFLICT,
-        Code::InvalidSelector | Code::DeviceNotFound | Code::CapabilityNotQualified => EXIT_INPUT,
+        | Code::CapabilityChanged
+        | Code::DeviceNotFound => EXIT_CONFLICT,
+        Code::InvalidSelector | Code::CapabilityNotQualified => EXIT_INPUT,
     }
 }
 
 #[cfg(test)]
 mod device_cli_contract_tests {
-    use super::run_with_device_host;
+    use super::{
+        EXIT_CANCELLED, EXIT_PROVIDER_DEVICE, exit_for_device_error, run_with_device_host,
+    };
     use nscb::{
         CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
-        DeviceCapability, DeviceDiscoveryHost, DeviceIdentityEvidence, DeviceObservation,
-        DeviceProtocol, DeviceSelector, DeviceTransportKind, Engine, EvidenceProvenance,
-        ResponderIdentity, StableIdentityProof, TransportIdentity,
+        DeviceCapability, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceIdentityEvidence,
+        DeviceObservation, DeviceProtocol, DeviceSelector, DeviceTransportKind, Engine,
+        EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
+        TransportIdentity,
     };
     use serde_json::Value;
     use std::ffi::OsString;
@@ -1531,6 +1532,7 @@ mod device_cli_contract_tests {
                 CapabilityEvidenceKind::ProbeAcknowledged,
                 EvidenceProvenance::Synthetic,
             )],
+            ResponderInstanceIdentity::new("fixture-instance"),
         )]))
     }
 
@@ -1671,6 +1673,202 @@ mod device_cli_contract_tests {
     }
 
     #[test]
+    fn missing_device_uses_conflict_exit_class_four() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_with_device_host(
+            &args(&["device", "inspect", "--device", "missing-device", "--json"]),
+            &Engine::new(),
+            &FakeHost(Ok(Vec::new())),
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 4);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "device_not_found");
+    }
+
+    #[test]
+    fn provider_and_cancellation_errors_keep_their_exit_classes() {
+        assert_eq!(
+            exit_for_device_error(DeviceDiscoveryErrorCode::AdapterUnavailable),
+            EXIT_PROVIDER_DEVICE,
+        );
+        assert_eq!(
+            exit_for_device_error(DeviceDiscoveryErrorCode::Cancelled),
+            EXIT_CANCELLED,
+        );
+    }
+
+    #[test]
+    fn option_like_selector_uses_invalid_selector_exit_class() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_with_device_host(
+            &args(&["device", "inspect", "--device", "--json"]),
+            &Engine::new(),
+            &fake_host(),
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 3);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "invalid_selector");
+    }
+
+    #[test]
+    fn unicode_selector_round_trips_through_inspection_command() {
+        let selector = "é".repeat(128);
+        let observation = DeviceObservation::new(
+            DeviceIdentityEvidence::stable(
+                DeviceSelector::parse(selector.clone()).unwrap(),
+                StableIdentityProof::SyntheticFixture,
+            ),
+            ConnectionIdentity::new("utf8-connection"),
+            ResponderIdentity::new("DBI", Some("fixture-version".to_owned())),
+            TransportIdentity::new(DeviceTransportKind::LocalUsb, "utf8-transport"),
+            DeviceProtocol::Mtp,
+            vec![CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ProbeAcknowledged,
+                EvidenceProvenance::Synthetic,
+            )],
+            ResponderInstanceIdentity::new("utf8-responder-instance"),
+        );
+        let host = FakeHost(Ok(vec![observation]));
+        let values = ["device", "inspect", "--device", selector.as_str(), "--json"];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_with_device_host(
+            &args(&values),
+            &Engine::new(),
+            &host,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let output = String::from_utf8(stdout).unwrap();
+        assert!(output.contains(&selector));
+    }
+
+    #[test]
+    fn global_help_lists_device_commands_and_adapter_status() {
+        let help = crate::localization::english::global_help();
+
+        assert!(help.contains("nscb device list [--json]"));
+        assert!(help.contains("nscb device inspect --device <selector> [--json]"));
+        assert!(help.contains("Native discovery adapters are unavailable in this build."));
+    }
+
+    #[test]
+    fn duplicate_selectors_are_not_advertised_as_selectable() {
+        let first = fake_host().0.unwrap().remove(0);
+        let duplicate = DeviceObservation::new(
+            DeviceIdentityEvidence::stable(
+                DeviceSelector::parse("fixture-device").unwrap(),
+                StableIdentityProof::SyntheticFixture,
+            ),
+            ConnectionIdentity::new("second-connection"),
+            ResponderIdentity::new("Other responder", None),
+            TransportIdentity::new(DeviceTransportKind::LocalUsb, "second-transport"),
+            DeviceProtocol::Mtp,
+            Vec::new(),
+            ResponderInstanceIdentity::new("fixture-instance"),
+        );
+        let host = FakeHost(Ok(vec![first, duplicate]));
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_with_device_host(
+            &args(&["device", "list", "--json"]),
+            &Engine::new(),
+            &host,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        for device in document["result"].as_array().unwrap() {
+            assert!(device["selector"].is_null());
+            assert_eq!(device["identity"], "ambiguous");
+        }
+
+        let mut stdout = Vec::new();
+        let exit = run_with_device_host(
+            &args(&["device", "list"]),
+            &Engine::new(),
+            &host,
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, 0);
+        let output = String::from_utf8(stdout).unwrap();
+        assert!(!output.contains("Device fixture-device"));
+        assert!(output.contains("ambiguous identity"));
+    }
+
+    #[test]
+    fn human_output_preserves_selector_and_responder_placeholder_text() {
+        let selector_text = "{identity} {protocol} {responder}";
+        let host = FakeHost(Ok(vec![DeviceObservation::new(
+            DeviceIdentityEvidence::stable(
+                DeviceSelector::parse(selector_text).unwrap(),
+                StableIdentityProof::SyntheticFixture,
+            ),
+            ConnectionIdentity::new("placeholder-connection"),
+            ResponderIdentity::new("Responder {protocol}", Some("{transport}".to_owned())),
+            TransportIdentity::new(DeviceTransportKind::LocalUsb, "placeholder-transport"),
+            DeviceProtocol::Mtp,
+            vec![CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ProbeAcknowledged,
+                EvidenceProvenance::Synthetic,
+            )],
+            ResponderInstanceIdentity::new("fixture-instance"),
+        )]));
+
+        let mut listed = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            run_with_device_host(
+                &args(&["device", "list"]),
+                &Engine::new(),
+                &host,
+                &mut listed,
+                &mut stderr,
+            ),
+            0
+        );
+        assert!(String::from_utf8(listed).unwrap().contains(selector_text));
+
+        let mut inspected = Vec::new();
+        assert_eq!(
+            run_with_device_host(
+                &args(&["device", "inspect", "--device", selector_text]),
+                &Engine::new(),
+                &host,
+                &mut inspected,
+                &mut stderr,
+            ),
+            0
+        );
+        let output = String::from_utf8(inspected).unwrap();
+        assert!(output.contains(selector_text));
+        assert!(output.contains("Responder {protocol} ({transport})"));
+        assert!(output.contains("(synthetic evidence)"));
+    }
+
+    #[test]
     fn fake_device_inspection_serializes_through_the_shared_runner() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -1697,7 +1895,6 @@ mod device_cli_contract_tests {
             vec!["device", "unknown", "--json"],
             vec!["device", "list", "--device", "fixture-device", "--json"],
             vec!["device", "inspect", "--json"],
-            vec!["device", "inspect", "--device", "--json"],
             vec![
                 "device",
                 "inspect",
@@ -1770,6 +1967,7 @@ mod device_cli_contract_tests {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, "second-transport"),
             DeviceProtocol::Mtp,
             Vec::new(),
+            ResponderInstanceIdentity::new("fixture-instance"),
         );
         let host = FakeHost(Ok(vec![first, duplicate]));
         let mut stdout = Vec::new();

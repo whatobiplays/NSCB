@@ -2,8 +2,8 @@ use nscb::{
     CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
     DeviceCapability, DeviceCapabilityState, DeviceDiscoveryErrorCode, DeviceDiscoveryHost,
     DeviceIdentityEvidence, DeviceObservation, DeviceProtocol, DeviceSelector, DeviceTransportKind,
-    Engine, EvidenceProvenance, ResponderIdentity, StableIdentityProof, TransportIdentity,
-    UnavailableDeviceDiscoveryHost,
+    Engine, EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
+    TransportIdentity, UnavailableDeviceDiscoveryHost,
 };
 use std::sync::Mutex;
 
@@ -24,6 +24,25 @@ fn observation(
     protocol: DeviceProtocol,
     evidence: Vec<CapabilityEvidence>,
 ) -> DeviceObservation {
+    let responder_instance = format!("fixture-instance-{connection}");
+    observation_with_instance(
+        selector,
+        connection,
+        transport,
+        protocol,
+        evidence,
+        &responder_instance,
+    )
+}
+
+fn observation_with_instance(
+    selector: &str,
+    connection: &str,
+    transport: &str,
+    protocol: DeviceProtocol,
+    evidence: Vec<CapabilityEvidence>,
+    responder_instance: &str,
+) -> DeviceObservation {
     DeviceObservation::new(
         DeviceIdentityEvidence::stable(
             DeviceSelector::parse(selector).expect("valid synthetic selector"),
@@ -34,6 +53,7 @@ fn observation(
         TransportIdentity::new(DeviceTransportKind::LocalUsb, transport),
         protocol,
         evidence,
+        ResponderInstanceIdentity::new(responder_instance),
     )
 }
 
@@ -134,6 +154,106 @@ fn engine_qualifies_only_positive_probe_evidence_and_marks_synthetic_provenance(
 }
 
 #[test]
+fn native_probe_does_not_qualify_without_engine_owned_requirements() {
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            vec![CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ProbeAcknowledged,
+                EvidenceProvenance::NativeAdapter,
+            )],
+        )]),
+    };
+
+    let inspection = Engine::new()
+        .inspect_device(&host, &DeviceSelector::parse("device-a").unwrap())
+        .expect("a stable identity can be inspected");
+    let assessment = inspection
+        .capability(DeviceCapability::Installation)
+        .expect("installation assessment");
+
+    assert_eq!(assessment.state(), DeviceCapabilityState::Observed);
+    assert_eq!(
+        assessment.provenance(),
+        Some(EvidenceProvenance::NativeAdapter)
+    );
+}
+
+#[test]
+fn duplicate_stable_selectors_are_ambiguous_in_discovery_summaries() {
+    let host = FakeHost {
+        observations: Mutex::new(vec![
+            observation(
+                "device-a",
+                "connection-a1",
+                "usb-a1",
+                DeviceProtocol::Mtp,
+                positive_installation_probe(),
+            ),
+            observation(
+                "device-a",
+                "connection-a2",
+                "usb-a2",
+                DeviceProtocol::Mtp,
+                positive_installation_probe(),
+            ),
+        ]),
+    };
+
+    let devices = Engine::new().discover_devices(&host).unwrap();
+
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|device| device.selector().is_none()));
+    assert!(
+        devices
+            .iter()
+            .all(|device| { device.identity_state() == nscb::DeviceIdentityState::Ambiguous })
+    );
+}
+
+#[test]
+fn selector_rejects_reserved_option_like_values() {
+    assert!(DeviceSelector::parse("--json").is_err());
+    assert!(DeviceSelector::parse("--device").is_err());
+    assert!(DeviceSelector::parse("-fixture-device").is_err());
+}
+
+#[test]
+fn zero_sized_host_instances_cannot_substitute_during_binding_creation() {
+    struct ZeroSizedHost;
+
+    impl DeviceDiscoveryHost for ZeroSizedHost {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Ok(vec![observation(
+                "device-a",
+                "zero-sized-connection",
+                "zero-sized-transport",
+                DeviceProtocol::Mtp,
+                positive_installation_probe(),
+            )])
+        }
+    }
+
+    let engine = Engine::new();
+    let selected_host = ZeroSizedHost;
+    let _replacement_host = ZeroSizedHost;
+    let selection = engine
+        .select_device(&selected_host, &DeviceSelector::parse("device-a").unwrap())
+        .unwrap();
+
+    let binding = engine
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
+        .unwrap();
+
+    assert_eq!(binding.selector().as_str(), "device-a");
+    engine.revalidate_device_plan(&binding).unwrap();
+}
+
+#[test]
 fn contradictory_capability_evidence_fails_closed_as_unknown() {
     let host = FakeHost {
         observations: Mutex::new(vec![observation(
@@ -200,48 +320,117 @@ fn duplicate_stable_selectors_cannot_select_either_device() {
 #[test]
 fn plan_binding_rejects_another_host_and_a_reconnected_device() {
     let engine = Engine::new();
-    let initial = observation(
+    let original_host = FakeHost {
+        observations: Mutex::new(vec![observation(
+            "device-a",
+            "connection-a",
+            "transport-a",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+        )]),
+    };
+    let replacement_host = FakeHost {
+        observations: Mutex::new(vec![observation(
+            "device-a",
+            "replacement-connection",
+            "transport-a",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+        )]),
+    };
+    let selection = engine
+        .select_device(&original_host, &DeviceSelector::parse("device-a").unwrap())
+        .unwrap();
+    let binding = engine
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
+        .unwrap();
+
+    *replacement_host.observations.lock().unwrap() = vec![observation(
         "device-a",
-        "connection-a1",
-        "usb-a1",
+        "replacement-connection-2",
+        "transport-a",
         DeviceProtocol::Mtp,
         positive_installation_probe(),
-    );
+    )];
+    assert_eq!(engine.revalidate_device_plan(&binding), Ok(()));
+
+    *original_host.observations.lock().unwrap() = vec![observation(
+        "device-a",
+        "connection-b",
+        "transport-a",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+    )];
+    let error = engine.revalidate_device_plan(&binding).unwrap_err();
+    assert_eq!(error.code(), DeviceDiscoveryErrorCode::ConnectionChanged);
+}
+
+#[test]
+fn same_label_responder_replacement_invalidates_binding() {
+    let engine = Engine::new();
     let host = FakeHost {
-        observations: Mutex::new(vec![initial.clone()]),
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a",
+            "transport-a",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "responder-instance-before",
+        )]),
     };
     let selection = engine
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
 
-    let other_host = FakeHost {
-        observations: Mutex::new(vec![initial]),
-    };
-    assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &other_host)
-            .unwrap_err()
-            .code(),
-        DeviceDiscoveryErrorCode::HostChanged
-    );
-
-    *host.observations.lock().unwrap() = vec![observation(
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
         "device-a",
-        "connection-a2",
-        "usb-a1",
+        "connection-a",
+        "transport-a",
         DeviceProtocol::Mtp,
         positive_installation_probe(),
+        "responder-instance-after",
     )];
-    assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
-        DeviceDiscoveryErrorCode::ConnectionChanged
-    );
+
+    let error = engine.revalidate_device_plan(&binding).unwrap_err();
+    assert_eq!(error.code(), DeviceDiscoveryErrorCode::ResponderChanged);
+}
+
+#[test]
+fn revalidation_fails_closed_when_current_snapshot_is_unavailable() {
+    struct CurrentSnapshotHost(Mutex<Option<DeviceObservation>>);
+
+    impl DeviceDiscoveryHost for CurrentSnapshotHost {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            self.0
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|observation| vec![observation])
+                .ok_or(DeviceAdapterError::DiscoveryFailed)
+        }
+    }
+
+    let engine = Engine::new();
+    let host = CurrentSnapshotHost(Mutex::new(Some(observation(
+        "device-a",
+        "connection-a",
+        "transport-a",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+    ))));
+    let selection = engine
+        .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
+        .unwrap();
+    let binding = engine
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
+        .unwrap();
+
+    *host.0.lock().unwrap() = None;
+    let error = engine.revalidate_device_plan(&binding).unwrap_err();
+    assert_eq!(error.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
 }
 
 #[test]
@@ -260,7 +449,7 @@ fn plan_revalidation_never_substitutes_a_different_device() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![observation(
         "device-b",
@@ -271,10 +460,7 @@ fn plan_revalidation_never_substitutes_a_different_device() {
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::DeviceNotFound
     );
 }
@@ -314,6 +500,7 @@ fn selector_without_positive_identity_evidence_is_rejected() {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
             DeviceProtocol::Mtp,
             positive_installation_probe(),
+            ResponderInstanceIdentity::new("fixture-instance"),
         )]),
     };
 
@@ -342,7 +529,7 @@ fn binding_rejects_transport_substitution() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![observation(
         "device-a",
@@ -353,10 +540,7 @@ fn binding_rejects_transport_substitution() {
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::TransportChanged
     );
 }
@@ -377,7 +561,7 @@ fn binding_rejects_protocol_changes() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![observation(
         "device-a",
@@ -388,10 +572,7 @@ fn binding_rejects_protocol_changes() {
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::ProtocolChanged
     );
 }
@@ -412,7 +593,7 @@ fn binding_rejects_responder_changes() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![DeviceObservation::new(
         DeviceIdentityEvidence::stable(
@@ -424,13 +605,11 @@ fn binding_rejects_responder_changes() {
         TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
         DeviceProtocol::Mtp,
         positive_installation_probe(),
+        ResponderInstanceIdentity::new("fixture-instance"),
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::ResponderChanged
     );
 }
@@ -451,7 +630,7 @@ fn binding_rejects_changed_identity_proof() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![DeviceObservation::new(
         DeviceIdentityEvidence::stable(
@@ -463,13 +642,11 @@ fn binding_rejects_changed_identity_proof() {
         TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
         DeviceProtocol::Mtp,
         positive_installation_probe(),
+        ResponderInstanceIdentity::new("fixture-instance"),
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::DeviceChanged
     );
 }
@@ -490,7 +667,7 @@ fn binding_rejects_changed_evidence_even_when_required_capability_remains_qualif
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     let mut changed_evidence = positive_installation_probe();
     changed_evidence.push(CapabilityEvidence::new(
@@ -507,10 +684,7 @@ fn binding_rejects_changed_evidence_even_when_required_capability_remains_qualif
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::EvidenceChanged
     );
 }
@@ -525,6 +699,7 @@ fn explicit_ambiguous_identity_is_not_selectable() {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
             DeviceProtocol::Mtp,
             positive_installation_probe(),
+            ResponderInstanceIdentity::new("fixture-instance"),
         )]),
     };
 
@@ -550,6 +725,7 @@ fn discovery_order_is_deterministic_for_tied_selectors() {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, transport),
             DeviceProtocol::Mtp,
             positive_installation_probe(),
+            ResponderInstanceIdentity::new("fixture-instance"),
         )
     };
     let first = make_observation("responder-z", "transport-z");
@@ -584,7 +760,7 @@ fn binding_rejects_capability_withdrawal_and_stale_evidence() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     *host.observations.lock().unwrap() = vec![observation(
         "device-a",
@@ -599,10 +775,7 @@ fn binding_rejects_capability_withdrawal_and_stale_evidence() {
     )];
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::CapabilityChanged
     );
 }
@@ -623,15 +796,12 @@ fn revalidation_after_disconnect_requires_fresh_selection() {
         .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
         .unwrap();
     let binding = engine
-        .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
         .unwrap();
     host.observations.lock().unwrap().clear();
 
     assert_eq!(
-        engine
-            .revalidate_device_plan(&binding, &host)
-            .unwrap_err()
-            .code(),
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
         DeviceDiscoveryErrorCode::DeviceNotFound
     );
 }

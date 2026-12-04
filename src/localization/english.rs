@@ -150,12 +150,15 @@ pub(crate) fn device_list(devices: &[DeviceSummary]) -> String {
                 .selector()
                 .map(nscb::DeviceSelector::as_str)
                 .unwrap_or("[identity unavailable]");
-            let mut line = messages
-                .list_entry
-                .replace("{selector}", selector)
-                .replace("{identity}", identity_label(device.identity_state()))
-                .replace("{protocol}", protocol_label(device.protocol()))
-                .replace("{transport}", transport_label(device.transport()));
+            let mut line = interpolate(
+                &messages.list_entry,
+                &[
+                    ("selector", selector),
+                    ("identity", identity_label(device.identity_state())),
+                    ("protocol", protocol_label(device.protocol())),
+                    ("transport", transport_label(device.transport())),
+                ],
+            );
             append_capability_lines(&mut line, device.capabilities());
             line
         })
@@ -171,12 +174,15 @@ pub(crate) fn device_inspection(inspection: &DeviceInspection) -> String {
         _ if responder.name().is_empty() => messages.responder_unknown.clone(),
         _ => responder.name().to_owned(),
     };
-    let mut output = messages
-        .inspection_header
-        .replace("{selector}", inspection.selector().as_str())
-        .replace("{responder}", &responder_label)
-        .replace("{protocol}", protocol_label(inspection.protocol()))
-        .replace("{transport}", transport_label(inspection.transport()));
+    let mut output = interpolate(
+        &messages.inspection_header,
+        &[
+            ("selector", inspection.selector().as_str()),
+            ("responder", &responder_label),
+            ("protocol", protocol_label(inspection.protocol())),
+            ("transport", transport_label(inspection.transport())),
+        ],
+    );
     append_capability_lines(&mut output, inspection.capabilities());
     output
 }
@@ -185,16 +191,17 @@ fn append_capability_lines(output: &mut String, negotiation: &CapabilityNegotiat
     let messages = device_messages();
     for assessment in negotiation.assessments() {
         output.push('\n');
-        output.push_str(
-            &messages
-                .capability_line
-                .replace("{capability}", capability_label(assessment.capability()))
-                .replace("{state}", state_label(assessment.state()))
-                .replace(
-                    "{provenance}",
+        output.push_str(&interpolate(
+            &messages.capability_line,
+            &[
+                ("capability", capability_label(assessment.capability())),
+                ("state", state_label(assessment.state())),
+                (
+                    "provenance",
                     assessment.provenance().map(provenance_label).unwrap_or(""),
                 ),
-        );
+            ],
+        ));
     }
 }
 

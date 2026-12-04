@@ -16,7 +16,9 @@ use std::fmt;
 pub struct DeviceSelector(String);
 
 impl DeviceSelector {
-    /// Parses a selector without accepting blank, padded, oversized, or control text.
+    /// Parses a 1–256-byte selector with no surrounding whitespace or control text.
+    ///
+    /// Selectors cannot start with `-`, which the CLI reserves for options.
     ///
     /// The 256-byte limit counts UTF-8 bytes.
     pub fn parse(value: impl Into<String>) -> Result<Self, DeviceSelectorParseError> {
@@ -24,6 +26,7 @@ impl DeviceSelector {
         if value.is_empty()
             || value.len() > 256
             || value.trim() != value
+            || value.starts_with('-')
             || value.chars().any(char::is_control)
         {
             return Err(DeviceSelectorParseError);
@@ -164,6 +167,29 @@ pub struct ResponderIdentity {
     version: Option<String>,
 }
 
+/// Opaque identity for the current responder instance on one connection.
+///
+/// Adapters keep this value stable while the instance remains current and use
+/// a distinct value after the responder process or device-side service is
+/// replaced or restarted, even when its descriptive labels stay the same. Do
+/// not reuse a marker for another instance on the same connection. The value
+/// is never included in summaries or serialized output.
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct ResponderInstanceIdentity(String);
+
+impl ResponderInstanceIdentity {
+    /// Creates an opaque responder-instance marker for observation comparison.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+}
+
+impl fmt::Debug for ResponderInstanceIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ResponderInstanceIdentity([redacted])")
+    }
+}
+
 impl ResponderIdentity {
     /// Creates a descriptive responder identity; its version is never proof of capability.
     pub fn new(name: impl AsRef<str>, version: Option<String>) -> Self {
@@ -300,6 +326,9 @@ pub enum EvidenceProvenance {
     /// Evidence came from a deterministic synthetic responder.
     Synthetic,
     /// Evidence came from a native adapter's operation-specific probe.
+    ///
+    /// This provenance identifies the observer only. It does not qualify a
+    /// physical operation without Engine-owned requirements.
     NativeAdapter,
 }
 
@@ -313,6 +342,9 @@ pub struct CapabilityEvidence {
 
 impl CapabilityEvidence {
     /// Creates one evidence record for Engine interpretation.
+    ///
+    /// Caller-supplied native probe evidence remains observational until the
+    /// Engine defines and validates the relevant operation requirements.
     pub const fn new(
         capability: DeviceCapability,
         kind: CapabilityEvidenceKind,
@@ -332,13 +364,14 @@ pub struct DeviceObservation {
     identity: DeviceIdentityEvidence,
     connection: ConnectionIdentity,
     responder: ResponderIdentity,
+    responder_instance: ResponderInstanceIdentity,
     transport: TransportIdentity,
     protocol: DeviceProtocol,
     evidence: Vec<CapabilityEvidence>,
 }
 
 impl DeviceObservation {
-    /// Creates an observation. The Engine, rather than the host, assesses its evidence.
+    /// Creates one current observation. The Engine assesses its evidence during negotiation.
     pub fn new(
         identity: DeviceIdentityEvidence,
         connection: ConnectionIdentity,
@@ -346,6 +379,7 @@ impl DeviceObservation {
         transport: TransportIdentity,
         protocol: DeviceProtocol,
         mut evidence: Vec<CapabilityEvidence>,
+        responder_instance: ResponderInstanceIdentity,
     ) -> Self {
         evidence.sort_unstable();
         evidence.dedup();
@@ -353,6 +387,7 @@ impl DeviceObservation {
             identity,
             connection,
             responder,
+            responder_instance,
             transport,
             protocol,
             evidence,
@@ -361,8 +396,16 @@ impl DeviceObservation {
 }
 
 /// Host-owned source of current device observations.
+///
+/// Every call must return a fresh, complete snapshot of the currently
+/// connected devices. Return a typed adapter error when current state cannot
+/// be established. Change the connection identity after every disconnect and
+/// reconnect, keep responder-instance identities stable for each current
+/// instance and change them after replacement or restart, and attach
+/// capability evidence only to the exact connection and responder instance
+/// that produced it.
 pub trait DeviceDiscoveryHost {
-    /// Performs one discovery pass or returns a typed host failure.
+    /// Performs one current discovery pass or returns a typed host failure.
     fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError>;
 }
 
@@ -552,7 +595,10 @@ impl DeviceCapabilityAssessment {
         self.state
     }
 
-    /// Returns the source class for a qualified result.
+    /// Returns the source class when the evidence has one consistent origin.
+    ///
+    /// A native-adapter source can accompany `Observed`; it does not imply
+    /// physical qualification.
     pub const fn provenance(self) -> Option<EvidenceProvenance> {
         self.provenance
     }
@@ -691,7 +737,9 @@ impl DeviceSelection<'_> {
 ///
 /// A binding cannot be constructed by callers or serialized as execution
 /// authority. Disconnecting the device invalidates it, even if the same stable
-/// selector appears after reconnection.
+/// selector appears after reconnection. The binding retains the selected host
+/// borrow, so callers cannot substitute another host during creation or
+/// revalidation.
 pub struct DevicePlanBinding<'a> {
     host: &'a dyn DeviceDiscoveryHost,
     observation: DeviceObservation,
@@ -739,15 +787,31 @@ impl Engine {
     ) -> Result<Vec<DeviceSummary>, DeviceDiscoveryError> {
         let mut observations = host.discover().map_err(map_adapter_error)?;
         observations.sort_unstable();
+        let mut selector_counts = std::collections::BTreeMap::new();
+        for observation in &observations {
+            if let Some(selector) = observation.identity.selector() {
+                *selector_counts.entry(selector.clone()).or_insert(0usize) += 1;
+            }
+        }
         Ok(observations
             .iter()
-            .map(|observation| DeviceSummary {
-                selector: observation.identity.selector().cloned(),
-                identity: observation.identity.state(),
-                responder: observation.responder.clone(),
-                protocol: observation.protocol,
-                transport: observation.transport.kind(),
-                capabilities: negotiate(observation),
+            .map(|observation| {
+                let stable_selector = observation.identity.selector();
+                let is_ambiguous = stable_selector
+                    .and_then(|selector| selector_counts.get(selector))
+                    .is_some_and(|count| *count > 1);
+                DeviceSummary {
+                    selector: stable_selector.filter(|_| !is_ambiguous).cloned(),
+                    identity: if is_ambiguous {
+                        DeviceIdentityState::Ambiguous
+                    } else {
+                        observation.identity.state()
+                    },
+                    responder: observation.responder.clone(),
+                    protocol: observation.protocol,
+                    transport: observation.transport.kind(),
+                    capabilities: negotiate(observation),
+                }
             })
             .collect())
     }
@@ -789,37 +853,25 @@ impl Engine {
     /// Binds a selection to its current connection and a qualified capability.
     pub fn create_device_plan_binding<'a>(
         &self,
-        host: &'a dyn DeviceDiscoveryHost,
-        selection: &DeviceSelection<'_>,
+        selection: &DeviceSelection<'a>,
         capability: DeviceCapability,
     ) -> Result<DevicePlanBinding<'a>, DeviceDiscoveryError> {
-        if !std::ptr::eq(selection.host, host) {
-            return Err(DeviceDiscoveryError::new(
-                DeviceDiscoveryErrorCode::HostChanged,
-            ));
-        }
-        let current = resolve_observation(host, &selection.selector)?;
+        let current = resolve_observation(selection.host, &selection.selector)?;
         check_observation_unchanged(&selection.observation, &current, capability)?;
         Ok(DevicePlanBinding {
-            host,
+            host: selection.host,
             observation: current,
             selector: selection.selector.clone(),
             capability,
         })
     }
 
-    /// Rejects host, device, connection, transport, protocol, or evidence changes.
+    /// Rejects device, connection, responder, transport, protocol, or evidence changes.
     pub fn revalidate_device_plan(
         &self,
         binding: &DevicePlanBinding<'_>,
-        host: &dyn DeviceDiscoveryHost,
     ) -> Result<(), DeviceDiscoveryError> {
-        if !std::ptr::eq(binding.host, host) {
-            return Err(DeviceDiscoveryError::new(
-                DeviceDiscoveryErrorCode::HostChanged,
-            ));
-        }
-        let current = resolve_observation(host, &binding.selector)?;
+        let current = resolve_observation(binding.host, &binding.selector)?;
         check_observation_unchanged(&binding.observation, &current, binding.capability)
     }
 }
@@ -927,10 +979,14 @@ fn assess_capability(
                 .first()
                 .copied()
                 .filter(|first| source.iter().all(|item| item == first));
-            if provenance.is_some() {
-                (DeviceCapabilityState::Qualified, provenance)
-            } else {
-                (DeviceCapabilityState::Unknown, None)
+            match provenance {
+                Some(EvidenceProvenance::Synthetic) => {
+                    (DeviceCapabilityState::Qualified, provenance)
+                }
+                Some(EvidenceProvenance::NativeAdapter) => {
+                    (DeviceCapabilityState::Observed, provenance)
+                }
+                None => (DeviceCapabilityState::Unknown, None),
             }
         }
     } else if unavailable {
@@ -962,6 +1018,9 @@ fn check_observation_unchanged(
     }
     if previous.connection != current.connection {
         return Err(DeviceDiscoveryError::new(Code::ConnectionChanged));
+    }
+    if previous.responder_instance != current.responder_instance {
+        return Err(DeviceDiscoveryError::new(Code::ResponderChanged));
     }
     if previous.responder != current.responder {
         return Err(DeviceDiscoveryError::new(Code::ResponderChanged));
@@ -1002,6 +1061,7 @@ mod tests {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, "synthetic-transport"),
             DeviceProtocol::Mtp,
             evidence,
+            ResponderInstanceIdentity::new("fixture-instance"),
         )
     }
 
@@ -1130,6 +1190,7 @@ mod tests {
             TransportIdentity::new(DeviceTransportKind::LocalUsb, "transport-z"),
             DeviceProtocol::Mtp,
             Vec::new(),
+            ResponderInstanceIdentity::new("fixture-instance"),
         );
         let host = Host(vec![
             observation(Vec::new()),
@@ -1143,6 +1204,7 @@ mod tests {
                 TransportIdentity::new(DeviceTransportKind::LocalUsb, "transport-a"),
                 DeviceProtocol::Mtp,
                 Vec::new(),
+                ResponderInstanceIdentity::new("fixture-instance"),
             ),
             unresolved,
         ]);
@@ -1174,14 +1236,14 @@ mod tests {
         let selector = DeviceSelector::parse("synthetic-device").unwrap();
         let selection = engine.select_device(&host, &selector).unwrap();
         let binding = engine
-            .create_device_plan_binding(&host, &selection, DeviceCapability::Installation)
+            .create_device_plan_binding(&selection, DeviceCapability::Installation)
             .unwrap();
         assert_eq!(binding.selector(), &selector);
         assert_eq!(binding.capability(), DeviceCapability::Installation);
-        assert_eq!(engine.revalidate_device_plan(&binding, &host), Ok(()));
+        assert_eq!(engine.revalidate_device_plan(&binding), Ok(()));
         assert_eq!(
             engine
-                .create_device_plan_binding(&host, &selection, DeviceCapability::Dump)
+                .create_device_plan_binding(&selection, DeviceCapability::Dump)
                 .unwrap_err()
                 .code(),
             DeviceDiscoveryErrorCode::CapabilityNotQualified

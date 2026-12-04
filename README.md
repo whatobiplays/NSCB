@@ -510,3 +510,11 @@ reports byte-derived container or archive structure through
 are distinct results with exit 3. Package/card structural eligibility is not
 execution authorization. See [Content recognition](docs/content-recognition.md)
 for supported profiles, encrypted NCA/NSX limitations, evidence and budgets.
+
+## Device discovery
+
+`nscb device list [--json]` lists discovered devices. `nscb device inspect
+--device <selector> [--json]` inspects one explicitly selected device. Native
+discovery adapters are unavailable in this build. See [Device discovery](docs/device-discovery.md)
+for selection rules, capability states, adapter freshness requirements, and
+binding revalidation.

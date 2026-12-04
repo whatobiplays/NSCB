@@ -218,3 +218,10 @@ jobs:
         run: |
           cargo test --locked --no-default-features --test xci_to_nsp
           cargo test --locked --features standalone-job-history --test xci_to_nsp_cli
+
+      - name: Run device discovery contract tests
+        shell: bash
+        run: |
+          cargo test --locked --no-default-features --test device_contract
+          cargo test --locked --features standalone-job-history --bin nscb cli::device_cli_contract_tests
+          cargo test --locked --features standalone-job-history --test cli_subprocess device_list_without_native_adapter_reports_typed_unavailable_error
