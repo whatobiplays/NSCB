@@ -1343,8 +1343,11 @@ fn parse_device_command(
             continue;
         }
         if args[index] == OsStr::new("--device") && action == 1 && selector.is_none() {
-            let Some(value) = args.get(index + 1).and_then(|argument| argument.to_str()) else {
+            let Some(value_argument) = args.get(index + 1) else {
                 return Err(DeviceCommandParseError::Usage);
+            };
+            let Some(value) = value_argument.to_str() else {
+                return Err(DeviceCommandParseError::InvalidSelector);
             };
             selector = Some(
                 DeviceSelector::parse(value.to_owned())
@@ -1540,6 +1543,18 @@ mod device_cli_contract_tests {
         values.iter().map(OsString::from).collect()
     }
 
+    #[cfg(unix)]
+    fn non_utf8_selector_argument() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![0xff])
+    }
+
+    #[cfg(windows)]
+    fn non_utf8_selector_argument() -> OsString {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xd800])
+    }
+
     struct FailingWriter;
 
     impl Write for FailingWriter {
@@ -1710,6 +1725,29 @@ mod device_cli_contract_tests {
 
         let exit = run_with_device_host(
             &args(&["device", "inspect", "--device", "--json"]),
+            &Engine::new(),
+            &fake_host(),
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 3);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "invalid_selector");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn non_utf8_selector_uses_invalid_selector_exit_class() {
+        let mut command = args(&["device", "inspect", "--device"]);
+        command.push(non_utf8_selector_argument());
+        command.push(OsString::from("--json"));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_with_device_host(
+            &command,
             &Engine::new(),
             &fake_host(),
             &mut stdout,

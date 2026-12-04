@@ -43,8 +43,8 @@ reports an unavailable adapter or another provider/device failure. Exit code
 - `Unavailable`: a probe or required prerequisite could not complete.
 
 `NativeAdapter` provenance identifies the observer. It cannot qualify an
-operation on its own. Issue #30 establishes no native adapter or production
-qualification profile.
+operation on its own. This contract does not establish a native adapter or
+production qualification profile.
 
 ## Current observations and bindings
 
