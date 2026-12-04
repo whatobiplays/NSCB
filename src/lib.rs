@@ -16,6 +16,7 @@ mod allocation;
     reason = "The qualifier remains outside the existing NSP, Verification, and conversion flows."
 )]
 mod control_nca_qualification;
+mod device;
 mod engine;
 mod error;
 mod extraction;
@@ -95,6 +96,15 @@ pub use recognition::{
     RecognizedFamily, StructuralEligibility, TicketNameObservation,
 };
 
+pub use device::{
+    CapabilityEvidence, CapabilityEvidenceKind, CapabilityNegotiation, ConnectionIdentity,
+    DeviceAdapterError, DeviceCapability, DeviceCapabilityAssessment, DeviceCapabilityState,
+    DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceIdentityEvidence,
+    DeviceIdentityState, DeviceInspection, DeviceObservation, DevicePlanBinding, DeviceProtocol,
+    DeviceSelection, DeviceSelector, DeviceSelectorParseError, DeviceSummary, DeviceTransportKind,
+    EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
+    TransportIdentity, UnavailableDeviceDiscoveryHost,
+};
 pub use engine::{
     ContainerFormat, ContainerProbeEntry, ContainerProbeRequest, ContainerProbeResult, Engine,
 };
