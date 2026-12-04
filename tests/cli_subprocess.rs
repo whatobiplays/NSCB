@@ -546,6 +546,27 @@ fn recognition_ambiguous_polyglot_is_a_result_with_exit_three() {
     assert_eq!(fs::read(input.path()).unwrap(), bytes);
 }
 
+#[test]
+fn device_list_without_native_adapter_reports_typed_unavailable_error() {
+    let output = isolated_command()
+        .args(["device", "list", "--json"])
+        .output()
+        .expect("launch nscb device discovery command");
+
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stdout.iter().filter(|byte| **byte == b'\n').count(),
+        1
+    );
+
+    let document: Value = serde_json::from_slice(&output.stdout)
+        .expect("one versioned adapter-unavailable error document");
+    assert_eq!(document["schema_version"], 1);
+    assert_eq!(document["kind"], "error");
+    assert_eq!(document["error"]["code"], "adapter_unavailable");
+}
+
 #[cfg(target_os = "macos")]
 mod copy_subprocess {
     use super::*;
@@ -1862,26 +1883,5 @@ mod copy_subprocess {
         let second: Value = serde_json::from_slice(&second.stdout).unwrap();
         assert_eq!(second["result"]["outcome"], "already_up_to_date");
         assert_eq!(fs::read(&destination).unwrap(), b"stable bytes");
-    }
-
-    #[test]
-    fn device_list_without_native_adapter_reports_typed_unavailable_error() {
-        let output = nscb()
-            .args(["device", "list", "--json"])
-            .output()
-            .expect("launch nscb device discovery command");
-
-        assert_eq!(output.status.code(), Some(5));
-        assert!(output.stderr.is_empty());
-        assert_eq!(
-            output.stdout.iter().filter(|byte| **byte == b'\n').count(),
-            1
-        );
-
-        let document: Value = serde_json::from_slice(&output.stdout)
-            .expect("one versioned adapter-unavailable error document");
-        assert_eq!(document["schema_version"], 1);
-        assert_eq!(document["kind"], "error");
-        assert_eq!(document["error"]["code"], "adapter_unavailable");
     }
 }
