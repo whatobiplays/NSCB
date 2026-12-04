@@ -2,10 +2,12 @@
 
 use crate::standalone::history::{HistoryError, JobDetail, JobItem, JobSummary};
 use nscb::{
-    ContainerProbeErrorCode, CopyBatchItemState, CopyBatchResult, InputResolutionErrorCode,
-    InputResolutionResult, InspectionErrorCode, JobState, NcaContentType, NcaDistribution,
-    NcaInspection, OperationFailureCode, OperationOutcome, OperationResult, VerificationErrorCode,
-    VerificationLimitation, VerificationProfile, VerificationResult,
+    CapabilityNegotiation, ContainerProbeErrorCode, CopyBatchItemState, CopyBatchResult,
+    DeviceCapability, DeviceCapabilityState, DeviceDiscoveryErrorCode, DeviceIdentityState,
+    DeviceInspection, DeviceProtocol, DeviceSummary, DeviceTransportKind, EvidenceProvenance,
+    InputResolutionErrorCode, InputResolutionResult, InspectionErrorCode, JobState, NcaContentType,
+    NcaDistribution, NcaInspection, OperationFailureCode, OperationOutcome, OperationResult,
+    VerificationErrorCode, VerificationLimitation, VerificationProfile, VerificationResult,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -86,6 +88,166 @@ fn verification_messages() -> &'static VerificationMessages {
         serde_json::from_str(include_str!("verification.en.json"))
             .expect("bundled English Verification localization resource must be valid")
     })
+}
+
+#[derive(Deserialize)]
+struct DeviceMessages {
+    usage: String,
+    empty: String,
+    list_entry: String,
+    inspection_header: String,
+    capability_line: String,
+    identity_stable: String,
+    identity_connection_only: String,
+    identity_ambiguous: String,
+    protocol_mtp: String,
+    protocol_unknown: String,
+    transport_local_usb: String,
+    responder_unknown: String,
+    capability_installation: String,
+    capability_storage_transfer: String,
+    capability_inventory: String,
+    capability_dump: String,
+    state_observed: String,
+    state_qualified: String,
+    state_unsupported: String,
+    state_unknown: String,
+    state_unavailable: String,
+    provenance_synthetic: String,
+    provenance_native_adapter: String,
+    errors: HashMap<String, String>,
+}
+
+fn device_messages() -> &'static DeviceMessages {
+    static MESSAGES: OnceLock<DeviceMessages> = OnceLock::new();
+    MESSAGES.get_or_init(|| {
+        serde_json::from_str(include_str!("device.en.json"))
+            .expect("bundled English device localization resource must be valid")
+    })
+}
+
+pub(crate) fn device_usage() -> &'static str {
+    &device_messages().usage
+}
+
+pub(crate) fn device_error(code: DeviceDiscoveryErrorCode) -> &'static str {
+    device_messages()
+        .errors
+        .get(code.as_str())
+        .expect("every device discovery error code must have an English CLI message")
+}
+
+pub(crate) fn device_list(devices: &[DeviceSummary]) -> String {
+    let messages = device_messages();
+    if devices.is_empty() {
+        return messages.empty.clone();
+    }
+
+    devices
+        .iter()
+        .map(|device| {
+            let selector = device
+                .selector()
+                .map(nscb::DeviceSelector::as_str)
+                .unwrap_or("[identity unavailable]");
+            let mut line = messages
+                .list_entry
+                .replace("{selector}", selector)
+                .replace("{identity}", identity_label(device.identity_state()))
+                .replace("{protocol}", protocol_label(device.protocol()))
+                .replace("{transport}", transport_label(device.transport()));
+            append_capability_lines(&mut line, device.capabilities());
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn device_inspection(inspection: &DeviceInspection) -> String {
+    let messages = device_messages();
+    let responder = inspection.responder();
+    let responder_label = match responder.version() {
+        Some(version) if !version.is_empty() => format!("{} ({version})", responder.name()),
+        _ if responder.name().is_empty() => messages.responder_unknown.clone(),
+        _ => responder.name().to_owned(),
+    };
+    let mut output = messages
+        .inspection_header
+        .replace("{selector}", inspection.selector().as_str())
+        .replace("{responder}", &responder_label)
+        .replace("{protocol}", protocol_label(inspection.protocol()))
+        .replace("{transport}", transport_label(inspection.transport()));
+    append_capability_lines(&mut output, inspection.capabilities());
+    output
+}
+
+fn append_capability_lines(output: &mut String, negotiation: &CapabilityNegotiation) {
+    let messages = device_messages();
+    for assessment in negotiation.assessments() {
+        output.push('\n');
+        output.push_str(
+            &messages
+                .capability_line
+                .replace("{capability}", capability_label(assessment.capability()))
+                .replace("{state}", state_label(assessment.state()))
+                .replace(
+                    "{provenance}",
+                    assessment.provenance().map(provenance_label).unwrap_or(""),
+                ),
+        );
+    }
+}
+
+fn identity_label(identity: DeviceIdentityState) -> &'static str {
+    let messages = device_messages();
+    match identity {
+        DeviceIdentityState::Stable => &messages.identity_stable,
+        DeviceIdentityState::ConnectionOnly => &messages.identity_connection_only,
+        DeviceIdentityState::Ambiguous => &messages.identity_ambiguous,
+    }
+}
+
+fn protocol_label(protocol: DeviceProtocol) -> &'static str {
+    let messages = device_messages();
+    match protocol {
+        DeviceProtocol::Mtp => &messages.protocol_mtp,
+        DeviceProtocol::Unknown => &messages.protocol_unknown,
+    }
+}
+
+fn transport_label(transport: DeviceTransportKind) -> &'static str {
+    match transport {
+        DeviceTransportKind::LocalUsb => &device_messages().transport_local_usb,
+    }
+}
+
+fn capability_label(capability: DeviceCapability) -> &'static str {
+    let messages = device_messages();
+    match capability {
+        DeviceCapability::Installation => &messages.capability_installation,
+        DeviceCapability::StorageTransfer => &messages.capability_storage_transfer,
+        DeviceCapability::Inventory => &messages.capability_inventory,
+        DeviceCapability::Dump => &messages.capability_dump,
+    }
+}
+
+fn state_label(state: DeviceCapabilityState) -> &'static str {
+    let messages = device_messages();
+    match state {
+        DeviceCapabilityState::Observed => &messages.state_observed,
+        DeviceCapabilityState::Qualified => &messages.state_qualified,
+        DeviceCapabilityState::Unsupported => &messages.state_unsupported,
+        DeviceCapabilityState::Unknown => &messages.state_unknown,
+        DeviceCapabilityState::Unavailable => &messages.state_unavailable,
+    }
+}
+
+fn provenance_label(provenance: EvidenceProvenance) -> &'static str {
+    let messages = device_messages();
+    match provenance {
+        EvidenceProvenance::Synthetic => &messages.provenance_synthetic,
+        EvidenceProvenance::NativeAdapter => &messages.provenance_native_adapter,
+    }
 }
 
 #[derive(Deserialize)]
@@ -1379,5 +1541,38 @@ mod tests {
         assert!(output.contains("the NPDM and ACID are not authenticated"));
         assert!(output.contains("content authenticity is not established"));
         assert!(output.contains("device-write authorization was not evaluated"));
+    }
+
+    #[test]
+    fn device_resource_covers_every_discovery_error_and_command() {
+        use nscb::DeviceDiscoveryErrorCode as Code;
+        let codes = [
+            Code::AdapterUnavailable,
+            Code::DiscoveryFailed,
+            Code::PermissionDenied,
+            Code::DriverUnavailable,
+            Code::PrerequisiteUnavailable,
+            Code::ProbeUnavailable,
+            Code::Cancelled,
+            Code::InvalidSelector,
+            Code::DeviceNotFound,
+            Code::AmbiguousIdentity,
+            Code::HostChanged,
+            Code::ConnectionChanged,
+            Code::DeviceChanged,
+            Code::ResponderChanged,
+            Code::TransportChanged,
+            Code::ProtocolChanged,
+            Code::EvidenceChanged,
+            Code::CapabilityChanged,
+            Code::CapabilityNotQualified,
+        ];
+        for code in codes {
+            assert!(!super::device_error(code).is_empty(), "missing {code:?}");
+        }
+
+        let usage = super::device_usage();
+        assert!(usage.contains("nscb device list"));
+        assert!(usage.contains("nscb device inspect --device <selector>"));
     }
 }
