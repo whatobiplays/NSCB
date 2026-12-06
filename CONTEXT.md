@@ -144,6 +144,22 @@ _Avoid_: responder implementation
 The operations a currently connected Switch and its compatible responder can demonstrably support for the active connection, such as installation, storage transfer, inventory, or dumping. Planning relies on capabilities rather than assuming features from a responder name or version alone.
 _Avoid_: device mode, assumed responder features
 
+**Stable physical-device identity**:
+Positive evidence that identifies the same device across transport connections. NSCB exposes a selector for explicit selection; this evidence is cooperative and does not authenticate the device.
+_Avoid_: USB attachment identity, responder identity
+
+**Transport connection identity**:
+An opaque identifier for one current host-side attachment. It changes after disconnect and reconnect, even when the physical-device selector stays the same.
+_Avoid_: physical-device identity, responder-instance identity
+
+**Responder-instance continuity**:
+Whether the host has a positive basis for comparing observations as the same responder instance. A known opaque marker stays associated with that instance and is never reused for a different instance. Report `Unknown` when the comparison basis cannot be established. This cooperative contract does not require cryptographic authentication or promise detection of every restart. Unknown continuity permits fresh read-only observations, keeps positive capability evidence at `Observed`, and prevents plan binding.
+_Avoid_: responder label, authenticated identity
+
+**Device discovery invocation context**:
+The existing `CancellationHandle` and a monotonic deadline passed to one context-aware Engine call. `is_cancelled()` reports either a signaled handle or an expired deadline; `is_expired()` reports deadline expiry alone. It applies only to that invocation; existing uncontrolled methods do not provide those guarantees.
+_Avoid_: persistent cancellation service, transport session authority
+
 **Installation**:
 Sending supported content to a connected Switch through the responder's installation pathway.
 _Avoid_: device transfer, send

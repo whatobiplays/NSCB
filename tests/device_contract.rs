@@ -2,8 +2,9 @@ use nscb::{
     CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
     DeviceCapability, DeviceCapabilityState, DeviceDiscoveryErrorCode, DeviceDiscoveryHost,
     DeviceIdentityEvidence, DeviceObservation, DeviceProtocol, DeviceSelector, DeviceTransportKind,
-    Engine, EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
-    TransportIdentity, UnavailableDeviceDiscoveryHost,
+    Engine, EvidenceProvenance, ResponderContinuityState, ResponderIdentity,
+    ResponderInstanceContinuity, ResponderInstanceIdentity, StableIdentityProof, TransportIdentity,
+    UnavailableDeviceDiscoveryHost,
 };
 use std::sync::Mutex;
 
@@ -72,6 +73,422 @@ fn positive_installation_probe() -> Vec<CapabilityEvidence> {
         CapabilityEvidenceKind::ProbeAcknowledged,
         EvidenceProvenance::Synthetic,
     )]
+}
+
+#[test]
+fn empty_legacy_responder_marker_downgrades_positive_capability_evidence() {
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "",
+        )]),
+    };
+
+    let inspection = Engine::new()
+        .inspect_device(&host, &DeviceSelector::parse("device-a").unwrap())
+        .expect("unknown responder continuity still permits read-only inspection");
+
+    assert_eq!(
+        inspection
+            .capability(DeviceCapability::Installation)
+            .expect("modeled capability")
+            .state(),
+        DeviceCapabilityState::Observed
+    );
+}
+
+#[test]
+fn directly_constructed_empty_known_marker_reports_unknown_continuity() {
+    let continuity =
+        nscb::ResponderInstanceContinuity::Known(nscb::ResponderInstanceIdentity::new(""));
+
+    assert_eq!(continuity.state(), ResponderContinuityState::Unknown);
+    let observation = observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "",
+    );
+    assert_eq!(
+        observation.responder_continuity(),
+        ResponderContinuityState::Unknown
+    );
+}
+
+#[test]
+fn plan_binding_rejects_unknown_responder_continuity() {
+    let engine = Engine::new();
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "",
+        )]),
+    };
+    let selection = engine
+        .select_device(&host, &DeviceSelector::parse("device-a").unwrap())
+        .expect("unknown responder continuity still permits selection");
+
+    let error = engine
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
+        .expect_err("unknown responder continuity cannot create an executable binding");
+
+    assert_eq!(error.code().as_str(), "responder_continuity_unknown");
+    assert_eq!(
+        error.suggested_action(),
+        "Run fresh discovery. Plan bindings require known responder continuity."
+    );
+}
+
+#[test]
+fn unknown_continuity_is_visible_and_opaque_markers_stay_out_of_json() {
+    let marker = "opaque-responder-marker";
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            marker,
+        )]),
+    };
+    let engine = Engine::new();
+    let summary = engine.discover_devices(&host).unwrap().remove(0);
+
+    assert_eq!(
+        summary.responder_continuity(),
+        ResponderContinuityState::Known
+    );
+    assert_eq!(
+        summary.capabilities().responder_continuity(),
+        ResponderContinuityState::Known
+    );
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    assert!(summary_json.get("responder_continuity").is_none());
+    assert_eq!(
+        summary_json["capabilities"]["responder_continuity"],
+        "known"
+    );
+    assert!(!summary_json.to_string().contains(marker));
+
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "",
+    )];
+    let inspection = engine
+        .inspect_device(&host, &DeviceSelector::parse("device-a").unwrap())
+        .unwrap();
+    assert_eq!(
+        inspection.responder_continuity(),
+        ResponderContinuityState::Unknown
+    );
+    assert_eq!(
+        inspection
+            .capability(DeviceCapability::Installation)
+            .unwrap()
+            .state(),
+        DeviceCapabilityState::Observed
+    );
+    assert_eq!(
+        inspection.capabilities().responder_continuity(),
+        ResponderContinuityState::Unknown
+    );
+    let inspection_json = serde_json::to_value(&inspection).unwrap();
+    assert!(inspection_json.get("responder_continuity").is_none());
+    assert_eq!(
+        inspection_json["capabilities"]["responder_continuity"],
+        "unknown"
+    );
+    assert!(!inspection_json.to_string().contains(marker));
+}
+
+#[test]
+fn unknown_continuity_does_not_carry_capability_evidence_forward() {
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "",
+        )]),
+    };
+    let engine = Engine::new();
+    let selector = DeviceSelector::parse("device-a").unwrap();
+    let first = engine.inspect_device(&host, &selector).unwrap();
+    assert_eq!(
+        first
+            .capability(DeviceCapability::Installation)
+            .unwrap()
+            .state(),
+        DeviceCapabilityState::Observed
+    );
+
+    *host.observations.lock().unwrap() = vec![DeviceObservation::new_with_responder_continuity(
+        DeviceIdentityEvidence::stable(
+            DeviceSelector::parse("device-a").unwrap(),
+            StableIdentityProof::SyntheticFixture,
+        ),
+        ConnectionIdentity::new("connection-a1"),
+        ResponderIdentity::new("DBI", None),
+        TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
+        DeviceProtocol::Mtp,
+        Vec::new(),
+        ResponderInstanceContinuity::Unknown,
+    )];
+
+    let current = engine.inspect_device(&host, &selector).unwrap();
+    assert_eq!(
+        current
+            .capability(DeviceCapability::Installation)
+            .unwrap()
+            .state(),
+        DeviceCapabilityState::Unknown
+    );
+}
+
+#[test]
+fn unknown_continuity_preserves_unsupported_unavailable_and_conflicting_evidence() {
+    let make_observation = |evidence| {
+        DeviceObservation::new_with_responder_continuity(
+            DeviceIdentityEvidence::stable(
+                DeviceSelector::parse("device-a").unwrap(),
+                StableIdentityProof::SyntheticFixture,
+            ),
+            ConnectionIdentity::new("connection-a1"),
+            ResponderIdentity::new("DBI", None),
+            TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a1"),
+            DeviceProtocol::Mtp,
+            evidence,
+            ResponderInstanceContinuity::Unknown,
+        )
+    };
+    let assessment = |evidence| {
+        Engine::new()
+            .negotiate_capabilities(
+                &FakeHost {
+                    observations: Mutex::new(vec![make_observation(evidence)]),
+                },
+                &DeviceSelector::parse("device-a").unwrap(),
+            )
+            .unwrap()
+            .capability(DeviceCapability::Installation)
+            .unwrap()
+            .state()
+    };
+
+    assert_eq!(
+        assessment(vec![CapabilityEvidence::new(
+            DeviceCapability::Installation,
+            CapabilityEvidenceKind::ExplicitlyUnsupported,
+            EvidenceProvenance::Synthetic,
+        )]),
+        DeviceCapabilityState::Unsupported
+    );
+    assert_eq!(
+        assessment(vec![CapabilityEvidence::new(
+            DeviceCapability::Installation,
+            CapabilityEvidenceKind::ProbeUnavailable,
+            EvidenceProvenance::Synthetic,
+        )]),
+        DeviceCapabilityState::Unavailable
+    );
+    assert_eq!(
+        assessment(vec![
+            CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ProbeAcknowledged,
+                EvidenceProvenance::Synthetic,
+            ),
+            CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ExplicitlyUnsupported,
+                EvidenceProvenance::Synthetic,
+            ),
+        ]),
+        DeviceCapabilityState::Unknown
+    );
+}
+
+#[test]
+fn binding_continuity_transitions_are_strict_and_allow_fresh_reselection() {
+    let engine = Engine::new();
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "instance-a",
+        )]),
+    };
+    let selector = DeviceSelector::parse("device-a").unwrap();
+
+    let known_selection = engine.select_device(&host, &selector).unwrap();
+    let known_binding = engine
+        .create_device_plan_binding(&known_selection, DeviceCapability::Installation)
+        .unwrap();
+
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "instance-b",
+    )];
+    assert_eq!(
+        engine
+            .revalidate_device_plan(&known_binding)
+            .unwrap_err()
+            .code(),
+        DeviceDiscoveryErrorCode::ResponderChanged
+    );
+
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "",
+    )];
+    assert_eq!(
+        engine
+            .create_device_plan_binding(&known_selection, DeviceCapability::Installation)
+            .unwrap_err()
+            .code(),
+        DeviceDiscoveryErrorCode::ResponderContinuityUnknown
+    );
+    assert_eq!(
+        engine
+            .revalidate_device_plan(&known_binding)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "responder_continuity_unknown"
+    );
+
+    let unknown_selection = engine.select_device(&host, &selector).unwrap();
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "instance-c",
+    )];
+    assert_eq!(
+        engine
+            .create_device_plan_binding(&unknown_selection, DeviceCapability::Installation)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "responder_continuity_unknown"
+    );
+
+    let still_unknown_selection = engine.select_device(&host, &selector).unwrap();
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "",
+    )];
+    assert_eq!(
+        engine
+            .create_device_plan_binding(&still_unknown_selection, DeviceCapability::Installation,)
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "responder_continuity_unknown"
+    );
+
+    *host.observations.lock().unwrap() = vec![observation_with_instance(
+        "device-a",
+        "connection-a1",
+        "usb-a1",
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        "instance-d",
+    )];
+    let fresh_selection = engine.select_device(&host, &selector).unwrap();
+    assert!(
+        engine
+            .create_device_plan_binding(&fresh_selection, DeviceCapability::Installation)
+            .is_ok()
+    );
+}
+
+#[test]
+fn identity_and_connection_errors_precede_unknown_responder_continuity() {
+    let engine = Engine::new();
+    let host = FakeHost {
+        observations: Mutex::new(vec![observation_with_instance(
+            "device-a",
+            "connection-a1",
+            "usb-a1",
+            DeviceProtocol::Mtp,
+            positive_installation_probe(),
+            "instance-a",
+        )]),
+    };
+    let selector = DeviceSelector::parse("device-a").unwrap();
+    let selection = engine.select_device(&host, &selector).unwrap();
+    let binding = engine
+        .create_device_plan_binding(&selection, DeviceCapability::Installation)
+        .unwrap();
+
+    *host.observations.lock().unwrap() = vec![DeviceObservation::new(
+        DeviceIdentityEvidence::stable(
+            DeviceSelector::parse("device-a").unwrap(),
+            StableIdentityProof::AdapterVerified,
+        ),
+        ConnectionIdentity::new("connection-a2"),
+        ResponderIdentity::new("DBI", None),
+        TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a2"),
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        ResponderInstanceIdentity::new(""),
+    )];
+    assert_eq!(
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
+        DeviceDiscoveryErrorCode::DeviceChanged
+    );
+
+    *host.observations.lock().unwrap() = vec![DeviceObservation::new(
+        DeviceIdentityEvidence::stable(
+            DeviceSelector::parse("device-a").unwrap(),
+            StableIdentityProof::SyntheticFixture,
+        ),
+        ConnectionIdentity::new("connection-a2"),
+        ResponderIdentity::new("DBI", None),
+        TransportIdentity::new(DeviceTransportKind::LocalUsb, "usb-a2"),
+        DeviceProtocol::Mtp,
+        positive_installation_probe(),
+        ResponderInstanceIdentity::new(""),
+    )];
+    assert_eq!(
+        engine.revalidate_device_plan(&binding).unwrap_err().code(),
+        DeviceDiscoveryErrorCode::ConnectionChanged
+    );
 }
 
 #[test]

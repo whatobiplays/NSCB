@@ -99,10 +99,11 @@ pub use recognition::{
 pub use device::{
     CapabilityEvidence, CapabilityEvidenceKind, CapabilityNegotiation, ConnectionIdentity,
     DeviceAdapterError, DeviceCapability, DeviceCapabilityAssessment, DeviceCapabilityState,
-    DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceIdentityEvidence,
-    DeviceIdentityState, DeviceInspection, DeviceObservation, DevicePlanBinding, DeviceProtocol,
-    DeviceSelection, DeviceSelector, DeviceSelectorParseError, DeviceSummary, DeviceTransportKind,
-    EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
+    DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost,
+    DeviceIdentityEvidence, DeviceIdentityState, DeviceInspection, DeviceObservation,
+    DevicePlanBinding, DeviceProtocol, DeviceSelection, DeviceSelector, DeviceSelectorParseError,
+    DeviceSummary, DeviceTransportKind, EvidenceProvenance, ResponderContinuityState,
+    ResponderIdentity, ResponderInstanceContinuity, ResponderInstanceIdentity, StableIdentityProof,
     TransportIdentity, UnavailableDeviceDiscoveryHost,
 };
 pub use engine::{

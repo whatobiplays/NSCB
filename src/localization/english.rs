@@ -7,7 +7,8 @@ use nscb::{
     DeviceInspection, DeviceProtocol, DeviceSummary, DeviceTransportKind, EvidenceProvenance,
     InputResolutionErrorCode, InputResolutionResult, InspectionErrorCode, JobState, NcaContentType,
     NcaDistribution, NcaInspection, OperationFailureCode, OperationOutcome, OperationResult,
-    VerificationErrorCode, VerificationLimitation, VerificationProfile, VerificationResult,
+    ResponderContinuityState, VerificationErrorCode, VerificationLimitation, VerificationProfile,
+    VerificationResult,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -100,6 +101,8 @@ struct DeviceMessages {
     identity_stable: String,
     identity_connection_only: String,
     identity_ambiguous: String,
+    continuity_known: String,
+    continuity_unknown: String,
     protocol_mtp: String,
     protocol_unknown: String,
     transport_local_usb: String,
@@ -155,6 +158,10 @@ pub(crate) fn device_list(devices: &[DeviceSummary]) -> String {
                 &[
                     ("selector", selector),
                     ("identity", identity_label(device.identity_state())),
+                    (
+                        "continuity",
+                        responder_continuity_label(device.responder_continuity()),
+                    ),
                     ("protocol", protocol_label(device.protocol())),
                     ("transport", transport_label(device.transport())),
                 ],
@@ -179,6 +186,10 @@ pub(crate) fn device_inspection(inspection: &DeviceInspection) -> String {
         &[
             ("selector", inspection.selector().as_str()),
             ("responder", &responder_label),
+            (
+                "continuity",
+                responder_continuity_label(inspection.responder_continuity()),
+            ),
             ("protocol", protocol_label(inspection.protocol())),
             ("transport", transport_label(inspection.transport())),
         ],
@@ -211,6 +222,14 @@ fn identity_label(identity: DeviceIdentityState) -> &'static str {
         DeviceIdentityState::Stable => &messages.identity_stable,
         DeviceIdentityState::ConnectionOnly => &messages.identity_connection_only,
         DeviceIdentityState::Ambiguous => &messages.identity_ambiguous,
+    }
+}
+
+fn responder_continuity_label(state: ResponderContinuityState) -> &'static str {
+    let messages = device_messages();
+    match state {
+        ResponderContinuityState::Known => &messages.continuity_known,
+        ResponderContinuityState::Unknown => &messages.continuity_unknown,
     }
 }
 
@@ -1551,6 +1570,42 @@ mod tests {
     }
 
     #[test]
+    fn device_list_and_inspection_localize_negotiated_responder_continuity() {
+        struct Host(nscb::DeviceObservation);
+
+        impl nscb::DeviceDiscoveryHost for Host {
+            fn discover(&self) -> Result<Vec<nscb::DeviceObservation>, nscb::DeviceAdapterError> {
+                Ok(vec![self.0.clone()])
+            }
+        }
+
+        let selector = nscb::DeviceSelector::parse("localized-device").unwrap();
+        let observation = nscb::DeviceObservation::new_with_responder_continuity(
+            nscb::DeviceIdentityEvidence::stable(
+                selector.clone(),
+                nscb::StableIdentityProof::SyntheticFixture,
+            ),
+            nscb::ConnectionIdentity::new("localized-connection"),
+            nscb::ResponderIdentity::new("fixture", None),
+            nscb::TransportIdentity::new(
+                nscb::DeviceTransportKind::LocalUsb,
+                "localized-transport",
+            ),
+            nscb::DeviceProtocol::Mtp,
+            Vec::new(),
+            nscb::ResponderInstanceContinuity::Unknown,
+        );
+        let engine = nscb::Engine::new();
+        let host = Host(observation.clone());
+
+        let summaries = engine.discover_devices(&host).unwrap();
+        assert!(super::device_list(&summaries).contains("responder continuity is unknown"));
+
+        let inspection = engine.inspect_device(&host, &selector).unwrap();
+        assert!(super::device_inspection(&inspection).contains("responder continuity is unknown"));
+    }
+
+    #[test]
     fn device_resource_covers_every_discovery_error_and_command() {
         use nscb::DeviceDiscoveryErrorCode as Code;
         let codes = [
@@ -1561,6 +1616,7 @@ mod tests {
             Code::PrerequisiteUnavailable,
             Code::ProbeUnavailable,
             Code::Cancelled,
+            Code::ResponderContinuityUnknown,
             Code::InvalidSelector,
             Code::DeviceNotFound,
             Code::AmbiguousIdentity,
