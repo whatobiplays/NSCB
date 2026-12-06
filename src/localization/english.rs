@@ -1570,6 +1570,42 @@ mod tests {
     }
 
     #[test]
+    fn device_list_and_inspection_localize_negotiated_responder_continuity() {
+        struct Host(nscb::DeviceObservation);
+
+        impl nscb::DeviceDiscoveryHost for Host {
+            fn discover(&self) -> Result<Vec<nscb::DeviceObservation>, nscb::DeviceAdapterError> {
+                Ok(vec![self.0.clone()])
+            }
+        }
+
+        let selector = nscb::DeviceSelector::parse("localized-device").unwrap();
+        let observation = nscb::DeviceObservation::new_with_responder_continuity(
+            nscb::DeviceIdentityEvidence::stable(
+                selector.clone(),
+                nscb::StableIdentityProof::SyntheticFixture,
+            ),
+            nscb::ConnectionIdentity::new("localized-connection"),
+            nscb::ResponderIdentity::new("fixture", None),
+            nscb::TransportIdentity::new(
+                nscb::DeviceTransportKind::LocalUsb,
+                "localized-transport",
+            ),
+            nscb::DeviceProtocol::Mtp,
+            Vec::new(),
+            nscb::ResponderInstanceContinuity::Unknown,
+        );
+        let engine = nscb::Engine::new();
+        let host = Host(observation.clone());
+
+        let summaries = engine.discover_devices(&host).unwrap();
+        assert!(super::device_list(&summaries).contains("responder continuity is unknown"));
+
+        let inspection = engine.inspect_device(&host, &selector).unwrap();
+        assert!(super::device_inspection(&inspection).contains("responder continuity is unknown"));
+    }
+
+    #[test]
     fn device_resource_covers_every_discovery_error_and_command() {
         use nscb::DeviceDiscoveryErrorCode as Code;
         let codes = [

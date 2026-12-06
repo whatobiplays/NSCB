@@ -241,6 +241,75 @@ fn expired_or_cancelled_context_stops_before_discovery() {
 }
 
 #[test]
+fn is_cancelled_when_the_handle_is_signaled() {
+    let cancellation = CancellationHandle::new();
+    let context = active_context(&cancellation);
+    assert!(!context.is_expired());
+
+    cancellation.cancel();
+
+    assert!(context.is_cancelled());
+    assert!(!context.is_expired());
+}
+
+#[test]
+fn is_cancelled_when_the_deadline_expires() {
+    let cancellation = CancellationHandle::new();
+    let deadline = Instant::now() - Duration::from_secs(1);
+    let context = DeviceDiscoveryContext::new(&cancellation, deadline);
+
+    assert!(context.is_expired());
+    assert!(context.is_cancelled());
+}
+
+#[test]
+fn deadline_expiry_during_contextual_discovery_discards_observations() {
+    struct ExpiringHost {
+        calls: AtomicUsize,
+        uncontrolled_calls: AtomicUsize,
+        observations: Vec<DeviceObservation>,
+    }
+
+    impl DeviceDiscoveryHost for ExpiringHost {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            self.uncontrolled_calls.fetch_add(1, Ordering::SeqCst);
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+
+        fn discover_with_context(
+            &self,
+            context: &DeviceDiscoveryContext<'_>,
+        ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            while !context.is_expired() {
+                std::thread::yield_now();
+            }
+            Ok(self.observations.clone())
+        }
+    }
+
+    let engine = Engine::new();
+    let cancellation = CancellationHandle::new();
+    let host = ExpiringHost {
+        calls: AtomicUsize::new(0),
+        uncontrolled_calls: AtomicUsize::new(0),
+        observations: vec![observation()],
+    };
+    let context =
+        DeviceDiscoveryContext::new(&cancellation, Instant::now() + Duration::from_secs(1));
+
+    assert_eq!(
+        engine
+            .discover_devices_with_context(&host, &context)
+            .unwrap_err()
+            .code(),
+        DeviceDiscoveryErrorCode::Cancelled
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.uncontrolled_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn contextual_host_is_used_and_cancellation_after_discovery_discards_results() {
     let engine = Engine::new();
     let cancellation = CancellationHandle::new();

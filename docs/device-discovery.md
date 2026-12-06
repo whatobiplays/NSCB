@@ -18,11 +18,14 @@ after each physical disconnect and reconnect, even when the same device keeps
 its stable selector. A changed connection identity therefore does not, by
 itself, prove that the responder restarted.
 
-`ResponderInstanceContinuity` is either `Known(marker)` or `Unknown`. A known
-marker is opaque, non-empty, and independent of the selector, connection
-identity, and descriptive responder label. Report `Unknown` when the host
-cannot establish whether the responder is the same instance. The marker is
-not authenticated identity and is never serialized.
+`ResponderInstanceContinuity` is either `Known(marker)` or `Unknown`. Hosts
+report known continuity only when they have a positive basis to compare
+observations as the same responder instance. The opaque marker is separate
+from the physical-device selector, connection identity, and responder label.
+A host must never reuse a marker for a different instance. When it cannot
+establish the comparison basis, it reports `Unknown`. This cooperative local
+contract does not require cryptographic authentication or promise detection of
+every restart. Markers are never serialized.
 
 Issue #31 reports that IOKit device and interface registry-entry IDs changed
 after six DBI responder restart cycles and after a cable reconnect in the
@@ -47,10 +50,12 @@ Selectors contain 1 to 256 UTF-8 bytes, with no control characters or
 surrounding whitespace. They cannot begin with `-`, which the CLI reserves for
 options. Localized output preserves the selector value.
 
-Schema-v1 list and inspection results include the additive
-`responder_continuity` field with value `known` or `unknown`. The field reports
-state only; opaque responder and connection identifiers are omitted. JSON
-consumers should accept additive fields.
+Schema-v1 list and inspection JSON expose continuity only at
+`capabilities.responder_continuity`. The value remains `known` or `unknown`.
+`DeviceSummary::responder_continuity` and
+`DeviceInspection::responder_continuity` remain convenience accessors and
+delegate to `CapabilityNegotiation`. Opaque responder and connection
+identifiers are omitted.
 
 Exit code 2 reports command usage errors. Exit code 3 reports an invalid
 selector. Exit code 4 reports a missing or ambiguous selection, stale binding,
@@ -106,10 +111,12 @@ to receive those controls. Legacy hosts keep working with the existing
 uncontrolled methods; a context-aware call to a legacy host returns
 `DiscoveryFailed` and never calls its uncontrolled `discover` method.
 
-The Engine checks cancellation and the deadline before and after a host call.
-A context-aware host must also check them while discovery is in progress and
-settle its own resources before returning. This contract does not add device
-operation authority or relax transport cancellation requirements.
+The Engine checks cancellation and deadline before and after the host call.
+`is_cancelled()` is true when the handle is signaled or the deadline expires;
+`is_expired()` reports deadline expiry alone. A context-aware host must also
+check both while discovery is in progress and settle its own resources before
+returning. This contract adds no device-operation authority and keeps the
+transport cancellation requirements in force.
 
 ## Compatibility and scope
 
@@ -118,7 +125,7 @@ variant. Downstream exhaustive matches must handle it; the CLI classifies it as
 conflict exit code 4. Empty responder markers passed through the legacy
 `DeviceObservation::new` constructor now mean unknown continuity. Existing
 non-empty markers keep their known-continuity behavior. Schema-v1 JSON adds
-`responder_continuity` without exposing opaque identifiers.
+`capabilities.responder_continuity` without exposing opaque identifiers.
 
 Issue #30's historical closeout remains intact. This revision changes the
 continuity requirement for fresh read-only observations. Plan bindings retain

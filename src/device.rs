@@ -484,11 +484,13 @@ impl DeviceObservation {
 /// Host-owned source of current device observations.
 ///
 /// Every successful call returns a fresh, complete snapshot of current device
-/// state. Change connection identity after each disconnect and reconnect.
-/// Keep a known marker stable for the same observed responder instance and
-/// change it when a replacement or restart is detected. Report unknown when
-/// the host cannot establish continuity. These markers are cooperative local
-/// observations, not authenticated identities. Attach evidence to the exact
+/// state. A physical reconnect changes connection identity.
+///
+/// Report known continuity only when the host has a positive basis for
+/// comparing observations as the same responder instance. Do not reuse a
+/// marker for a different instance. Report unknown when that basis cannot be
+/// established. This cooperative contract does not authenticate responders
+/// or promise to detect every in-place restart. Attach evidence to the exact
 /// connection and responder instance that produced it.
 pub trait DeviceDiscoveryHost {
     /// Performs one current discovery pass or returns a typed host failure.
@@ -521,9 +523,9 @@ impl<'a> DeviceDiscoveryContext<'a> {
         }
     }
 
-    /// Returns whether the caller requested cancellation.
+    /// Returns true when cancellation was requested or the deadline expired.
     pub fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
+        self.cancellation.is_cancelled() || self.is_expired()
     }
 
     /// Returns whether the invocation deadline has passed.
@@ -537,7 +539,7 @@ impl<'a> DeviceDiscoveryContext<'a> {
     }
 
     fn check(&self) -> Result<(), DeviceDiscoveryError> {
-        if self.is_cancelled() || self.is_expired() {
+        if self.is_cancelled() {
             Err(DeviceDiscoveryError::new(
                 DeviceDiscoveryErrorCode::Cancelled,
             ))
@@ -779,7 +781,6 @@ impl CapabilityNegotiation {
 pub struct DeviceSummary {
     selector: Option<DeviceSelector>,
     identity: DeviceIdentityState,
-    responder_continuity: ResponderContinuityState,
     responder: ResponderIdentity,
     protocol: DeviceProtocol,
     transport: DeviceTransportKind,
@@ -797,9 +798,9 @@ impl DeviceSummary {
         self.identity
     }
 
-    /// Returns whether this observation has a comparable responder marker.
+    /// Returns responder continuity from the capability negotiation.
     pub const fn responder_continuity(&self) -> ResponderContinuityState {
-        self.responder_continuity
+        self.capabilities.responder_continuity()
     }
 
     /// Returns the descriptive responder identity reported by the host.
@@ -828,7 +829,6 @@ impl DeviceSummary {
 pub struct DeviceInspection {
     selector: DeviceSelector,
     identity: DeviceIdentityState,
-    responder_continuity: ResponderContinuityState,
     responder: ResponderIdentity,
     protocol: DeviceProtocol,
     transport: DeviceTransportKind,
@@ -841,9 +841,9 @@ impl DeviceInspection {
         &self.selector
     }
 
-    /// Returns whether this observation has a comparable responder marker.
+    /// Returns responder continuity from the capability negotiation.
     pub const fn responder_continuity(&self) -> ResponderContinuityState {
-        self.responder_continuity
+        self.capabilities.responder_continuity()
     }
 
     /// Returns the descriptive responder identity reported by the host.
@@ -1124,7 +1124,6 @@ fn summarize_devices(mut observations: Vec<DeviceObservation>) -> Vec<DeviceSumm
                 } else {
                     observation.identity.state()
                 },
-                responder_continuity: observation.responder_continuity.state(),
                 responder: observation.responder.clone(),
                 protocol: observation.protocol,
                 transport: observation.transport.kind(),
@@ -1208,7 +1207,6 @@ fn inspection(selector: DeviceSelector, observation: &DeviceObservation) -> Devi
     DeviceInspection {
         selector,
         identity: observation.identity.state(),
-        responder_continuity: observation.responder_continuity.state(),
         responder: observation.responder.clone(),
         protocol: observation.protocol,
         transport: observation.transport.kind(),

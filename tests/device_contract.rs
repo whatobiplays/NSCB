@@ -174,7 +174,11 @@ fn unknown_continuity_is_visible_and_opaque_markers_stay_out_of_json() {
         ResponderContinuityState::Known
     );
     let summary_json = serde_json::to_value(&summary).unwrap();
-    assert_eq!(summary_json["responder_continuity"], "known");
+    assert!(summary_json.get("responder_continuity").is_none());
+    assert_eq!(
+        summary_json["capabilities"]["responder_continuity"],
+        "known"
+    );
     assert!(!summary_json.to_string().contains(marker));
 
     *host.observations.lock().unwrap() = vec![observation_with_instance(
@@ -204,7 +208,11 @@ fn unknown_continuity_is_visible_and_opaque_markers_stay_out_of_json() {
         ResponderContinuityState::Unknown
     );
     let inspection_json = serde_json::to_value(&inspection).unwrap();
-    assert_eq!(inspection_json["responder_continuity"], "unknown");
+    assert!(inspection_json.get("responder_continuity").is_none());
+    assert_eq!(
+        inspection_json["capabilities"]["responder_continuity"],
+        "unknown"
+    );
     assert!(!inspection_json.to_string().contains(marker));
 }
 

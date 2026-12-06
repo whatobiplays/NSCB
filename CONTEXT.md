@@ -153,11 +153,11 @@ An opaque identifier for one current host-side attachment. It changes after disc
 _Avoid_: physical-device identity, responder-instance identity
 
 **Responder-instance continuity**:
-Whether an observation can be compared with another observation of the same responder instance. It is `Known` when the host supplies a usable opaque marker and `Unknown` when continuity cannot be established. Unknown continuity permits fresh read-only observations, keeps positive capability evidence at `Observed`, and prevents plan binding.
-_Avoid_: responder label, authenticated responder identity
+Whether the host has a positive basis for comparing observations as the same responder instance. A known opaque marker stays associated with that instance and is never reused for a different instance. Report `Unknown` when the comparison basis cannot be established. This cooperative contract does not require cryptographic authentication or promise detection of every restart. Unknown continuity permits fresh read-only observations, keeps positive capability evidence at `Observed`, and prevents plan binding.
+_Avoid_: responder label, authenticated identity
 
 **Device discovery invocation context**:
-The existing `CancellationHandle` and a monotonic deadline passed to one context-aware Engine call. It applies only to that invocation; existing uncontrolled methods do not provide those guarantees.
+The existing `CancellationHandle` and a monotonic deadline passed to one context-aware Engine call. `is_cancelled()` reports either a signaled handle or an expired deadline; `is_expired()` reports deadline expiry alone. It applies only to that invocation; existing uncontrolled methods do not provide those guarantees.
 _Avoid_: persistent cancellation service, transport session authority
 
 **Installation**:

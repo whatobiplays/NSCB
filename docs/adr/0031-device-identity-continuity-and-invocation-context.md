@@ -31,10 +31,13 @@ NSCB models three separate identity facts:
    one current attachment and changes after disconnect and reconnect. An
    attachment change can occur without a responder restart.
 3. **Responder-instance continuity.** `ResponderInstanceContinuity` is
-   `Known(ResponderInstanceIdentity)` or `Unknown`. A known marker is opaque,
-   non-empty, and separate from the selector, connection identity, and
-   descriptive responder label. Use unknown when the host cannot establish
-   continuity. Neither state authenticates the responder.
+   `Known(ResponderInstanceIdentity)` or `Unknown`. A host reports known
+   continuity only when it has a positive basis to compare observations as the
+   same responder instance. The opaque marker is separate from selector,
+   connection identity, and descriptive responder label, and must never be
+   reused for a different instance. Report unknown when the comparison basis
+   cannot be established. This cooperative contract does not require
+   cryptographic authentication or promise detection of every restart.
 
 Every discovery call returns a fresh snapshot. Read-only discovery,
 inspection, selection, and capability negotiation remain available when
@@ -55,11 +58,11 @@ host reports known continuity again.
 
 Context-aware discovery uses `DeviceDiscoveryContext`, which borrows the
 existing `CancellationHandle` and carries a monotonic deadline for one
-invocation. Six additive Engine methods accept that context. The host's
-context-aware discovery method defaults to `DiscoveryFailed` and does not call
-the legacy uncontrolled method. Existing Engine methods and host
-implementations remain source-compatible; they do not gain contextual
-cancellation or deadline guarantees.
+invocation. Its `is_cancelled()` predicate covers both a signaled handle and
+an expired deadline; `is_expired()` reports deadline expiry alone. Six
+additive Engine methods accept context. The host's context-aware discovery
+method defaults to `DiscoveryFailed` and does not call the legacy
+uncontrolled method.
 
 ## Threat model
 
@@ -106,9 +109,11 @@ Two compatibility exceptions are approved for the shared contract revision:
    read-only use, but their positive capability evidence is `Observed` and
    they cannot create or revalidate a plan binding.
 
-Schema-v1 list and inspection JSON add `responder_continuity` with value
-`known` or `unknown`. Opaque responder and connection identifiers remain
-absent. Consumers that reject unknown fields should update their decoders.
+Schema-v1 list and inspection JSON expose continuity only at
+`capabilities.responder_continuity`, with value `known` or `unknown`.
+Summary and inspection accessors delegate to `CapabilityNegotiation`;
+opaque responder and connection identifiers remain absent. Consumers that
+reject unknown fields should update their decoders.
 
 Issue #30's historical closeout remains intact. This ADR revises only the
 known-responder requirement for fresh read-only observations. Plan-binding

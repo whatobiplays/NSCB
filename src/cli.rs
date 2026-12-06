@@ -1588,7 +1588,11 @@ mod device_cli_contract_tests {
         assert_eq!(document["kind"], "device.list.result");
         assert_eq!(document["schema_version"], 1);
         assert_eq!(document["result"][0]["selector"], "fixture-device");
-        assert_eq!(document["result"][0]["responder_continuity"], "known");
+        assert!(document["result"][0].get("responder_continuity").is_none());
+        assert_eq!(
+            document["result"][0]["capabilities"]["responder_continuity"],
+            "known"
+        );
         assert_eq!(
             document["result"][0]["capabilities"]["assessments"][0]["state"],
             "qualified"
@@ -1637,7 +1641,11 @@ mod device_cli_contract_tests {
         assert!(stderr.is_empty());
         let document: Value = serde_json::from_slice(&stdout).unwrap();
         assert_eq!(document["schema_version"], 1);
-        assert_eq!(document["result"][0]["responder_continuity"], "unknown");
+        assert!(document["result"][0].get("responder_continuity").is_none());
+        assert_eq!(
+            document["result"][0]["capabilities"]["responder_continuity"],
+            "unknown"
+        );
         assert_eq!(
             document["result"][0]["capabilities"]["assessments"][0]["state"],
             "observed"
@@ -1667,6 +1675,24 @@ mod device_cli_contract_tests {
             String::from_utf8(human_stdout)
                 .unwrap()
                 .contains("responder continuity is unknown")
+        );
+
+        let mut inspection_stdout = Vec::new();
+        let mut inspection_stderr = Vec::new();
+        let inspection_exit = run_with_device_host(
+            &args(&["device", "inspect", "--device", "fixture-device", "--json"]),
+            &Engine::new(),
+            &host,
+            &mut inspection_stdout,
+            &mut inspection_stderr,
+        );
+        assert_eq!(inspection_exit, 0);
+        assert!(inspection_stderr.is_empty());
+        let inspection: Value = serde_json::from_slice(&inspection_stdout).unwrap();
+        assert!(inspection["result"].get("responder_continuity").is_none());
+        assert_eq!(
+            inspection["result"]["capabilities"]["responder_continuity"],
+            "unknown"
         );
     }
 
