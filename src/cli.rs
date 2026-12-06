@@ -1487,6 +1487,7 @@ fn exit_for_device_error(code: DeviceDiscoveryErrorCode) -> i32 {
         | Code::ConnectionChanged
         | Code::DeviceChanged
         | Code::ResponderChanged
+        | Code::ResponderContinuityUnknown
         | Code::TransportChanged
         | Code::ProtocolChanged
         | Code::EvidenceChanged
@@ -1587,6 +1588,7 @@ mod device_cli_contract_tests {
         assert_eq!(document["kind"], "device.list.result");
         assert_eq!(document["schema_version"], 1);
         assert_eq!(document["result"][0]["selector"], "fixture-device");
+        assert_eq!(document["result"][0]["responder_continuity"], "known");
         assert_eq!(
             document["result"][0]["capabilities"]["assessments"][0]["state"],
             "qualified"
@@ -1594,6 +1596,77 @@ mod device_cli_contract_tests {
         assert_eq!(
             document["result"][0]["capabilities"]["assessments"][0]["provenance"],
             "synthetic"
+        );
+        assert!(
+            !String::from_utf8(stdout)
+                .unwrap()
+                .contains("fixture-instance")
+        );
+    }
+
+    #[test]
+    fn unknown_responder_continuity_is_additive_json_state_and_conflict_error() {
+        let host = FakeHost(Ok(vec![DeviceObservation::new(
+            DeviceIdentityEvidence::stable(
+                DeviceSelector::parse("fixture-device").unwrap(),
+                StableIdentityProof::SyntheticFixture,
+            ),
+            ConnectionIdentity::new("fixture-connection"),
+            ResponderIdentity::new("Fixture responder", Some("test-label".to_owned())),
+            TransportIdentity::new(DeviceTransportKind::LocalUsb, "fixture-transport"),
+            DeviceProtocol::Mtp,
+            vec![CapabilityEvidence::new(
+                DeviceCapability::Installation,
+                CapabilityEvidenceKind::ProbeAcknowledged,
+                EvidenceProvenance::Synthetic,
+            )],
+            ResponderInstanceIdentity::new(""),
+        )]));
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit = run_with_device_host(
+            &args(&["device", "list", "--json"]),
+            &Engine::new(),
+            &host,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["schema_version"], 1);
+        assert_eq!(document["result"][0]["responder_continuity"], "unknown");
+        assert_eq!(
+            document["result"][0]["capabilities"]["assessments"][0]["state"],
+            "observed"
+        );
+        assert!(
+            !String::from_utf8(stdout)
+                .unwrap()
+                .contains("fixture-instance")
+        );
+        assert_eq!(
+            exit_for_device_error(DeviceDiscoveryErrorCode::ResponderContinuityUnknown),
+            4
+        );
+
+        let mut human_stdout = Vec::new();
+        let mut human_stderr = Vec::new();
+        let human_exit = run_with_device_host(
+            &args(&["device", "inspect", "--device", "fixture-device"]),
+            &Engine::new(),
+            &host,
+            &mut human_stdout,
+            &mut human_stderr,
+        );
+        assert_eq!(human_exit, 0);
+        assert!(human_stderr.is_empty());
+        assert!(
+            String::from_utf8(human_stdout)
+                .unwrap()
+                .contains("responder continuity is unknown")
         );
     }
 
@@ -1615,6 +1688,7 @@ mod device_cli_contract_tests {
         let output = String::from_utf8(stdout).unwrap();
         assert!(output.contains("fixture-device"));
         assert!(output.contains("Fixture responder (test-label)"));
+        assert!(output.contains("responder continuity is known"));
         assert!(output.contains("installation: qualified (synthetic evidence)"));
         assert!(output.contains("storage transfer: unknown"));
     }
@@ -1671,7 +1745,9 @@ mod device_cli_contract_tests {
         assert_eq!(exit, 0);
         assert!(stderr.is_empty());
         let output = String::from_utf8(stdout).unwrap();
-        assert!(output.contains("Device fixture-device — stable identity; MTP over USB."));
+        assert!(output.contains(
+            "Device fixture-device: stable identity; responder continuity is known; MTP over USB."
+        ));
         assert!(output.contains("installation: qualified (synthetic evidence)"));
 
         let mut stdout = Vec::new();

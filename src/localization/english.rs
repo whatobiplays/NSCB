@@ -7,7 +7,8 @@ use nscb::{
     DeviceInspection, DeviceProtocol, DeviceSummary, DeviceTransportKind, EvidenceProvenance,
     InputResolutionErrorCode, InputResolutionResult, InspectionErrorCode, JobState, NcaContentType,
     NcaDistribution, NcaInspection, OperationFailureCode, OperationOutcome, OperationResult,
-    VerificationErrorCode, VerificationLimitation, VerificationProfile, VerificationResult,
+    ResponderContinuityState, VerificationErrorCode, VerificationLimitation, VerificationProfile,
+    VerificationResult,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -100,6 +101,8 @@ struct DeviceMessages {
     identity_stable: String,
     identity_connection_only: String,
     identity_ambiguous: String,
+    continuity_known: String,
+    continuity_unknown: String,
     protocol_mtp: String,
     protocol_unknown: String,
     transport_local_usb: String,
@@ -155,6 +158,10 @@ pub(crate) fn device_list(devices: &[DeviceSummary]) -> String {
                 &[
                     ("selector", selector),
                     ("identity", identity_label(device.identity_state())),
+                    (
+                        "continuity",
+                        responder_continuity_label(device.responder_continuity()),
+                    ),
                     ("protocol", protocol_label(device.protocol())),
                     ("transport", transport_label(device.transport())),
                 ],
@@ -179,6 +186,10 @@ pub(crate) fn device_inspection(inspection: &DeviceInspection) -> String {
         &[
             ("selector", inspection.selector().as_str()),
             ("responder", &responder_label),
+            (
+                "continuity",
+                responder_continuity_label(inspection.responder_continuity()),
+            ),
             ("protocol", protocol_label(inspection.protocol())),
             ("transport", transport_label(inspection.transport())),
         ],
@@ -211,6 +222,14 @@ fn identity_label(identity: DeviceIdentityState) -> &'static str {
         DeviceIdentityState::Stable => &messages.identity_stable,
         DeviceIdentityState::ConnectionOnly => &messages.identity_connection_only,
         DeviceIdentityState::Ambiguous => &messages.identity_ambiguous,
+    }
+}
+
+fn responder_continuity_label(state: ResponderContinuityState) -> &'static str {
+    let messages = device_messages();
+    match state {
+        ResponderContinuityState::Known => &messages.continuity_known,
+        ResponderContinuityState::Unknown => &messages.continuity_unknown,
     }
 }
 
@@ -1561,6 +1580,7 @@ mod tests {
             Code::PrerequisiteUnavailable,
             Code::ProbeUnavailable,
             Code::Cancelled,
+            Code::ResponderContinuityUnknown,
             Code::InvalidSelector,
             Code::DeviceNotFound,
             Code::AmbiguousIdentity,

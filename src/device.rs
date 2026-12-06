@@ -6,9 +6,11 @@
 //! observation so a later check can reject a changed connection or capability.
 
 use crate::engine::Engine;
+use crate::inspection::CancellationHandle;
 use serde::Serialize;
 use std::error::Error;
 use std::fmt;
+use std::time::Instant;
 
 /// A caller-visible selector backed by positive device identity evidence.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
@@ -167,18 +169,21 @@ pub struct ResponderIdentity {
     version: Option<String>,
 }
 
-/// Opaque identity for the current responder instance on one connection.
+/// Opaque marker for comparing observations of the current responder instance.
 ///
-/// Adapters keep this value stable while the instance remains current and use
-/// a distinct value after the responder process or device-side service is
-/// replaced or restarted, even when its descriptive labels stay the same. Do
-/// not reuse a marker for another instance on the same connection. The value
-/// is never included in summaries or serialized output.
+/// Keep a marker stable while the same instance is observed and change it when
+/// a replacement or restart is detected. Use
+/// [`ResponderInstanceContinuity::Unknown`] when the host cannot establish
+/// continuity. The marker is not authenticated identity and is never included
+/// in summaries or serialized output.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ResponderInstanceIdentity(String);
 
 impl ResponderInstanceIdentity {
-    /// Creates an opaque responder-instance marker for observation comparison.
+    /// Creates an opaque marker for comparing responder observations.
+    ///
+    /// Empty values remain accepted for source compatibility. An observation
+    /// treats an empty marker as unknown continuity.
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -188,6 +193,55 @@ impl fmt::Debug for ResponderInstanceIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ResponderInstanceIdentity([redacted])")
     }
+}
+
+/// Records whether two observations can identify the same responder instance.
+///
+/// A known marker is opaque and non-empty. Unknown continuity still permits
+/// fresh read-only observations, while plan bindings require known continuity.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ResponderInstanceContinuity {
+    /// An opaque marker for the current responder instance.
+    Known(ResponderInstanceIdentity),
+    /// The current responder instance cannot be compared with another snapshot.
+    Unknown,
+}
+
+impl ResponderInstanceContinuity {
+    /// Builds known continuity, normalizing an empty legacy marker to unknown.
+    pub fn known(identity: ResponderInstanceIdentity) -> Self {
+        if identity.0.is_empty() {
+            Self::Unknown
+        } else {
+            Self::Known(identity)
+        }
+    }
+
+    /// Returns the identifier-free state for public observations and JSON.
+    pub const fn state(&self) -> ResponderContinuityState {
+        match self {
+            Self::Known(identity) if identity.0.is_empty() => ResponderContinuityState::Unknown,
+            Self::Known(_) => ResponderContinuityState::Known,
+            Self::Unknown => ResponderContinuityState::Unknown,
+        }
+    }
+
+    fn normalized(self) -> Self {
+        match self {
+            Self::Known(identity) => Self::known(identity),
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Identifier-free responder continuity state included in public results.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponderContinuityState {
+    /// The observation includes a usable opaque responder-instance marker.
+    Known,
+    /// The observation cannot establish responder-instance continuity.
+    Unknown,
 }
 
 impl ResponderIdentity {
@@ -364,22 +418,49 @@ pub struct DeviceObservation {
     identity: DeviceIdentityEvidence,
     connection: ConnectionIdentity,
     responder: ResponderIdentity,
-    responder_instance: ResponderInstanceIdentity,
+    responder_continuity: ResponderInstanceContinuity,
     transport: TransportIdentity,
     protocol: DeviceProtocol,
     evidence: Vec<CapabilityEvidence>,
 }
 
 impl DeviceObservation {
-    /// Creates one current observation. The Engine assesses its evidence during negotiation.
+    /// Creates a fresh observation with a legacy responder-marker argument.
+    ///
+    /// An empty marker becomes unknown continuity. New hosts can use
+    /// [`Self::new_with_responder_continuity`] to report that state directly.
     pub fn new(
         identity: DeviceIdentityEvidence,
         connection: ConnectionIdentity,
         responder: ResponderIdentity,
         transport: TransportIdentity,
         protocol: DeviceProtocol,
-        mut evidence: Vec<CapabilityEvidence>,
+        evidence: Vec<CapabilityEvidence>,
         responder_instance: ResponderInstanceIdentity,
+    ) -> Self {
+        Self::new_with_responder_continuity(
+            identity,
+            connection,
+            responder,
+            transport,
+            protocol,
+            evidence,
+            ResponderInstanceContinuity::known(responder_instance),
+        )
+    }
+
+    /// Creates a fresh observation with explicit responder continuity.
+    ///
+    /// An empty marker inside `Known` is normalized to `Unknown`. Capability
+    /// evidence belongs only to this observation.
+    pub fn new_with_responder_continuity(
+        identity: DeviceIdentityEvidence,
+        connection: ConnectionIdentity,
+        responder: ResponderIdentity,
+        transport: TransportIdentity,
+        protocol: DeviceProtocol,
+        mut evidence: Vec<CapabilityEvidence>,
+        responder_continuity: ResponderInstanceContinuity,
     ) -> Self {
         evidence.sort_unstable();
         evidence.dedup();
@@ -387,26 +468,83 @@ impl DeviceObservation {
             identity,
             connection,
             responder,
-            responder_instance,
+            responder_continuity: responder_continuity.normalized(),
             transport,
             protocol,
             evidence,
         }
     }
+
+    /// Returns whether this snapshot has a comparable responder-instance marker.
+    pub const fn responder_continuity(&self) -> ResponderContinuityState {
+        self.responder_continuity.state()
+    }
 }
 
 /// Host-owned source of current device observations.
 ///
-/// Every call must return a fresh, complete snapshot of the currently
-/// connected devices. Return a typed adapter error when current state cannot
-/// be established. Change the connection identity after every disconnect and
-/// reconnect, keep responder-instance identities stable for each current
-/// instance and change them after replacement or restart, and attach
-/// capability evidence only to the exact connection and responder instance
-/// that produced it.
+/// Every successful call returns a fresh, complete snapshot of current device
+/// state. Change connection identity after each disconnect and reconnect.
+/// Keep a known marker stable for the same observed responder instance and
+/// change it when a replacement or restart is detected. Report unknown when
+/// the host cannot establish continuity. These markers are cooperative local
+/// observations, not authenticated identities. Attach evidence to the exact
+/// connection and responder instance that produced it.
 pub trait DeviceDiscoveryHost {
     /// Performs one current discovery pass or returns a typed host failure.
     fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError>;
+
+    /// Performs discovery under one invocation's cancellation and deadline.
+    ///
+    /// Legacy hosts inherit a typed rejection and never fall back to `discover`.
+    fn discover_with_context(
+        &self,
+        _context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+        Err(DeviceAdapterError::DiscoveryFailed)
+    }
+}
+
+/// Per-invocation cancellation and monotonic deadline controls.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceDiscoveryContext<'a> {
+    cancellation: &'a CancellationHandle,
+    deadline: Instant,
+}
+
+impl<'a> DeviceDiscoveryContext<'a> {
+    /// Creates an invocation context from a shared cancellation handle and deadline.
+    pub const fn new(cancellation: &'a CancellationHandle, deadline: Instant) -> Self {
+        Self {
+            cancellation,
+            deadline,
+        }
+    }
+
+    /// Returns whether the caller requested cancellation.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation.is_cancelled()
+    }
+
+    /// Returns whether the invocation deadline has passed.
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Returns the absolute monotonic deadline for this invocation.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    fn check(&self) -> Result<(), DeviceDiscoveryError> {
+        if self.is_cancelled() || self.is_expired() {
+            Err(DeviceDiscoveryError::new(
+                DeviceDiscoveryErrorCode::Cancelled,
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// A discovery host failure that does not include untrusted diagnostic text.
@@ -424,7 +562,7 @@ pub enum DeviceAdapterError {
     PrerequisiteUnavailable,
     /// A capability probe could not complete.
     ProbeUnavailable,
-    /// Discovery was interrupted by the caller or host.
+    /// Discovery was interrupted by the caller, host, or invocation deadline.
     Cancelled,
 }
 
@@ -443,7 +581,7 @@ pub enum DeviceDiscoveryErrorCode {
     PrerequisiteUnavailable,
     /// A capability probe could not complete.
     ProbeUnavailable,
-    /// Discovery was interrupted.
+    /// Discovery was interrupted or its invocation deadline expired.
     Cancelled,
     /// The caller supplied a selector outside the accepted input format.
     InvalidSelector,
@@ -459,6 +597,8 @@ pub enum DeviceDiscoveryErrorCode {
     DeviceChanged,
     /// The responder identity changed after selection.
     ResponderChanged,
+    /// The current observation cannot establish responder-instance continuity.
+    ResponderContinuityUnknown,
     /// The transport instance changed after selection.
     TransportChanged,
     /// The protocol observation changed after selection.
@@ -489,6 +629,7 @@ impl DeviceDiscoveryErrorCode {
             Self::ConnectionChanged => "connection_changed",
             Self::DeviceChanged => "device_changed",
             Self::ResponderChanged => "responder_changed",
+            Self::ResponderContinuityUnknown => "responder_continuity_unknown",
             Self::TransportChanged => "transport_changed",
             Self::ProtocolChanged => "protocol_changed",
             Self::EvidenceChanged => "evidence_changed",
@@ -528,6 +669,9 @@ impl DeviceDiscoveryError {
                 "Check the platform driver, device connection, and responder prerequisites, then retry."
             }
             DeviceDiscoveryErrorCode::Cancelled => "Retry discovery when ready.",
+            DeviceDiscoveryErrorCode::ResponderContinuityUnknown => {
+                "Run fresh discovery. Plan bindings require known responder continuity."
+            }
             DeviceDiscoveryErrorCode::InvalidSelector
             | DeviceDiscoveryErrorCode::DeviceNotFound
             | DeviceDiscoveryErrorCode::AmbiguousIdentity => {
@@ -607,10 +751,16 @@ impl DeviceCapabilityAssessment {
 /// Negotiated assessments for the capabilities modeled by this Engine version.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CapabilityNegotiation {
+    responder_continuity: ResponderContinuityState,
     assessments: Vec<DeviceCapabilityAssessment>,
 }
 
 impl CapabilityNegotiation {
+    /// Returns responder continuity without exposing its opaque marker.
+    pub const fn responder_continuity(&self) -> ResponderContinuityState {
+        self.responder_continuity
+    }
+
     /// Returns the assessment for a modeled capability.
     pub fn capability(&self, capability: DeviceCapability) -> Option<&DeviceCapabilityAssessment> {
         self.assessments
@@ -629,6 +779,7 @@ impl CapabilityNegotiation {
 pub struct DeviceSummary {
     selector: Option<DeviceSelector>,
     identity: DeviceIdentityState,
+    responder_continuity: ResponderContinuityState,
     responder: ResponderIdentity,
     protocol: DeviceProtocol,
     transport: DeviceTransportKind,
@@ -644,6 +795,11 @@ impl DeviceSummary {
     /// Returns the identity evidence status.
     pub const fn identity_state(&self) -> DeviceIdentityState {
         self.identity
+    }
+
+    /// Returns whether this observation has a comparable responder marker.
+    pub const fn responder_continuity(&self) -> ResponderContinuityState {
+        self.responder_continuity
     }
 
     /// Returns the descriptive responder identity reported by the host.
@@ -672,6 +828,7 @@ impl DeviceSummary {
 pub struct DeviceInspection {
     selector: DeviceSelector,
     identity: DeviceIdentityState,
+    responder_continuity: ResponderContinuityState,
     responder: ResponderIdentity,
     protocol: DeviceProtocol,
     transport: DeviceTransportKind,
@@ -682,6 +839,11 @@ impl DeviceInspection {
     /// Returns the selected stable selector.
     pub fn selector(&self) -> &DeviceSelector {
         &self.selector
+    }
+
+    /// Returns whether this observation has a comparable responder marker.
+    pub const fn responder_continuity(&self) -> ResponderContinuityState {
+        self.responder_continuity
     }
 
     /// Returns the descriptive responder identity reported by the host.
@@ -777,6 +939,13 @@ impl DeviceDiscoveryHost for UnavailableDeviceDiscoveryHost {
     fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
         Err(DeviceAdapterError::AdapterUnavailable)
     }
+
+    fn discover_with_context(
+        &self,
+        _context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+        Err(DeviceAdapterError::AdapterUnavailable)
+    }
 }
 
 impl Engine {
@@ -785,35 +954,18 @@ impl Engine {
         &self,
         host: &dyn DeviceDiscoveryHost,
     ) -> Result<Vec<DeviceSummary>, DeviceDiscoveryError> {
-        let mut observations = host.discover().map_err(map_adapter_error)?;
-        observations.sort_unstable();
-        let mut selector_counts = std::collections::BTreeMap::new();
-        for observation in &observations {
-            if let Some(selector) = observation.identity.selector() {
-                *selector_counts.entry(selector.clone()).or_insert(0usize) += 1;
-            }
-        }
-        Ok(observations
-            .iter()
-            .map(|observation| {
-                let stable_selector = observation.identity.selector();
-                let is_ambiguous = stable_selector
-                    .and_then(|selector| selector_counts.get(selector))
-                    .is_some_and(|count| *count > 1);
-                DeviceSummary {
-                    selector: stable_selector.filter(|_| !is_ambiguous).cloned(),
-                    identity: if is_ambiguous {
-                        DeviceIdentityState::Ambiguous
-                    } else {
-                        observation.identity.state()
-                    },
-                    responder: observation.responder.clone(),
-                    protocol: observation.protocol,
-                    transport: observation.transport.kind(),
-                    capabilities: negotiate(observation),
-                }
-            })
-            .collect())
+        let observations = host.discover().map_err(map_adapter_error)?;
+        Ok(summarize_devices(observations))
+    }
+
+    /// Discovers devices using caller-owned cancellation and deadline controls.
+    pub fn discover_devices_with_context(
+        &self,
+        host: &dyn DeviceDiscoveryHost,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<Vec<DeviceSummary>, DeviceDiscoveryError> {
+        let observations = discover_with_context(host, context)?;
+        check_context_result(context, Ok(summarize_devices(observations)))
     }
 
     /// Inspects the uniquely resolved device with a stable selector.
@@ -826,6 +978,17 @@ impl Engine {
         Ok(inspection(selector.clone(), &observation))
     }
 
+    /// Inspects one uniquely resolved device under invocation controls.
+    pub fn inspect_device_with_context(
+        &self,
+        host: &dyn DeviceDiscoveryHost,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<DeviceInspection, DeviceDiscoveryError> {
+        let observation = resolve_observation_with_context(host, selector, context)?;
+        check_context_result(context, Ok(inspection(selector.clone(), &observation)))
+    }
+
     /// Negotiates all modeled capabilities for the uniquely resolved device.
     pub fn negotiate_capabilities(
         &self,
@@ -834,6 +997,17 @@ impl Engine {
     ) -> Result<CapabilityNegotiation, DeviceDiscoveryError> {
         let observation = resolve_observation(host, selector)?;
         Ok(negotiate(&observation))
+    }
+
+    /// Negotiates all modeled capabilities under invocation controls.
+    pub fn negotiate_capabilities_with_context(
+        &self,
+        host: &dyn DeviceDiscoveryHost,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<CapabilityNegotiation, DeviceDiscoveryError> {
+        let observation = resolve_observation_with_context(host, selector, context)?;
+        check_context_result(context, Ok(negotiate(&observation)))
     }
 
     /// Resolves an explicit selector without choosing a different device on failure.
@@ -848,6 +1022,24 @@ impl Engine {
             observation,
             selector: selector.clone(),
         })
+    }
+
+    /// Resolves one explicit selector under invocation controls.
+    pub fn select_device_with_context<'a>(
+        &self,
+        host: &'a dyn DeviceDiscoveryHost,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<DeviceSelection<'a>, DeviceDiscoveryError> {
+        let observation = resolve_observation_with_context(host, selector, context)?;
+        check_context_result(
+            context,
+            Ok(DeviceSelection {
+                host,
+                observation,
+                selector: selector.clone(),
+            }),
+        )
     }
 
     /// Binds a selection to its current connection and a qualified capability.
@@ -866,6 +1058,27 @@ impl Engine {
         })
     }
 
+    /// Creates a plan binding under invocation controls.
+    pub fn create_device_plan_binding_with_context<'a>(
+        &self,
+        selection: &DeviceSelection<'a>,
+        capability: DeviceCapability,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<DevicePlanBinding<'a>, DeviceDiscoveryError> {
+        let current =
+            resolve_observation_with_context(selection.host, &selection.selector, context)?;
+        let result =
+            check_observation_unchanged(&selection.observation, &current, capability).map(|()| {
+                DevicePlanBinding {
+                    host: selection.host,
+                    observation: current,
+                    selector: selection.selector.clone(),
+                    capability,
+                }
+            });
+        check_context_result(context, result)
+    }
+
     /// Rejects device, connection, responder, transport, protocol, or evidence changes.
     pub fn revalidate_device_plan(
         &self,
@@ -874,6 +1087,69 @@ impl Engine {
         let current = resolve_observation(binding.host, &binding.selector)?;
         check_observation_unchanged(&binding.observation, &current, binding.capability)
     }
+
+    /// Revalidates a plan binding under invocation controls.
+    pub fn revalidate_device_plan_with_context(
+        &self,
+        binding: &DevicePlanBinding<'_>,
+        context: &DeviceDiscoveryContext<'_>,
+    ) -> Result<(), DeviceDiscoveryError> {
+        let current = resolve_observation_with_context(binding.host, &binding.selector, context)?;
+        check_context_result(
+            context,
+            check_observation_unchanged(&binding.observation, &current, binding.capability),
+        )
+    }
+}
+
+fn summarize_devices(mut observations: Vec<DeviceObservation>) -> Vec<DeviceSummary> {
+    observations.sort_unstable();
+    let mut selector_counts = std::collections::BTreeMap::new();
+    for observation in &observations {
+        if let Some(selector) = observation.identity.selector() {
+            *selector_counts.entry(selector.clone()).or_insert(0usize) += 1;
+        }
+    }
+    observations
+        .iter()
+        .map(|observation| {
+            let stable_selector = observation.identity.selector();
+            let is_ambiguous = stable_selector
+                .and_then(|selector| selector_counts.get(selector))
+                .is_some_and(|count| *count > 1);
+            DeviceSummary {
+                selector: stable_selector.filter(|_| !is_ambiguous).cloned(),
+                identity: if is_ambiguous {
+                    DeviceIdentityState::Ambiguous
+                } else {
+                    observation.identity.state()
+                },
+                responder_continuity: observation.responder_continuity.state(),
+                responder: observation.responder.clone(),
+                protocol: observation.protocol,
+                transport: observation.transport.kind(),
+                capabilities: negotiate(observation),
+            }
+        })
+        .collect()
+}
+
+fn discover_with_context(
+    host: &dyn DeviceDiscoveryHost,
+    context: &DeviceDiscoveryContext<'_>,
+) -> Result<Vec<DeviceObservation>, DeviceDiscoveryError> {
+    context.check()?;
+    let result = host.discover_with_context(context);
+    context.check()?;
+    result.map_err(map_adapter_error)
+}
+
+fn check_context_result<T>(
+    context: &DeviceDiscoveryContext<'_>,
+    result: Result<T, DeviceDiscoveryError>,
+) -> Result<T, DeviceDiscoveryError> {
+    context.check()?;
+    result
 }
 
 fn map_adapter_error(error: DeviceAdapterError) -> DeviceDiscoveryError {
@@ -896,6 +1172,22 @@ fn resolve_observation(
     selector: &DeviceSelector,
 ) -> Result<DeviceObservation, DeviceDiscoveryError> {
     let observations = host.discover().map_err(map_adapter_error)?;
+    resolve_observation_from(&observations, selector)
+}
+
+fn resolve_observation_with_context(
+    host: &dyn DeviceDiscoveryHost,
+    selector: &DeviceSelector,
+    context: &DeviceDiscoveryContext<'_>,
+) -> Result<DeviceObservation, DeviceDiscoveryError> {
+    let observations = discover_with_context(host, context)?;
+    check_context_result(context, resolve_observation_from(&observations, selector))
+}
+
+fn resolve_observation_from(
+    observations: &[DeviceObservation],
+    selector: &DeviceSelector,
+) -> Result<DeviceObservation, DeviceDiscoveryError> {
     let mut matches = observations
         .iter()
         .filter(|observation| observation.identity.selector() == Some(selector));
@@ -916,6 +1208,7 @@ fn inspection(selector: DeviceSelector, observation: &DeviceObservation) -> Devi
     DeviceInspection {
         selector,
         identity: observation.identity.state(),
+        responder_continuity: observation.responder_continuity.state(),
         responder: observation.responder.clone(),
         protocol: observation.protocol,
         transport: observation.transport.kind(),
@@ -925,6 +1218,7 @@ fn inspection(selector: DeviceSelector, observation: &DeviceObservation) -> Devi
 
 fn negotiate(observation: &DeviceObservation) -> CapabilityNegotiation {
     CapabilityNegotiation {
+        responder_continuity: observation.responder_continuity.state(),
         assessments: DeviceCapability::ALL
             .into_iter()
             .map(|capability| assess_capability(observation, capability))
@@ -965,7 +1259,7 @@ fn assess_capability(
 
     let contradictory = (unsupported && !positive.is_empty())
         || (unavailable && (unsupported || !positive.is_empty()));
-    let (state, provenance) = if contradictory {
+    let (mut state, provenance) = if contradictory {
         (DeviceCapabilityState::Unknown, None)
     } else if !positive.is_empty() {
         if observation.protocol != DeviceProtocol::Mtp {
@@ -999,6 +1293,12 @@ fn assess_capability(
         (DeviceCapabilityState::Unknown, None)
     };
 
+    if observation.responder_continuity.state() == ResponderContinuityState::Unknown
+        && state == DeviceCapabilityState::Qualified
+    {
+        state = DeviceCapabilityState::Observed;
+    }
+
     DeviceCapabilityAssessment {
         capability,
         state,
@@ -1019,8 +1319,18 @@ fn check_observation_unchanged(
     if previous.connection != current.connection {
         return Err(DeviceDiscoveryError::new(Code::ConnectionChanged));
     }
-    if previous.responder_instance != current.responder_instance {
-        return Err(DeviceDiscoveryError::new(Code::ResponderChanged));
+    match (
+        &previous.responder_continuity,
+        &current.responder_continuity,
+    ) {
+        (
+            ResponderInstanceContinuity::Known(previous),
+            ResponderInstanceContinuity::Known(current),
+        ) if previous != current => {
+            return Err(DeviceDiscoveryError::new(Code::ResponderChanged));
+        }
+        (ResponderInstanceContinuity::Known(_), ResponderInstanceContinuity::Known(_)) => {}
+        _ => return Err(DeviceDiscoveryError::new(Code::ResponderContinuityUnknown)),
     }
     if previous.responder != current.responder {
         return Err(DeviceDiscoveryError::new(Code::ResponderChanged));
