@@ -38,6 +38,10 @@ pub enum ResourceKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LifecycleEvent {
     StageEntered(LifecycleStage),
+    AcquisitionReturned {
+        stage: LifecycleStage,
+        succeeded: bool,
+    },
     ResourceAcquired(ResourceKind),
     ResourceReleased(ResourceKind),
     InterfaceClaimed(u8),
@@ -47,6 +51,7 @@ pub enum LifecycleEvent {
         timeout: Duration,
     },
     TransferCancelRequested,
+    TransferCancellationReason(TransferCancelReason),
     TransferTimedOut,
     TransferPending,
     SettlementThresholdExceeded,
@@ -63,12 +68,25 @@ pub enum LifecycleEvent {
     DeadlineExpired,
     ConnectionDisconnected,
     SelectionAmbiguous,
+    InterfaceBusy,
+    CompetingInterfaceHolderActive,
     Contended,
     LeaseReleased,
     ReturnedContended,
+    ReturnedInterfaceBusy,
+    ReturnedDisconnected,
     ReturnedCancelled,
     ReturnedCompleted,
     ReturnedFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferCancelReason {
+    CallerCancellation,
+    Deadline,
+    Disconnect,
+    TransferTimeout,
+    ProviderPending,
 }
 
 #[derive(Clone, Default)]
@@ -103,7 +121,11 @@ pub struct LifecycleControl {
 }
 
 impl LifecycleControl {
-    fn new(trace: Trace, triggers: TriggerPlan) -> Self {
+    pub fn new(trace: Trace) -> Self {
+        Self::with_triggers(trace, TriggerPlan::default())
+    }
+
+    fn with_triggers(trace: Trace, triggers: TriggerPlan) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             now_ms: Arc::new(AtomicU64::new(0)),
@@ -131,7 +153,7 @@ impl LifecycleControl {
             .fetch_add(duration.as_millis() as u64, Ordering::AcqRel);
     }
 
-    fn expire(&self) {
+    pub fn expire_deadline(&self) {
         self.now_ms
             .store(INVOCATION_DEADLINE.as_millis() as u64, Ordering::Release);
         self.trace.push(LifecycleEvent::DeadlineExpired);
@@ -149,29 +171,25 @@ impl LifecycleControl {
             self.cancel();
         }
         if self.triggers.deadline_during == Some(stage) {
-            self.expire();
+            self.expire_deadline();
         }
     }
 
-    fn during_transfer(&self, stage: LifecycleStage) -> bool {
+    fn after_transfer_submission(&self, stage: LifecycleStage) {
         if self.triggers.cancel_during_transfer == Some(stage) {
             self.cancel();
-            return true;
         }
         if self.triggers.deadline_during_transfer == Some(stage) {
-            self.expire();
-            return true;
+            self.expire_deadline();
         }
-        false
     }
 
-    fn transfer_timeout(&self, stage: LifecycleStage) -> bool {
-        if self.triggers.timeout_transfer == Some(stage) {
-            self.advance(TRANSFER_TIMEOUT);
-            true
-        } else {
-            false
-        }
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn is_expired(&self) -> bool {
+        self.now() >= INVOCATION_DEADLINE
     }
 }
 
@@ -192,12 +210,12 @@ pub enum TransactionResult {
 enum SettlementMode {
     Immediate,
     AtThreshold,
-    Late,
-    Blocked(CompletionGate),
+    LateTerminal,
+    Blocked(LifecycleGate),
 }
 
 #[derive(Clone)]
-pub struct CompletionGate(Arc<(Mutex<GateState>, Condvar)>);
+pub struct LifecycleGate(Arc<(Mutex<GateState>, Condvar)>);
 
 #[derive(Default)]
 struct GateState {
@@ -205,7 +223,7 @@ struct GateState {
     released: bool,
 }
 
-impl CompletionGate {
+impl LifecycleGate {
     pub fn new() -> Self {
         Self(Arc::new((Mutex::new(GateState::default()), Condvar::new())))
     }
@@ -220,7 +238,7 @@ impl CompletionGate {
         }
     }
 
-    pub fn wait_until_pending(&self, timeout: Duration) -> bool {
+    pub fn wait_until_blocked(&self, timeout: Duration) -> bool {
         let (lock, changed) = &*self.0;
         let state = lock.lock().expect("completion gate poisoned");
         let (state, _) = changed
@@ -245,7 +263,12 @@ pub struct Scenario {
     responses: HashMap<LifecycleStage, TransactionResult>,
     container_sizes: HashMap<LifecycleStage, usize>,
     settlement: SettlementMode,
-    disconnect_after: Option<LifecycleStage>,
+    disconnect_during_transfer: Option<LifecycleStage>,
+    busy_interface: bool,
+    acquisition_gates: HashMap<LifecycleStage, LifecycleGate>,
+    submission_gates: HashMap<LifecycleStage, LifecycleGate>,
+    transfer_gates: HashMap<LifecycleStage, LifecycleGate>,
+    pending_transfers: HashSet<LifecycleStage>,
     cancel_close_transfer: bool,
 }
 
@@ -262,7 +285,12 @@ impl Default for Scenario {
             responses: HashMap::new(),
             container_sizes: HashMap::new(),
             settlement: SettlementMode::Immediate,
-            disconnect_after: None,
+            disconnect_during_transfer: None,
+            busy_interface: false,
+            acquisition_gates: HashMap::new(),
+            submission_gates: HashMap::new(),
+            transfer_gates: HashMap::new(),
+            pending_transfers: HashSet::new(),
             cancel_close_transfer: false,
         }
     }
@@ -286,16 +314,19 @@ impl Scenario {
 
     pub fn cancel_during_transfer(mut self, stage: LifecycleStage) -> Self {
         self.triggers.cancel_during_transfer = Some(stage);
+        self.pending_transfers.insert(stage);
         self
     }
 
     pub fn expire_during_transfer(mut self, stage: LifecycleStage) -> Self {
         self.triggers.deadline_during_transfer = Some(stage);
+        self.pending_transfers.insert(stage);
         self
     }
 
     pub fn timeout_transfer(mut self, stage: LifecycleStage) -> Self {
         self.triggers.timeout_transfer = Some(stage);
+        self.pending_transfers.insert(stage);
         self
     }
 
@@ -315,7 +346,7 @@ impl Scenario {
     }
 
     pub fn late_settlement(mut self) -> Self {
-        self.settlement = SettlementMode::Late;
+        self.settlement = SettlementMode::LateTerminal;
         self
     }
 
@@ -324,14 +355,55 @@ impl Scenario {
         self
     }
 
-    pub fn blocked_settlement(mut self, gate: CompletionGate) -> Self {
+    pub fn blocked_settlement(mut self, gate: LifecycleGate) -> Self {
         self.settlement = SettlementMode::Blocked(gate);
         self
     }
 
-    pub fn disconnect_after(mut self, stage: LifecycleStage) -> Self {
-        self.disconnect_after = Some(stage);
+    pub fn disconnect_during_transfer(mut self, stage: LifecycleStage) -> Self {
+        self.disconnect_during_transfer = Some(stage);
+        self.pending_transfers.insert(stage);
         self
+    }
+
+    pub fn busy_interface(mut self) -> Self {
+        self.busy_interface = true;
+        self
+    }
+
+    pub fn gate_acquisition(mut self, stage: LifecycleStage, gate: LifecycleGate) -> Self {
+        self.acquisition_gates.insert(stage, gate);
+        self
+    }
+
+    /// Pauses one operation before submission so a test can signal cancellation at that boundary.
+    pub fn gate_transfer_submission(mut self, stage: LifecycleStage, gate: LifecycleGate) -> Self {
+        self.submission_gates.insert(stage, gate);
+        self
+    }
+
+    pub fn gate_transfer(mut self, stage: LifecycleStage, gate: LifecycleGate) -> Self {
+        self.transfer_gates.insert(stage, gate);
+        self.pending_transfers.insert(stage);
+        self
+    }
+
+    fn wait_at_acquisition(&self, stage: LifecycleStage) {
+        if let Some(gate) = self.acquisition_gates.get(&stage) {
+            gate.wait_for_release();
+        }
+    }
+
+    fn wait_at_transfer_submission(&self, stage: LifecycleStage) {
+        if let Some(gate) = self.submission_gates.get(&stage) {
+            gate.wait_for_release();
+        }
+    }
+
+    fn wait_at_transfer(&self, stage: LifecycleStage) {
+        if let Some(gate) = self.transfer_gates.get(&stage) {
+            gate.wait_for_release();
+        }
     }
 
     pub fn cancel_close_transfer(mut self) -> Self {
@@ -355,15 +427,31 @@ struct FakeProvider {
     selected_connection: Option<Candidate>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClaimResult {
+    Claimed,
+    Busy,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SessionState {
+    NotOwned,
+    Owned,
+    Unknown,
+    Closed,
+}
+
 #[derive(Clone, Copy)]
 struct TransferWait {
     pending: bool,
     timed_out: bool,
+    disconnected: bool,
 }
 
 #[derive(Clone, Copy)]
 struct TransactionObservation {
-    response: TransactionResult,
+    response: Option<TransactionResult>,
     transfer_timed_out: bool,
 }
 
@@ -380,112 +468,140 @@ impl FakeProvider {
         }
     }
 
-    fn enumerate(&mut self, control: &LifecycleControl) -> Vec<Candidate> {
+    fn enumerate(&mut self) -> Vec<Candidate> {
         self.trace
             .push(LifecycleEvent::StageEntered(LifecycleStage::Enumerate));
-        control.after_stage(LifecycleStage::Enumerate);
-        if self.scenario.failed_stage == Some(LifecycleStage::Enumerate) {
-            return Vec::new();
-        }
-        self.scenario.candidates.clone()
+        self.scenario.wait_at_acquisition(LifecycleStage::Enumerate);
+        let succeeded = self.scenario.failed_stage != Some(LifecycleStage::Enumerate);
+        let candidates = if succeeded {
+            self.scenario.candidates.clone()
+        } else {
+            Vec::new()
+        };
+        self.trace.push(LifecycleEvent::AcquisitionReturned {
+            stage: LifecycleStage::Enumerate,
+            succeeded,
+        });
+        candidates
     }
 
-    fn open(&mut self, candidate: &Candidate, control: &LifecycleControl) -> bool {
+    fn open(&mut self, candidate: &Candidate) -> bool {
         self.trace
             .push(LifecycleEvent::StageEntered(LifecycleStage::Open));
-        control.after_stage(LifecycleStage::Open);
+        self.scenario.wait_at_acquisition(LifecycleStage::Open);
         if self.scenario.failed_stage == Some(LifecycleStage::Open) {
+            self.trace.push(LifecycleEvent::AcquisitionReturned {
+                stage: LifecycleStage::Open,
+                succeeded: false,
+            });
             return false;
         }
         self.selected_connection = Some(candidate.clone());
         self.trace
             .push(LifecycleEvent::ResourceAcquired(ResourceKind::Device));
+        self.trace.push(LifecycleEvent::AcquisitionReturned {
+            stage: LifecycleStage::Open,
+            succeeded: true,
+        });
         true
     }
 
-    fn claim(&mut self, control: &LifecycleControl) -> bool {
+    fn claim(&mut self) -> ClaimResult {
         self.trace
             .push(LifecycleEvent::StageEntered(LifecycleStage::Claim));
-        control.after_stage(LifecycleStage::Claim);
+        self.scenario.wait_at_acquisition(LifecycleStage::Claim);
+        if self.scenario.busy_interface {
+            self.trace.push(LifecycleEvent::InterfaceBusy);
+            self.trace
+                .push(LifecycleEvent::CompetingInterfaceHolderActive);
+            self.trace.push(LifecycleEvent::AcquisitionReturned {
+                stage: LifecycleStage::Claim,
+                succeeded: false,
+            });
+            return ClaimResult::Busy;
+        }
         if self.scenario.failed_stage == Some(LifecycleStage::Claim) {
-            return false;
+            self.trace.push(LifecycleEvent::AcquisitionReturned {
+                stage: LifecycleStage::Claim,
+                succeeded: false,
+            });
+            return ClaimResult::Failed;
         }
         self.trace.push(LifecycleEvent::InterfaceClaimed(3));
         self.trace
             .push(LifecycleEvent::ResourceAcquired(ResourceKind::Interface));
-        true
+        self.trace.push(LifecycleEvent::AcquisitionReturned {
+            stage: LifecycleStage::Claim,
+            succeeded: true,
+        });
+        ClaimResult::Claimed
     }
 
-    fn wait_for_transfer(
-        &mut self,
-        stage: LifecycleStage,
-        control: &LifecycleControl,
-        cleanup: bool,
-    ) -> TransferWait {
-        if !cleanup && control.during_transfer(stage) {
-            self.transfer_pending = true;
-            self.trace.push(LifecycleEvent::TransferPending);
-            return TransferWait {
-                pending: true,
-                timed_out: false,
-            };
+    fn wait_for_transfer(&mut self, stage: LifecycleStage, cleanup: bool) -> TransferWait {
+        self.scenario.wait_at_transfer(stage);
+        let disconnected = !cleanup && self.scenario.disconnect_during_transfer == Some(stage);
+        if disconnected {
+            self.connection_valid = false;
+            self.trace.push(LifecycleEvent::ConnectionDisconnected);
         }
-        if cleanup && stage == LifecycleStage::CloseSession && self.scenario.cancel_close_transfer {
-            self.transfer_pending = true;
+        let timed_out = self.scenario.triggers.timeout_transfer == Some(stage);
+        let pending = self.scenario.pending_transfers.contains(&stage)
+            || disconnected
+            || timed_out
+            || (cleanup
+                && stage == LifecycleStage::CloseSession
+                && self.scenario.cancel_close_transfer);
+        self.transfer_pending = pending;
+        if pending {
             self.trace.push(LifecycleEvent::TransferPending);
-            return TransferWait {
-                pending: true,
-                timed_out: false,
-            };
-        }
-        if control.transfer_timeout(stage) {
-            self.transfer_pending = true;
-            self.trace.push(LifecycleEvent::TransferPending);
-            return TransferWait {
-                pending: true,
-                timed_out: true,
-            };
         }
         TransferWait {
-            pending: false,
-            timed_out: false,
+            pending,
+            timed_out,
+            disconnected,
         }
     }
 
-    fn request_transfer_cancellation(&mut self) {
+    fn wait_before_transfer_submission(&self, stage: LifecycleStage) {
+        self.scenario.wait_at_transfer_submission(stage);
+    }
+
+    fn request_transfer_cancellation(&mut self, reason: TransferCancelReason) {
         self.trace.push(LifecycleEvent::TransferCancelRequested);
+        self.trace
+            .push(LifecycleEvent::TransferCancellationReason(reason));
         self.transfer_pending = true;
         self.transfer_cancelled = true;
     }
 
-    fn wait_for_terminal(&mut self, control: &LifecycleControl, stage: LifecycleStage) {
+    fn wait_for_terminal(&mut self, stage: LifecycleStage) -> Duration {
         self.settlement_calls += 1;
-        match &self.scenario.settlement {
-            SettlementMode::Immediate => {}
+        let (pending, elapsed) = match &self.scenario.settlement {
+            SettlementMode::Immediate => (false, Duration::ZERO),
             SettlementMode::AtThreshold if self.settlement_calls == 1 => {
-                control.advance(SETTLEMENT_OBSERVATION_THRESHOLD);
-                self.trace.push(LifecycleEvent::TransferPending);
-                self.transfer_pending = true;
-                return;
+                (true, SETTLEMENT_OBSERVATION_THRESHOLD)
             }
-            SettlementMode::AtThreshold => {}
-            SettlementMode::Late if self.settlement_calls == 1 => {
-                control.advance(SETTLEMENT_OBSERVATION_THRESHOLD + Duration::from_millis(1));
-                self.trace.push(LifecycleEvent::TransferPending);
-                self.transfer_pending = true;
-                return;
+            SettlementMode::AtThreshold => (false, Duration::ZERO),
+            SettlementMode::LateTerminal if self.settlement_calls == 1 => (
+                false,
+                SETTLEMENT_OBSERVATION_THRESHOLD + Duration::from_millis(1),
+            ),
+            SettlementMode::LateTerminal => (false, Duration::ZERO),
+            SettlementMode::Blocked(_gate) if self.settlement_calls == 1 => (
+                true,
+                SETTLEMENT_OBSERVATION_THRESHOLD + Duration::from_millis(1),
+            ),
+            SettlementMode::Blocked(gate) => {
+                gate.wait_for_release();
+                (false, Duration::ZERO)
             }
-            SettlementMode::Late => {}
-            SettlementMode::Blocked(_gate) if self.settlement_calls == 1 => {
-                control.advance(SETTLEMENT_OBSERVATION_THRESHOLD + Duration::from_millis(1));
-                self.trace.push(LifecycleEvent::TransferPending);
-                self.transfer_pending = true;
-                return;
-            }
-            SettlementMode::Blocked(gate) => gate.wait_for_release(),
+        };
+        if pending {
+            self.trace.push(LifecycleEvent::TransferPending);
         }
         let _ = stage;
-        self.transfer_pending = false;
+        self.transfer_pending = pending;
+        elapsed
     }
 
     fn transaction_result(&self, stage: LifecycleStage) -> TransactionResult {
@@ -496,15 +612,6 @@ impl FakeProvider {
             TransactionResult::Ambiguous
         } else {
             TransactionResult::Complete
-        }
-    }
-
-    fn after_transaction(&mut self, stage: LifecycleStage, control: &LifecycleControl) {
-        control.after_stage(stage);
-        if self.scenario.disconnect_after == Some(stage) {
-            self.connection_valid = false;
-            self.trace.push(LifecycleEvent::ConnectionDisconnected);
-            control.cancel();
         }
     }
 
@@ -551,8 +658,10 @@ impl LeaseCoordinator {
 pub enum LifecycleOutcome {
     Completed,
     Cancelled,
+    Disconnected,
     Failed,
     Contended,
+    InterfaceBusy,
 }
 
 pub struct LifecycleDriver {
@@ -577,7 +686,16 @@ impl LifecycleDriver {
     }
 
     pub fn run_observed(&self, scenario: Scenario, trace: Trace) -> LifecycleOutcome {
-        let control = LifecycleControl::new(trace.clone(), scenario.triggers.clone());
+        let control = LifecycleControl::with_triggers(trace.clone(), scenario.triggers.clone());
+        self.run_observed_with_control(scenario, trace, control)
+    }
+
+    pub fn run_observed_with_control(
+        &self,
+        scenario: Scenario,
+        trace: Trace,
+        control: LifecycleControl,
+    ) -> LifecycleOutcome {
         let selector = scenario.selector.clone();
         if !self.coordinator.try_acquire(&selector) {
             trace.push(LifecycleEvent::Contended);
@@ -595,9 +713,11 @@ impl LifecycleDriver {
         trace.push(LifecycleEvent::LeaseReleased);
         trace.push(match outcome {
             LifecycleOutcome::Cancelled => LifecycleEvent::ReturnedCancelled,
+            LifecycleOutcome::Disconnected => LifecycleEvent::ReturnedDisconnected,
             LifecycleOutcome::Completed => LifecycleEvent::ReturnedCompleted,
             LifecycleOutcome::Failed => LifecycleEvent::ReturnedFailed,
             LifecycleOutcome::Contended => LifecycleEvent::ReturnedContended,
+            LifecycleOutcome::InterfaceBusy => LifecycleEvent::ReturnedInterfaceBusy,
         });
         outcome
     }
@@ -612,7 +732,8 @@ impl LifecycleDriver {
         if control.before_stage(LifecycleStage::Enumerate) {
             return LifecycleOutcome::Cancelled;
         }
-        let candidates = provider.enumerate(control);
+        let candidates = provider.enumerate();
+        control.after_stage(LifecycleStage::Enumerate);
         if control.is_stopped() {
             return LifecycleOutcome::Cancelled;
         }
@@ -631,46 +752,53 @@ impl LifecycleDriver {
         if control.before_stage(LifecycleStage::Open) {
             return LifecycleOutcome::Cancelled;
         }
-        if !provider.open(&candidate, control) {
-            return LifecycleOutcome::Failed;
+        let opened = provider.open(&candidate);
+        control.after_stage(LifecycleStage::Open);
+        if opened {
+            *has_device = true;
         }
-        *has_device = true;
         if control.is_stopped() {
             return LifecycleOutcome::Cancelled;
+        }
+        if !opened {
+            return LifecycleOutcome::Failed;
         }
 
         if control.before_stage(LifecycleStage::Claim) {
             return LifecycleOutcome::Cancelled;
         }
-        if !provider.claim(control) {
-            return LifecycleOutcome::Failed;
+        let claim = provider.claim();
+        control.after_stage(LifecycleStage::Claim);
+        if claim == ClaimResult::Claimed {
+            *has_interface = true;
         }
-        *has_interface = true;
         if control.is_stopped() {
             return LifecycleOutcome::Cancelled;
         }
+        match claim {
+            ClaimResult::Claimed => {}
+            ClaimResult::Busy => return LifecycleOutcome::InterfaceBusy,
+            ClaimResult::Failed => return LifecycleOutcome::Failed,
+        }
 
-        let mut session_owned = false;
-        let remote_session_unknown = false;
+        let mut session_state = SessionState::NotOwned;
         let mut last_transaction_complete = false;
+        let mut outcome = LifecycleOutcome::Completed;
         for stage in [
-            LifecycleStage::OpenSession,
             LifecycleStage::DeviceInfo,
+            LifecycleStage::OpenSession,
             LifecycleStage::StorageIds,
             LifecycleStage::StorageInfo,
         ] {
             if control.before_stage(stage) {
-                self.settle_after_cancellation(
-                    provider,
-                    control,
-                    session_owned,
-                    remote_session_unknown,
-                    last_transaction_complete,
-                );
-                return LifecycleOutcome::Cancelled;
+                outcome = LifecycleOutcome::Cancelled;
+                break;
             }
             let observation = Self::transact(provider, control, stage, false);
-            let result = observation.response;
+            let Some(result) = observation.response else {
+                outcome = Self::outcome_after_stop(control, provider);
+                break;
+            };
             last_transaction_complete = result == TransactionResult::Complete;
             match result {
                 TransactionResult::Complete => {
@@ -678,7 +806,7 @@ impl LifecycleDriver {
                         .trace
                         .push(LifecycleEvent::TransactionComplete(stage));
                     if stage == LifecycleStage::OpenSession {
-                        session_owned = true;
+                        session_state = SessionState::Owned;
                         provider.trace.push(LifecycleEvent::SessionOwned);
                     }
                 }
@@ -686,25 +814,19 @@ impl LifecycleDriver {
                     provider
                         .trace
                         .push(LifecycleEvent::TransactionAmbiguous(stage));
-                    provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
-                    return if control.is_stopped() {
-                        LifecycleOutcome::Cancelled
-                    } else {
-                        LifecycleOutcome::Failed
-                    };
+                    Self::mark_session_unknown(provider, &mut session_state);
+                    outcome = Self::outcome_after_stop(control, provider);
+                    break;
                 }
                 TransactionResult::Failed => {
                     provider
                         .trace
                         .push(LifecycleEvent::TransactionFailed(stage));
-                    if session_owned {
-                        provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
+                    if session_state == SessionState::Owned {
+                        Self::mark_session_unknown(provider, &mut session_state);
                     }
-                    return if control.is_stopped() {
-                        LifecycleOutcome::Cancelled
-                    } else {
-                        LifecycleOutcome::Failed
-                    };
+                    outcome = Self::outcome_after_stop(control, provider);
+                    break;
                 }
             }
 
@@ -718,75 +840,157 @@ impl LifecycleDriver {
                 provider
                     .trace
                     .push(LifecycleEvent::ContainerDataRejected(size));
-                if session_owned && last_transaction_complete && provider.connection_valid {
-                    let close =
-                        Self::transact(provider, control, LifecycleStage::CloseSession, true);
-                    if close.response == TransactionResult::Complete {
-                        provider.trace.push(LifecycleEvent::SessionClosed);
-                    }
-                }
-                return LifecycleOutcome::Failed;
+                outcome = Self::outcome_after_stop(control, provider);
+                break;
             }
 
             if control.is_stopped() {
-                self.settle_after_cancellation(
-                    provider,
-                    control,
-                    session_owned,
-                    remote_session_unknown,
-                    last_transaction_complete,
-                );
-                return LifecycleOutcome::Cancelled;
-            }
-            if observation.transfer_timed_out {
-                self.settle_after_cancellation(
-                    provider,
-                    control,
-                    session_owned,
-                    remote_session_unknown,
-                    last_transaction_complete,
-                );
-                return LifecycleOutcome::Failed;
+                outcome = LifecycleOutcome::Cancelled;
+                break;
             }
             if !provider.connection_valid {
-                if session_owned {
-                    provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
+                if session_state == SessionState::Owned {
+                    Self::mark_session_unknown(provider, &mut session_state);
                 }
-                return LifecycleOutcome::Failed;
+                outcome = LifecycleOutcome::Disconnected;
+                break;
+            }
+            if observation.transfer_timed_out {
+                outcome = LifecycleOutcome::Failed;
+                break;
             }
         }
 
-        if control.before_stage(LifecycleStage::CloseSession) {
-            self.settle_after_cancellation(
-                provider,
-                control,
-                session_owned,
-                remote_session_unknown,
-                last_transaction_complete,
-            );
-            return LifecycleOutcome::Cancelled;
-        }
-        let close = Self::transact(provider, control, LifecycleStage::CloseSession, false);
-        match close.response {
-            TransactionResult::Complete => {
-                provider.trace.push(LifecycleEvent::SessionClosed);
-                if control.is_stopped() {
+        Self::finalize_session(
+            provider,
+            control,
+            &mut session_state,
+            last_transaction_complete,
+            outcome,
+        )
+    }
+
+    fn finalize_session(
+        provider: &mut FakeProvider,
+        control: &LifecycleControl,
+        session_state: &mut SessionState,
+        last_transaction_complete: bool,
+        mut outcome: LifecycleOutcome,
+    ) -> LifecycleOutcome {
+        if outcome == LifecycleOutcome::Completed {
+            if control.before_stage(LifecycleStage::CloseSession) {
+                outcome = LifecycleOutcome::Cancelled;
+            } else {
+                let Some(close) = Self::close_owned_session(
+                    provider,
+                    control,
+                    session_state,
+                    last_transaction_complete,
+                    false,
+                ) else {
+                    return LifecycleOutcome::Failed;
+                };
+                outcome = if control.is_stopped() {
                     LifecycleOutcome::Cancelled
-                } else if close.transfer_timed_out {
-                    LifecycleOutcome::Failed
-                } else {
+                } else if !provider.connection_valid {
+                    LifecycleOutcome::Disconnected
+                } else if close.response == Some(TransactionResult::Complete)
+                    && !close.transfer_timed_out
+                {
                     LifecycleOutcome::Completed
-                }
-            }
-            TransactionResult::Ambiguous | TransactionResult::Failed => {
-                provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
-                if control.is_stopped() {
-                    LifecycleOutcome::Cancelled
                 } else {
                     LifecycleOutcome::Failed
+                };
+                if close.response.is_none() && outcome == LifecycleOutcome::Cancelled {
+                    Self::close_owned_session(
+                        provider,
+                        control,
+                        session_state,
+                        last_transaction_complete,
+                        true,
+                    );
                 }
+                return outcome;
             }
         }
+
+        Self::close_owned_session(
+            provider,
+            control,
+            session_state,
+            last_transaction_complete,
+            true,
+        );
+        outcome
+    }
+
+    fn outcome_after_stop(control: &LifecycleControl, provider: &FakeProvider) -> LifecycleOutcome {
+        if control.is_stopped() {
+            LifecycleOutcome::Cancelled
+        } else if !provider.connection_valid {
+            LifecycleOutcome::Disconnected
+        } else {
+            LifecycleOutcome::Failed
+        }
+    }
+
+    fn mark_session_unknown(provider: &FakeProvider, session_state: &mut SessionState) {
+        if *session_state != SessionState::Unknown && *session_state != SessionState::Closed {
+            *session_state = SessionState::Unknown;
+            provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
+        }
+    }
+
+    fn close_owned_session(
+        provider: &mut FakeProvider,
+        control: &LifecycleControl,
+        session_state: &mut SessionState,
+        last_transaction_complete: bool,
+        cleanup_only: bool,
+    ) -> Option<TransactionObservation> {
+        if *session_state != SessionState::Owned {
+            return None;
+        }
+        if !last_transaction_complete || provider.transfer_pending || !provider.connection_valid {
+            Self::mark_session_unknown(provider, session_state);
+            return None;
+        }
+
+        let close = Self::transact(
+            provider,
+            control,
+            LifecycleStage::CloseSession,
+            cleanup_only,
+        );
+        let Some(response) = close.response else {
+            return Some(close);
+        };
+        match response {
+            TransactionResult::Complete => {
+                provider.trace.push(LifecycleEvent::TransactionComplete(
+                    LifecycleStage::CloseSession,
+                ));
+                if provider.connection_valid {
+                    *session_state = SessionState::Closed;
+                    provider.trace.push(LifecycleEvent::SessionClosed);
+                } else {
+                    Self::mark_session_unknown(provider, session_state);
+                }
+            }
+            TransactionResult::Ambiguous => {
+                provider.trace.push(LifecycleEvent::TransactionAmbiguous(
+                    LifecycleStage::CloseSession,
+                ));
+                Self::mark_session_unknown(provider, session_state);
+            }
+            TransactionResult::Failed => {
+                provider.trace.push(LifecycleEvent::TransactionFailed(
+                    LifecycleStage::CloseSession,
+                ));
+                Self::mark_session_unknown(provider, session_state);
+            }
+        }
+        Some(close)
     }
 
     fn transact(
@@ -796,6 +1000,13 @@ impl LifecycleDriver {
         cleanup: bool,
     ) -> TransactionObservation {
         if !cleanup {
+            provider.wait_before_transfer_submission(stage);
+            if control.is_stopped() {
+                return TransactionObservation {
+                    response: None,
+                    transfer_timed_out: false,
+                };
+            }
             provider.trace.push(LifecycleEvent::FunctionalWorkStarted);
         }
         provider.trace.push(LifecycleEvent::TransferSubmitted {
@@ -806,63 +1017,56 @@ impl LifecycleDriver {
         provider.settlement_calls = 0;
         provider.transfer_cancelled = false;
 
-        let wait = provider.wait_for_transfer(stage, control, cleanup);
+        if !cleanup {
+            control.after_transfer_submission(stage);
+        }
+        let wait = provider.wait_for_transfer(stage, cleanup);
+        if wait.timed_out {
+            control.advance(TRANSFER_TIMEOUT);
+            provider.trace.push(LifecycleEvent::TransferTimedOut);
+        }
         if wait.pending {
             let cancellation_started_at = control.now();
-            provider.request_transfer_cancellation();
+            let reason = if wait.disconnected {
+                TransferCancelReason::Disconnect
+            } else if wait.timed_out {
+                TransferCancelReason::TransferTimeout
+            } else if control.is_cancelled() {
+                TransferCancelReason::CallerCancellation
+            } else if control.is_expired() {
+                TransferCancelReason::Deadline
+            } else {
+                TransferCancelReason::ProviderPending
+            };
+            provider.request_transfer_cancellation(reason);
             let mut threshold_exceeded = false;
             loop {
-                provider.wait_for_terminal(control, stage);
+                let elapsed = provider.wait_for_terminal(stage);
+                control.advance(elapsed);
+                if !threshold_exceeded
+                    && control.now().saturating_sub(cancellation_started_at)
+                        > SETTLEMENT_OBSERVATION_THRESHOLD
+                {
+                    provider
+                        .trace
+                        .push(LifecycleEvent::SettlementThresholdExceeded);
+                    provider.trace.push(LifecycleEvent::QualificationFailed);
+                    threshold_exceeded = true;
+                }
                 if provider.transfer_pending {
-                    if !threshold_exceeded
-                        && control.now().saturating_sub(cancellation_started_at)
-                            > SETTLEMENT_OBSERVATION_THRESHOLD
-                    {
-                        provider
-                            .trace
-                            .push(LifecycleEvent::SettlementThresholdExceeded);
-                        provider.trace.push(LifecycleEvent::QualificationFailed);
-                        threshold_exceeded = true;
-                    }
                     continue;
                 }
                 break;
             }
         }
         provider.trace.push(LifecycleEvent::TransferTerminal(stage));
-        if wait.timed_out {
-            provider.trace.push(LifecycleEvent::TransferTimedOut);
-        }
         let result = provider.transaction_result(stage);
-        provider.after_transaction(stage, control);
-        TransactionObservation {
-            response: result,
-            transfer_timed_out: wait.timed_out,
+        if !cleanup {
+            control.after_stage(stage);
         }
-    }
-
-    fn settle_after_cancellation(
-        &self,
-        provider: &mut FakeProvider,
-        control: &LifecycleControl,
-        session_owned: bool,
-        remote_session_unknown: bool,
-        last_transaction_complete: bool,
-    ) {
-        if session_owned
-            && !remote_session_unknown
-            && last_transaction_complete
-            && !provider.transfer_pending
-            && provider.connection_valid
-        {
-            let result = Self::transact(provider, control, LifecycleStage::CloseSession, true);
-            if result.response == TransactionResult::Complete {
-                provider.trace.push(LifecycleEvent::SessionClosed);
-            } else {
-                provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
-            }
-        } else if session_owned && !remote_session_unknown {
-            provider.trace.push(LifecycleEvent::RemoteSessionUnknown);
+        TransactionObservation {
+            response: Some(result),
+            transfer_timed_out: wait.timed_out,
         }
     }
 }
