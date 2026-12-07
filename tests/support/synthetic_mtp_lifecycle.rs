@@ -86,7 +86,6 @@ pub enum TransferCancelReason {
     Deadline,
     Disconnect,
     TransferTimeout,
-    ProviderPending,
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +108,8 @@ struct TriggerPlan {
     deadline_during: Option<LifecycleStage>,
     cancel_during_transfer: Option<LifecycleStage>,
     deadline_during_transfer: Option<LifecycleStage>,
+    cancel_after_pending: Option<(LifecycleStage, usize)>,
+    deadline_after_pending: Option<(LifecycleStage, usize)>,
     timeout_transfer: Option<LifecycleStage>,
 }
 
@@ -180,6 +181,15 @@ impl LifecycleControl {
             self.cancel();
         }
         if self.triggers.deadline_during_transfer == Some(stage) {
+            self.expire_deadline();
+        }
+    }
+
+    fn after_pending_observation(&self, stage: LifecycleStage, observation: usize) {
+        if self.triggers.cancel_after_pending == Some((stage, observation)) {
+            self.cancel();
+        }
+        if self.triggers.deadline_after_pending == Some((stage, observation)) {
             self.expire_deadline();
         }
     }
@@ -269,7 +279,7 @@ pub struct Scenario {
     submission_gates: HashMap<LifecycleStage, LifecycleGate>,
     transfer_gates: HashMap<LifecycleStage, LifecycleGate>,
     pending_transfers: HashSet<LifecycleStage>,
-    cancel_close_transfer: bool,
+    pending_observations: HashMap<LifecycleStage, usize>,
 }
 
 impl Default for Scenario {
@@ -291,7 +301,7 @@ impl Default for Scenario {
             submission_gates: HashMap::new(),
             transfer_gates: HashMap::new(),
             pending_transfers: HashSet::new(),
-            cancel_close_transfer: false,
+            pending_observations: HashMap::new(),
         }
     }
 }
@@ -318,15 +328,43 @@ impl Scenario {
         self
     }
 
+    /// Signals caller cancellation after the selected transfer reaches the configured
+    /// number of pending polls.
+    pub fn cancel_after_pending_observations(
+        mut self,
+        stage: LifecycleStage,
+        observations: usize,
+    ) -> Self {
+        self.triggers.cancel_after_pending = Some((stage, observations));
+        self
+    }
+
     pub fn expire_during_transfer(mut self, stage: LifecycleStage) -> Self {
         self.triggers.deadline_during_transfer = Some(stage);
         self.pending_transfers.insert(stage);
         self
     }
 
+    /// Expires the invocation deadline after the selected transfer reaches the
+    /// configured number of pending polls.
+    pub fn expire_after_pending_observations(
+        mut self,
+        stage: LifecycleStage,
+        observations: usize,
+    ) -> Self {
+        self.triggers.deadline_after_pending = Some((stage, observations));
+        self
+    }
+
     pub fn timeout_transfer(mut self, stage: LifecycleStage) -> Self {
         self.triggers.timeout_transfer = Some(stage);
         self.pending_transfers.insert(stage);
+        self
+    }
+
+    /// Configures how many pending polls the fake provider returns before its next result.
+    pub fn pending_observations(mut self, stage: LifecycleStage, observations: usize) -> Self {
+        self.pending_observations.insert(stage, observations);
         self
     }
 
@@ -406,11 +444,6 @@ impl Scenario {
         }
     }
 
-    pub fn cancel_close_transfer(mut self) -> Self {
-        self.cancel_close_transfer = true;
-        self
-    }
-
     pub fn candidates(mut self, candidates: Vec<Candidate>) -> Self {
         self.candidates = candidates;
         self
@@ -422,6 +455,7 @@ struct FakeProvider {
     trace: Trace,
     connection_valid: bool,
     transfer_pending: bool,
+    transfer_observations: HashMap<LifecycleStage, usize>,
     settlement_calls: usize,
     transfer_cancelled: bool,
     selected_connection: Option<Candidate>,
@@ -447,6 +481,7 @@ struct TransferWait {
     pending: bool,
     timed_out: bool,
     disconnected: bool,
+    observation: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -462,6 +497,7 @@ impl FakeProvider {
             trace,
             connection_valid: true,
             transfer_pending: false,
+            transfer_observations: HashMap::new(),
             settlement_calls: 0,
             transfer_cancelled: false,
             selected_connection: None,
@@ -539,18 +575,25 @@ impl FakeProvider {
 
     fn wait_for_transfer(&mut self, stage: LifecycleStage, cleanup: bool) -> TransferWait {
         self.scenario.wait_at_transfer(stage);
+        let observation = self.transfer_observations.entry(stage).or_default();
+        *observation += 1;
+        let observation = *observation;
         let disconnected = !cleanup && self.scenario.disconnect_during_transfer == Some(stage);
         if disconnected {
             self.connection_valid = false;
             self.trace.push(LifecycleEvent::ConnectionDisconnected);
         }
-        let timed_out = self.scenario.triggers.timeout_transfer == Some(stage);
-        let pending = self.scenario.pending_transfers.contains(&stage)
-            || disconnected
-            || timed_out
-            || (cleanup
-                && stage == LifecycleStage::CloseSession
-                && self.scenario.cancel_close_transfer);
+        let ordinary_pending_observations = self
+            .scenario
+            .pending_observations
+            .get(&stage)
+            .copied()
+            .unwrap_or_default();
+        let ordinary_pending = observation <= ordinary_pending_observations;
+        let timed_out = self.scenario.triggers.timeout_transfer == Some(stage)
+            && observation > ordinary_pending_observations;
+        let scripted_pending = self.scenario.pending_transfers.contains(&stage) && observation == 1;
+        let pending = ordinary_pending || scripted_pending || disconnected || timed_out;
         self.transfer_pending = pending;
         if pending {
             self.trace.push(LifecycleEvent::TransferPending);
@@ -559,6 +602,7 @@ impl FakeProvider {
             pending,
             timed_out,
             disconnected,
+            observation,
         }
     }
 
@@ -1020,24 +1064,37 @@ impl LifecycleDriver {
         if !cleanup {
             control.after_transfer_submission(stage);
         }
-        let wait = provider.wait_for_transfer(stage, cleanup);
-        if wait.timed_out {
-            control.advance(TRANSFER_TIMEOUT);
-            provider.trace.push(LifecycleEvent::TransferTimedOut);
-        }
-        if wait.pending {
-            let cancellation_started_at = control.now();
+        let mut transfer_timed_out = false;
+        loop {
+            let wait = provider.wait_for_transfer(stage, cleanup);
+            if wait.timed_out {
+                control.advance(TRANSFER_TIMEOUT);
+                provider.trace.push(LifecycleEvent::TransferTimedOut);
+                transfer_timed_out = true;
+            }
+            if !cleanup && wait.pending {
+                control.after_pending_observation(stage, wait.observation);
+            }
+            if !wait.pending {
+                break;
+            }
+
             let reason = if wait.disconnected {
-                TransferCancelReason::Disconnect
+                Some(TransferCancelReason::Disconnect)
             } else if wait.timed_out {
-                TransferCancelReason::TransferTimeout
-            } else if control.is_cancelled() {
-                TransferCancelReason::CallerCancellation
-            } else if control.is_expired() {
-                TransferCancelReason::Deadline
+                Some(TransferCancelReason::TransferTimeout)
+            } else if !cleanup && control.is_cancelled() {
+                Some(TransferCancelReason::CallerCancellation)
+            } else if !cleanup && control.is_expired() {
+                Some(TransferCancelReason::Deadline)
             } else {
-                TransferCancelReason::ProviderPending
+                None
             };
+            let Some(reason) = reason else {
+                continue;
+            };
+
+            let cancellation_started_at = control.now();
             provider.request_transfer_cancellation(reason);
             let mut threshold_exceeded = false;
             loop {
@@ -1058,6 +1115,7 @@ impl LifecycleDriver {
                 }
                 break;
             }
+            break;
         }
         provider.trace.push(LifecycleEvent::TransferTerminal(stage));
         let result = provider.transaction_result(stage);
@@ -1066,7 +1124,7 @@ impl LifecycleDriver {
         }
         TransactionObservation {
             response: Some(result),
-            transfer_timed_out: wait.timed_out,
+            transfer_timed_out,
         }
     }
 }

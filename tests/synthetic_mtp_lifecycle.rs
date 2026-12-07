@@ -451,11 +451,22 @@ fn deadline_during_discovery_prevents_opening_a_device() {
 
 #[test]
 fn deadline_during_transfer_settles_and_keeps_remote_state_unknown() {
-    let (outcome, events) =
-        run(Scenario::default().expire_during_transfer(LifecycleStage::DeviceInfo));
+    let (outcome, events) = run(Scenario::default()
+        .pending_observations(LifecycleStage::DeviceInfo, 2)
+        .expire_after_pending_observations(LifecycleStage::DeviceInfo, 2));
 
     assert_eq!(outcome, LifecycleOutcome::Cancelled);
     assert!(events.contains(&LifecycleEvent::TransferCancelRequested));
+    assert!(events.contains(&LifecycleEvent::TransferCancellationReason(
+        TransferCancelReason::Deadline
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == LifecycleEvent::TransferPending)
+            .count(),
+        2
+    );
     let terminal = position(
         &events,
         LifecycleEvent::TransferTerminal(LifecycleStage::DeviceInfo),
@@ -472,11 +483,23 @@ fn deadline_during_transfer_settles_and_keeps_remote_state_unknown() {
 
 #[test]
 fn transfer_timeout_is_bounded_and_does_not_start_more_functional_work() {
-    let (outcome, events) = run(Scenario::default().timeout_transfer(LifecycleStage::DeviceInfo));
+    let (outcome, events) = run(Scenario::default()
+        .pending_observations(LifecycleStage::DeviceInfo, 2)
+        .timeout_transfer(LifecycleStage::DeviceInfo));
 
     assert_eq!(outcome, LifecycleOutcome::Failed);
     assert!(events.contains(&LifecycleEvent::TransferTimedOut));
     assert!(events.contains(&LifecycleEvent::TransferCancelRequested));
+    assert!(events.contains(&LifecycleEvent::TransferCancellationReason(
+        TransferCancelReason::TransferTimeout
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == LifecycleEvent::TransferPending)
+            .count(),
+        3
+    );
     assert!(events.contains(&LifecycleEvent::TransactionAmbiguous(
         LifecycleStage::DeviceInfo
     )));
@@ -492,6 +515,52 @@ fn transfer_timeout_is_bounded_and_does_not_start_more_functional_work() {
         LifecycleEvent::ResourceReleased(ResourceKind::Device),
     );
     assert!(terminal < device_release);
+}
+
+#[test]
+fn ordinary_pending_transfer_waits_for_successful_terminal_completion() {
+    let (outcome, events) =
+        run(Scenario::default().pending_observations(LifecycleStage::DeviceInfo, 2));
+
+    assert_eq!(outcome, LifecycleOutcome::Completed);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == LifecycleEvent::TransferPending)
+            .count(),
+        2
+    );
+    assert!(!events.contains(&LifecycleEvent::TransferCancelRequested));
+    assert!(events.contains(&LifecycleEvent::TransactionComplete(
+        LifecycleStage::DeviceInfo
+    )));
+}
+
+#[test]
+fn caller_cancellation_after_multiple_pending_observations_settles_transfer() {
+    let (outcome, events) = run(Scenario::default()
+        .pending_observations(LifecycleStage::DeviceInfo, 4)
+        .cancel_after_pending_observations(LifecycleStage::DeviceInfo, 3));
+
+    assert_eq!(outcome, LifecycleOutcome::Cancelled);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == LifecycleEvent::TransferPending)
+            .count(),
+        3
+    );
+    assert!(events.contains(&LifecycleEvent::TransferCancellationReason(
+        TransferCancelReason::CallerCancellation
+    )));
+    let signalled = position(&events, LifecycleEvent::CancellationSignalled);
+    let terminal = position(
+        &events,
+        LifecycleEvent::TransferTerminal(LifecycleStage::DeviceInfo),
+    );
+    assert!(signalled < terminal);
+    assert_eq!(transfer_count(&events, LifecycleStage::StorageIds), 0);
+    assert_cancel_return_follows_release(&events);
 }
 
 #[test]
@@ -934,11 +1003,15 @@ fn expired_functional_deadline_does_not_block_authorized_cleanup_close() {
 fn cleanup_close_transfer_timeout_is_applied_and_settled_once() {
     let (outcome, events) = run(Scenario::default()
         .cancel_before(LifecycleStage::StorageIds)
+        .pending_observations(LifecycleStage::CloseSession, 2)
         .timeout_transfer(LifecycleStage::CloseSession));
 
     assert_eq!(outcome, LifecycleOutcome::Cancelled);
     assert_eq!(transfer_count(&events, LifecycleStage::CloseSession), 1);
     assert!(events.contains(&LifecycleEvent::TransferTimedOut));
+    assert!(events.contains(&LifecycleEvent::TransferCancellationReason(
+        TransferCancelReason::TransferTimeout
+    )));
     assert!(events.contains(&LifecycleEvent::TransferTerminal(
         LifecycleStage::CloseSession
     )));
@@ -964,19 +1037,26 @@ fn failed_cleanup_close_is_not_retried_and_remote_state_stays_unknown() {
 }
 
 #[test]
-fn cancelled_cleanup_close_is_settled_once_without_claiming_remote_closure() {
+fn cleanup_close_waits_for_terminal_after_invocation_cancellation() {
     let (outcome, events) = run(Scenario::default()
         .cancel_before(LifecycleStage::StorageIds)
-        .cancel_close_transfer());
+        .pending_observations(LifecycleStage::CloseSession, 2));
 
     assert_eq!(outcome, LifecycleOutcome::Cancelled);
     assert_eq!(transfer_count(&events, LifecycleStage::CloseSession), 1);
-    assert!(events.contains(&LifecycleEvent::TransferCancelRequested));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| **event == LifecycleEvent::TransferPending)
+            .count(),
+        2
+    );
+    assert!(!events.contains(&LifecycleEvent::TransferCancelRequested));
     assert!(events.contains(&LifecycleEvent::TransferTerminal(
         LifecycleStage::CloseSession
     )));
-    assert!(events.contains(&LifecycleEvent::RemoteSessionUnknown));
-    assert!(!events.contains(&LifecycleEvent::SessionClosed));
+    assert!(events.contains(&LifecycleEvent::SessionClosed));
+    assert!(!events.contains(&LifecycleEvent::RemoteSessionUnknown));
     assert_cancel_return_follows_release(&events);
 }
 
