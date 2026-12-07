@@ -1,0 +1,15 @@
+[package]
+name = "nusb-mtp-qualification"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Isolated read-only nusb MTP qualification instrument"
+license = "MIT"
+
+[dependencies]
+ctrlc = { version = "=3.5.3", features = ["termination"] }
+nusb = "=0.2.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "=0.2.191"
