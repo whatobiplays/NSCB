@@ -221,6 +221,9 @@ where
                 return Err(failure(TransferFailureCause::Disconnected, None, true));
             }
             if completion.status == TransferStatus::Completed {
+                if after_wait.saturating_sub(started_at) >= transfer_timeout {
+                    return Err(failure(TransferFailureCause::TransferTimeout, None, true));
+                }
                 return Ok(TransferReceipt {
                     bytes: completion.bytes,
                 });

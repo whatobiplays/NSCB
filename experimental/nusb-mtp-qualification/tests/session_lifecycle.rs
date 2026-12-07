@@ -36,6 +36,7 @@ struct FakeChannel {
     cancel_after_open_response: Option<CancellationToken>,
     cancel_after_close_response: Option<CancellationToken>,
     cancel_on_connection_check: Option<CancellationToken>,
+    advance_on_open_response: Option<(ManualClock, Duration)>,
     advance_on_close_response: Option<(ManualClock, Duration)>,
     connection_checks: usize,
 }
@@ -50,6 +51,7 @@ impl FakeChannel {
             cancel_after_open_response: None,
             cancel_after_close_response: None,
             cancel_on_connection_check: None,
+            advance_on_open_response: None,
             advance_on_close_response: None,
             connection_checks: 0,
         }
@@ -89,6 +91,9 @@ impl MtpIo for FakeChannel {
         if result.is_ok() && self.last_operation == Some(OP_OPEN_SESSION) {
             if let Some(cancellation) = self.cancel_after_open_response.take() {
                 cancellation.cancel();
+            }
+            if let Some((clock, target)) = self.advance_on_open_response.take() {
+                clock.set(target);
             }
         }
         if result.is_ok() && self.last_operation == Some(OP_CLOSE_SESSION) {
@@ -210,6 +215,35 @@ fn cancellation_after_positive_open_closes_once_before_returning() {
     .unwrap_err();
 
     assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
+    assert_eq!(failure.session_state, SessionState::Closed);
+    assert_eq!(failure.transaction_state, TransactionState::Complete);
+    assert!(failure.close_attempted);
+    assert_eq!(
+        channel.command_operations(),
+        [OP_GET_DEVICE_INFO, OP_OPEN_SESSION, OP_CLOSE_SESSION]
+    );
+}
+
+#[test]
+fn deadline_after_positive_open_preserves_ownership_for_cleanup() {
+    let clock = ManualClock::default();
+    let mut channel = FakeChannel::new([
+        Ok(data(OP_GET_DEVICE_INFO, 0, &device_info_payload())),
+        Ok(response(OP_GET_DEVICE_INFO, 0, RESPONSE_OK)),
+        Ok(response(OP_OPEN_SESSION, 0, RESPONSE_OK)),
+        Ok(response(OP_CLOSE_SESSION, 1, RESPONSE_OK)),
+    ]);
+    channel.advance_on_open_response = Some((clock.clone(), Duration::from_secs(2)));
+
+    let failure = execute_probe(
+        &mut channel,
+        &profile(),
+        &InvocationContext::new(Duration::from_secs(2), CancellationToken::default()),
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.kind, ProbeFailureKind::InvocationDeadline);
     assert_eq!(failure.session_state, SessionState::Closed);
     assert_eq!(failure.transaction_state, TransactionState::Complete);
     assert!(failure.close_attempted);

@@ -397,6 +397,61 @@ fn terminal_response_racing_cancellation_is_preserved_without_cancel_request() {
 }
 
 #[test]
+fn terminal_response_racing_invocation_deadline_is_preserved() {
+    let clock = FakeClock::default();
+    let mut queue = FakeQueue::new(
+        clock.clone(),
+        [Step::Complete {
+            after: Duration::from_millis(20),
+            status: TransferStatus::Completed,
+            bytes: vec![7],
+            allow_wait_overrun: true,
+        }],
+    );
+
+    let receipt = execute_transfer(
+        &mut queue,
+        &clock,
+        &context(Duration::from_millis(10), CancellationToken::default()),
+        TransferRequest::In(64),
+        Duration::from_secs(5),
+        ExecutionMode::Functional,
+    )
+    .unwrap();
+
+    assert_eq!(receipt.bytes, [7]);
+    assert_eq!(queue.cancel_count, 0);
+}
+
+#[test]
+fn late_terminal_success_does_not_override_transfer_timeout() {
+    let clock = FakeClock::default();
+    let mut queue = FakeQueue::new(
+        clock.clone(),
+        [Step::Complete {
+            after: Duration::from_millis(5_100),
+            status: TransferStatus::Completed,
+            bytes: vec![7],
+            allow_wait_overrun: true,
+        }],
+    );
+
+    let failure = execute_transfer(
+        &mut queue,
+        &clock,
+        &context(Duration::from_secs(60), CancellationToken::default()),
+        TransferRequest::In(64),
+        Duration::from_secs(5),
+        ExecutionMode::Functional,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.cause, TransferFailureCause::TransferTimeout);
+    assert_eq!(queue.pending(), 0);
+    assert_eq!(queue.cancel_count, 0);
+}
+
+#[test]
 fn cancelled_completion_racing_signal_does_not_claim_a_cancel_request() {
     let clock = FakeClock::default();
     let cancellation = CancellationToken::default();

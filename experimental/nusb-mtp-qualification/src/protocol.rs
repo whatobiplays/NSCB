@@ -1,25 +1,42 @@
 use std::collections::HashSet;
 
+/// Number of bytes in an MTP container header.
 pub const CONTAINER_HEADER_LEN: usize = 12;
+/// Largest data payload accepted in one MTP container.
 pub const MAX_CONTAINER_DATA_BYTES: usize = 1024 * 1024;
+/// Largest total amount of dataset bytes charged to one probe.
 pub const MAX_AGGREGATE_DATA_BYTES: usize = 2 * 1024 * 1024;
+/// Largest number of 32-bit parameters accepted in a command or response.
 pub const MAX_PARAMETER_COUNT: usize = 5;
+/// Largest number of entries accepted in a nested MTP array.
 pub const MAX_ARRAY_ITEMS: usize = 256;
+/// Largest number of storage identifiers accepted from the device.
 pub const MAX_STORAGE_COUNT: usize = 16;
+/// Reserved MTP transaction ID that cannot identify a valid request.
 pub const TRANSACTION_ID_INVALID: u32 = u32::MAX;
+/// MTP response code for successful command completion.
 pub const RESPONSE_OK: u16 = 0x2001;
 
+/// MTP operation code for `GetDeviceInfo`.
 pub const OP_GET_DEVICE_INFO: u16 = 0x1001;
+/// MTP operation code for `OpenSession`.
 pub const OP_OPEN_SESSION: u16 = 0x1002;
+/// MTP operation code for `CloseSession`.
 pub const OP_CLOSE_SESSION: u16 = 0x1003;
+/// MTP operation code for `GetStorageIDs`.
 pub const OP_GET_STORAGE_IDS: u16 = 0x1004;
+/// MTP operation code for `GetStorageInfo`.
 pub const OP_GET_STORAGE_INFO: u16 = 0x1005;
 
+/// Role of a container in an MTP transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
 pub enum ContainerType {
+    /// A host request that starts an operation.
     Command = 1,
+    /// Dataset bytes returned for an operation.
     Data = 2,
+    /// The device's operation-completion status and optional parameters.
     Response = 3,
 }
 
@@ -36,36 +53,60 @@ impl TryFrom<u16> for ContainerType {
     }
 }
 
+/// A validated MTP container whose payload borrows from the input buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Container<'a> {
+    /// The command, data, or response role.
     pub container_type: ContainerType,
+    /// Operation code for command or data containers, response code for responses.
     pub code: u16,
+    /// Transaction this container belongs to.
     pub transaction_id: u32,
+    /// Bytes after the fixed-size container header.
     pub payload: &'a [u8],
 }
 
+/// Fields decoded from an MTP response container.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Response {
+    /// Device response code, such as [`RESPONSE_OK`].
     pub code: u16,
+    /// Response parameters in wire order.
     pub parameters: Vec<u32>,
 }
 
+/// Why an MTP container or dataset failed validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProtocolError {
+    /// The input ended before a required field or container was complete.
     Truncated,
+    /// A declared length or field boundary is invalid.
     InvalidLength,
+    /// A payload exceeds the one-container data limit.
     ContainerTooLarge,
+    /// The container type is not one of the defined MTP types.
     InvalidContainerType,
+    /// The reserved transaction ID was used.
     InvalidTransactionId,
+    /// A command or response has too many parameters.
     TooManyParameters,
+    /// A container has the wrong role for the current transaction phase.
     UnexpectedContainerType,
+    /// The operation code does not match the request.
     OperationMismatch,
+    /// The transaction ID does not match the outstanding request.
     TransactionMismatch,
+    /// The device returned an operation failure code.
     DeviceRejected(u16),
+    /// A successful response contains parameters the instrument does not accept.
     InvalidResponseParameters,
+    /// A dataset contains invalid or duplicate fields.
     InvalidDataset,
+    /// A nested dataset array exceeds its item limit.
     TooManyArrayItems,
+    /// The storage list exceeds its item limit.
     TooManyStorageIds,
+    /// Parsing would exceed the aggregate dataset budget.
     AggregateLimitExceeded,
 }
 
@@ -95,6 +136,12 @@ pub fn encode_command(
     encode_container(ContainerType::Command, operation, transaction_id, &payload)
 }
 
+/// Encodes a container header and payload using the MTP little-endian wire format.
+///
+/// # Errors
+///
+/// Returns an error for the reserved transaction ID, an oversized payload, or a length that
+/// cannot be represented in the container header.
 pub fn encode_container(
     container_type: ContainerType,
     code: u16,
@@ -121,6 +168,12 @@ pub fn encode_container(
     Ok(bytes)
 }
 
+/// Validates and decodes one complete MTP container without copying its payload.
+///
+/// # Errors
+///
+/// Returns an error when the header, declared length, container type, or transaction ID is
+/// invalid, or when the input does not contain exactly one complete container.
 pub fn decode_container(bytes: &[u8]) -> Result<Container<'_>, ProtocolError> {
     let declared_len = decode_container_length(bytes)?;
     if declared_len != bytes.len() {
@@ -158,6 +211,13 @@ pub fn decode_container_length(header: &[u8]) -> Result<usize, ProtocolError> {
     Ok(declared_len)
 }
 
+/// Checks that a container is the data phase for the expected operation and transaction.
+///
+/// Returns the payload slice when all three values match.
+///
+/// # Errors
+///
+/// Returns an error when the container role, operation code, or transaction ID differs.
 pub fn validate_data_container<'a>(
     container: Container<'a>,
     operation: u16,
@@ -175,6 +235,12 @@ pub fn validate_data_container<'a>(
     Ok(container.payload)
 }
 
+/// Checks that a response matches the transaction and reports success without parameters.
+///
+/// # Errors
+///
+/// Returns an error for a mismatched transaction, a non-success response, or unsupported
+/// response parameters.
 pub fn validate_success_response(
     container: Container<'_>,
     transaction_id: u32,
@@ -189,6 +255,11 @@ pub fn validate_success_response(
     Ok(())
 }
 
+/// Decodes a response container and checks its transaction ID and parameter count.
+///
+/// # Errors
+///
+/// Returns an error when the container role, transaction ID, or parameter encoding is invalid.
 pub fn decode_response(
     container: Container<'_>,
     transaction_id: u32,
@@ -213,12 +284,18 @@ pub fn decode_response(
     })
 }
 
+/// Tracks dataset bytes parsed during one probe invocation.
 #[derive(Default, Debug)]
 pub struct ParseBudget {
     consumed: usize,
 }
 
 impl ParseBudget {
+    /// Adds dataset bytes to the shared aggregate limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProtocolError::AggregateLimitExceeded`] if the total would exceed the limit.
     pub fn charge(&mut self, bytes: usize) -> Result<(), ProtocolError> {
         self.consumed = self
             .consumed
@@ -230,13 +307,16 @@ impl ParseBudget {
         Ok(())
     }
 
+    /// Returns the number of bytes charged so far.
     pub fn consumed(&self) -> usize {
         self.consumed
     }
 }
 
+/// Operation codes extracted from a `GetDeviceInfo` dataset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceInfoSummary {
+    /// Operation codes listed as supported by the device.
     pub supported_operations: Vec<u16>,
 }
 
@@ -277,6 +357,13 @@ pub fn parse_device_info(
     })
 }
 
+/// Parses the bounded storage-ID array and rejects duplicate identifiers.
+///
+/// Dataset bytes are charged to the caller's aggregate parse budget.
+///
+/// # Errors
+///
+/// Returns an error for a malformed array, duplicate ID, excessive count, or exhausted budget.
 pub fn parse_storage_ids(
     payload: &[u8],
     budget: &mut ParseBudget,
@@ -297,18 +384,32 @@ pub fn parse_storage_ids(
     Ok(ids)
 }
 
+/// Read-only capacity and identity fields from a `GetStorageInfo` dataset.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StorageInfo {
+    /// MTP storage type value.
     pub storage_type: u16,
+    /// MTP filesystem type value.
     pub filesystem_type: u16,
+    /// MTP access capability value.
     pub access_capability: u16,
+    /// Reported maximum storage capacity in bytes.
     pub max_capacity: u64,
+    /// Reported free storage space in bytes.
     pub free_space_bytes: u64,
+    /// Reported number of free objects.
     pub free_space_objects: u32,
+    /// Device-provided storage description used for profile mapping.
     pub description: String,
+    /// Device-provided volume identifier used when the profile supplies one.
     pub volume_identifier: String,
 }
 
+/// Parses one `GetStorageInfo` dataset and charges its bytes to the shared budget.
+///
+/// # Errors
+///
+/// Returns an error when the dataset is truncated, malformed, or exceeds the aggregate budget.
 pub fn parse_storage_info(
     payload: &[u8],
     budget: &mut ParseBudget,

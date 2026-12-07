@@ -19,7 +19,11 @@ pub struct DeviceProfile {
 }
 
 impl DeviceProfile {
-    /// Confirms that the selector and interface match the qualified DBI profile.
+    /// Checks the approved DBI selector and interface, plus required profile fields.
+    ///
+    /// This validates the nonempty serial and SD Card description and checks endpoint
+    /// direction bits. The native adapter separately compares those endpoints with the
+    /// selected interface descriptors.
     pub fn validate_owner_approved_device(&self) -> Result<(), ProfileError> {
         if self.vendor_id != OWNER_APPROVED_VENDOR_ID
             || self.product_id != OWNER_APPROVED_PRODUCT_ID
