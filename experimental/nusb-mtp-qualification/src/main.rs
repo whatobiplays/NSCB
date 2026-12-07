@@ -137,8 +137,10 @@ fn run(arguments: RunArguments) -> ExitCode {
         match result {
             Ok(report) => {
                 eprintln!(
-                    "PASS status=read_only_probe_complete capacity_bytes={} storage_count={} session=closed",
-                    report.sd_card_capacity_bytes, report.storage_count,
+                    "PASS status=read_only_probe_complete capacity_bytes={} free_space_bytes={} storage_count={} session=closed",
+                    report.sd_card_capacity_bytes,
+                    report.sd_card_free_space_bytes,
+                    report.storage_count,
                 );
                 ExitCode::SUCCESS
             }

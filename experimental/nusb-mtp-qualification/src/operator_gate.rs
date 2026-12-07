@@ -3,6 +3,8 @@
 use std::io;
 use std::os::fd::RawFd;
 
+use crate::lifecycle::{InvocationContext, MonotonicClock};
+
 const POLL_INTERVAL_MS: libc::c_int = 100;
 
 /// Result of waiting for the operator to release the gated transfer.
@@ -12,28 +14,37 @@ pub enum GateResult {
     Proceed,
     /// The invocation was cancelled before the operator released the gate.
     Cancelled,
+    /// The invocation deadline expired before the operator released the gate.
+    DeadlineExpired,
 }
 
-/// Waits for Enter on `fd`, checking cancellation between short poll intervals.
+/// Waits for Enter while checking cancellation and the monotonic invocation deadline.
 ///
-/// This avoids leaving a blocking input read behind while the invocation owns USB resources.
+/// Polls for at most 100 milliseconds at a time, capped by the remaining deadline. This keeps
+/// the gate from leaving a blocking input read behind while an invocation owns USB resources.
 ///
 /// # Errors
 ///
 /// Returns an I/O error if the descriptor is invalid, input closes, or a system call fails.
-pub fn wait_for_enter(fd: RawFd, mut is_cancelled: impl FnMut() -> bool) -> io::Result<GateResult> {
+pub fn wait_for_enter(
+    fd: RawFd,
+    context: &InvocationContext,
+    clock: &impl MonotonicClock,
+) -> io::Result<GateResult> {
     loop {
-        if is_cancelled() {
-            return Ok(GateResult::Cancelled);
+        if let Some(result) = gate_result(context, clock) {
+            return Ok(result);
         }
 
+        let remaining = context.deadline_at().saturating_sub(clock.now());
+        let timeout_ms = remaining.as_millis().clamp(1, POLL_INTERVAL_MS as u128) as libc::c_int;
         let mut descriptor = libc::pollfd {
             fd,
             events: libc::POLLIN,
             revents: 0,
         };
         // SAFETY: `descriptor` points to one initialized pollfd and remains valid for the call.
-        let ready = unsafe { libc::poll(&mut descriptor, 1, POLL_INTERVAL_MS) };
+        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -42,10 +53,13 @@ pub fn wait_for_enter(fd: RawFd, mut is_cancelled: impl FnMut() -> bool) -> io::
             return Err(error);
         }
         if ready == 0 {
+            if let Some(result) = gate_result(context, clock) {
+                return Ok(result);
+            }
             continue;
         }
-        if is_cancelled() {
-            return Ok(GateResult::Cancelled);
+        if let Some(result) = gate_result(context, clock) {
+            return Ok(result);
         }
         if descriptor.revents & libc::POLLNVAL != 0 {
             return Err(io::Error::new(
@@ -73,8 +87,8 @@ pub fn wait_for_enter(fd: RawFd, mut is_cancelled: impl FnMut() -> bool) -> io::
             }
             return Err(error);
         }
-        if is_cancelled() {
-            return Ok(GateResult::Cancelled);
+        if let Some(result) = gate_result(context, clock) {
+            return Ok(result);
         }
         if read == 0 {
             return Err(io::Error::new(
@@ -88,14 +102,41 @@ pub fn wait_for_enter(fd: RawFd, mut is_cancelled: impl FnMut() -> bool) -> io::
     }
 }
 
+fn gate_result(context: &InvocationContext, clock: &impl MonotonicClock) -> Option<GateResult> {
+    if context.cancellation().is_cancelled() {
+        Some(GateResult::Cancelled)
+    } else if clock.now() >= context.deadline_at() {
+        Some(GateResult::DeadlineExpired)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{GateResult, wait_for_enter};
+    use crate::lifecycle::{CancellationToken, InvocationContext, MonotonicClock};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
-    use std::thread;
+    use std::time::Duration;
+
+    struct TestClock;
+
+    impl MonotonicClock for TestClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    struct AdvancingClock(std::cell::Cell<Duration>);
+
+    impl MonotonicClock for AdvancingClock {
+        fn now(&self) -> Duration {
+            let now = self.0.get();
+            self.0.set(now + Duration::from_millis(2));
+            now
+        }
+    }
 
     fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
         let mut descriptors = [0; 2];
@@ -125,7 +166,11 @@ mod tests {
         assert_eq!(written, 1);
 
         assert_eq!(
-            wait_for_enter(reader.as_raw_fd(), || false)?,
+            wait_for_enter(
+                reader.as_raw_fd(),
+                &InvocationContext::new(Duration::from_secs(60), CancellationToken::default()),
+                &TestClock,
+            )?,
             GateResult::Proceed
         );
         Ok(())
@@ -134,29 +179,30 @@ mod tests {
     #[test]
     fn cancellation_releases_gate_without_input() -> io::Result<()> {
         let (reader, _writer) = pipe()?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let worker_cancelled = Arc::clone(&cancelled);
-        let (checked_tx, checked_rx) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let mut first_check = true;
-            wait_for_enter(reader.as_raw_fd(), || {
-                if first_check {
-                    first_check = false;
-                    checked_tx
-                        .send(())
-                        .expect("test receiver remains available");
-                }
-                worker_cancelled.load(Ordering::SeqCst)
-            })
-        });
-
-        checked_rx
-            .recv()
-            .expect("gate checks cancellation before waiting");
-        cancelled.store(true, Ordering::SeqCst);
+        let cancellation = CancellationToken::default();
+        cancellation.cancel();
         assert_eq!(
-            worker.join().expect("gate thread does not panic")?,
+            wait_for_enter(
+                reader.as_raw_fd(),
+                &InvocationContext::new(Duration::from_secs(60), cancellation),
+                &TestClock,
+            )?,
             GateResult::Cancelled
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invocation_deadline_releases_gate_without_input() -> io::Result<()> {
+        let (reader, _writer) = pipe()?;
+        let clock = AdvancingClock(std::cell::Cell::new(Duration::ZERO));
+        assert_eq!(
+            wait_for_enter(
+                reader.as_raw_fd(),
+                &InvocationContext::new(Duration::from_millis(3), CancellationToken::default()),
+                &clock,
+            )?,
+            GateResult::DeadlineExpired
         );
         Ok(())
     }

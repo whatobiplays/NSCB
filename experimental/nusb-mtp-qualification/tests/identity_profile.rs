@@ -6,10 +6,10 @@ use nusb_mtp_qualification::identity::{
 use nusb_mtp_qualification::profile::{DeviceProfile, parse_profile};
 
 const PROFILE_TEXT: &str = "\
-vendor_id=0x7fff
-product_id=0x7ffe
+vendor_id=0x057e
+product_id=0x201d
 serial_utf8_hex=53455249414c
-interface_number=4
+interface_number=0
 alternate_setting=0
 bulk_in_endpoint=0x81
 bulk_out_endpoint=0x02
@@ -33,17 +33,36 @@ fn attachment(registry_entry_id: u64) -> AttachmentIdentity {
 
 fn candidate(serial: Option<&str>, registry_entry_id: u64) -> DeviceFacts {
     DeviceFacts {
-        vendor_id: 0x7fff,
-        product_id: 0x7ffe,
+        vendor_id: 0x057e,
+        product_id: 0x201d,
         serial_number: serial.map(str::to_owned),
         attachment: Some(attachment(registry_entry_id)),
         interfaces: vec![InterfaceFacts {
-            number: 4,
+            number: 0,
             class: 0x06,
             subclass: 0x01,
             protocol: 0x01,
         }],
     }
+}
+
+#[test]
+fn profile_rejects_unapproved_switch_selectors_and_interface_settings() {
+    for invalid in [
+        PROFILE_TEXT.replace("vendor_id=0x057e", "vendor_id=0x057f"),
+        PROFILE_TEXT.replace("product_id=0x201d", "product_id=0x201e"),
+        PROFILE_TEXT.replace("interface_number=0", "interface_number=1"),
+        PROFILE_TEXT.replace("alternate_setting=0", "alternate_setting=1"),
+    ] {
+        assert!(parse_profile(&invalid).is_err());
+    }
+}
+
+#[test]
+fn constructed_profile_cannot_bypass_the_approved_device_check() {
+    let mut profile = profile();
+    profile.vendor_id = 0x057f;
+    assert!(profile.validate_owner_approved_device().is_err());
 }
 
 #[test]
@@ -121,7 +140,7 @@ fn selection_rejects_missing_or_ambiguous_mtp_interfaces() {
 
 fn configured_mtp_interface() -> ConfiguredInterfaceFacts {
     ConfiguredInterfaceFacts {
-        number: 4,
+        number: 0,
         alternate_setting: 0,
         class: 0x06,
         subclass: 0x01,
@@ -145,10 +164,7 @@ fn active_configuration_must_match_profiled_interface_and_bulk_endpoints() {
 
     let mut wrong_alternate = configured_mtp_interface();
     wrong_alternate.alternate_setting = 1;
-    assert_eq!(
-        validate_mtp_configuration(&[wrong_alternate], &profile()),
-        Err(SelectionError::MtpInterfaceMissing)
-    );
+    assert!(validate_mtp_configuration(&[wrong_alternate], &profile()).is_err());
 
     let mut interrupt_in = configured_mtp_interface();
     interrupt_in.endpoints[0].transfer_type = EndpointTransferType::Interrupt;
@@ -171,6 +187,16 @@ fn active_configuration_must_match_profiled_interface_and_bulk_endpoints() {
     assert_eq!(
         validate_mtp_configuration(&[ambiguous_in], &profile()),
         Err(SelectionError::EndpointAmbiguous)
+    );
+}
+
+#[test]
+fn active_configuration_rejects_unverifiable_alternate_setting() {
+    let mut alternate_one = configured_mtp_interface();
+    alternate_one.alternate_setting = 1;
+    assert!(
+        validate_mtp_configuration(&[configured_mtp_interface(), alternate_one], &profile())
+            .is_err()
     );
 }
 

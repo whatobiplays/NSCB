@@ -119,7 +119,11 @@ pub enum TransferQueueError {
 pub trait TransferQueue {
     fn submit(&mut self, request: TransferRequest) -> Result<(), TransferQueueError>;
     fn pending(&self) -> usize;
-    fn cancel_all(&mut self);
+    /// Requests cancellation and reports whether a transfer was pending at request time.
+    fn cancel_all(&mut self) -> bool;
+    /// Called when settlement first exceeds its observation threshold.
+    /// Implementations record the failure while keeping the transfer resources owned.
+    fn settlement_threshold_exceeded(&mut self) {}
     fn wait_next_complete(&mut self, timeout: Duration) -> Option<TransferCompletion>;
 }
 
@@ -143,11 +147,13 @@ pub enum TransferFailureCause {
     SubmitFailed,
 }
 
-/// The elapsed time from cancellation request until terminal completion.
+/// Time from just before the cancellation call until terminal completion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Settlement {
     pub elapsed: Duration,
     pub within_threshold: bool,
+    /// True only when cancellation was requested while this queue had a pending transfer.
+    pub cancellation_requested_against_pending: bool,
     /// Status observed when the submitted transfer reached terminal completion.
     pub terminal_status: Option<TransferStatus>,
 }
@@ -214,6 +220,11 @@ where
             if completion.status == TransferStatus::Disconnected {
                 return Err(failure(TransferFailureCause::Disconnected, None, true));
             }
+            if completion.status == TransferStatus::Completed {
+                return Ok(TransferReceipt {
+                    bytes: completion.bytes,
+                });
+            }
             if let Some(cause) =
                 current_cause(context, after_wait, started_at, transfer_timeout, mode)
             {
@@ -222,15 +233,14 @@ where
                     Some(Settlement {
                         elapsed: Duration::ZERO,
                         within_threshold: true,
+                        cancellation_requested_against_pending: false,
                         terminal_status: Some(completion.status),
                     }),
                     true,
                 ));
             }
             return match completion.status {
-                TransferStatus::Completed => Ok(TransferReceipt {
-                    bytes: completion.bytes,
-                }),
+                TransferStatus::Completed => unreachable!(),
                 TransferStatus::Cancelled => Err(failure(
                     TransferFailureCause::CancelledUnexpectedly,
                     None,
@@ -302,19 +312,29 @@ where
             Some(Settlement {
                 elapsed: Duration::ZERO,
                 within_threshold: true,
+                cancellation_requested_against_pending: false,
                 terminal_status: None,
             }),
             true,
         );
     }
 
-    queue.cancel_all();
     let requested_at = clock.now();
+    let cancellation_requested_against_pending = queue.cancel_all();
     let mut terminal_cause = initiating_cause;
+    let mut threshold_reported = false;
+    if clock.now().saturating_sub(requested_at) > SETTLEMENT_OBSERVATION_THRESHOLD {
+        queue.settlement_threshold_exceeded();
+        threshold_reported = true;
+    }
 
     loop {
         let completion = queue.wait_next_complete(TRANSFER_POLL_INTERVAL);
         let elapsed = clock.now().saturating_sub(requested_at);
+        if elapsed > SETTLEMENT_OBSERVATION_THRESHOLD && !threshold_reported {
+            queue.settlement_threshold_exceeded();
+            threshold_reported = true;
+        }
         if let Some(completion) = completion {
             if completion.status == TransferStatus::Disconnected {
                 terminal_cause = TransferFailureCause::Disconnected;
@@ -330,6 +350,7 @@ where
                     Some(Settlement {
                         elapsed,
                         within_threshold: elapsed <= SETTLEMENT_OBSERVATION_THRESHOLD,
+                        cancellation_requested_against_pending,
                         terminal_status: Some(completion.status),
                     }),
                     true,
@@ -400,6 +421,7 @@ pub struct ProbeFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeReport {
     pub sd_card_capacity_bytes: u64,
+    pub sd_card_free_space_bytes: u64,
     pub storage_count: usize,
     pub session_state: SessionState,
     pub transactions_completed: usize,
@@ -480,7 +502,7 @@ where
     let functional_result = run_functional(io, profile, context, clock, &mut budget, &mut state);
 
     match functional_result {
-        Ok((capacity, storage_count)) => {
+        Ok((capacity, free_space, storage_count)) => {
             if state.session != SessionState::Owned
                 || state.transaction != TransactionState::Complete
             {
@@ -491,13 +513,13 @@ where
                 state.session = SessionState::Unknown;
                 return Err(probe_failure(ProbeFailureKind::ConnectionInvalid, &state));
             }
-            let completed_with_cancellation = context_failure(context, clock.now());
             state.close_attempted = true;
             match close_session(io, context, clock, &mut state) {
-                Ok(()) => match completed_with_cancellation {
+                Ok(()) => match context_failure(context, clock.now()) {
                     Some(kind) => Err(probe_failure(kind, &state)),
                     None => Ok(ProbeReport {
                         sd_card_capacity_bytes: capacity,
+                        sd_card_free_space_bytes: free_space,
                         storage_count,
                         session_state: state.session,
                         transactions_completed: state.transactions_completed,
@@ -538,7 +560,7 @@ fn run_functional<I, C>(
     clock: &C,
     budget: &mut ParseBudget,
     state: &mut ProbeState,
-) -> Result<(u64, usize), ProbeFailureKind>
+) -> Result<(u64, u64, usize), ProbeFailureKind>
 where
     I: MtpIo,
     C: MonotonicClock,
@@ -596,7 +618,7 @@ where
         parse_storage_ids(&storage_payload, budget).map_err(ProbeFailureKind::Protocol)?;
     check_context(context, clock.now())?;
 
-    let mut matching_capacity = None;
+    let mut matching_storage = None;
     for storage_id in &storage_ids {
         let info_payload = transact(
             io,
@@ -618,19 +640,23 @@ where
                 .volume_identifier
                 .as_ref()
                 .is_none_or(|expected| expected == &info.volume_identifier);
-        if matches && matching_capacity.replace(info.max_capacity).is_some() {
+        if matches
+            && matching_storage
+                .replace((info.max_capacity, info.free_space_bytes))
+                .is_some()
+        {
             return Err(ProbeFailureKind::AmbiguousSdCardMapping);
         }
         check_context(context, clock.now())?;
     }
 
-    let capacity = matching_capacity.ok_or(ProbeFailureKind::NoSdCardMapping)?;
+    let (capacity, free_space) = matching_storage.ok_or(ProbeFailureKind::NoSdCardMapping)?;
     if budget.consumed() > MAX_AGGREGATE_DATA_BYTES {
         return Err(ProbeFailureKind::Protocol(
             ProtocolError::AggregateLimitExceeded,
         ));
     }
-    Ok((capacity, storage_ids.len()))
+    Ok((capacity, free_space, storage_ids.len()))
 }
 
 struct TransactionRequest<'a> {
@@ -848,7 +874,8 @@ fn record_settlement_outcome(state: &mut ProbeState, failure: &TransferFailure) 
         .is_some_and(|settlement| !settlement.within_threshold);
     state.cancelled_transfer_settled |= failure.cause == TransferFailureCause::CallerCancelled
         && failure.settlement.is_some_and(|settlement| {
-            settlement.within_threshold
+            settlement.cancellation_requested_against_pending
+                && settlement.within_threshold
                 && settlement.terminal_status == Some(TransferStatus::Cancelled)
         });
 }

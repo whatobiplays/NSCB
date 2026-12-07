@@ -1,3 +1,4 @@
+pub mod container_receiver;
 pub mod identity;
 pub mod lifecycle;
 pub mod profile;

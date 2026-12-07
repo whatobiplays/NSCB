@@ -7,14 +7,16 @@ use nusb_mtp_qualification::protocol::{
     ContainerType, OP_CLOSE_SESSION, OP_GET_DEVICE_INFO, OP_GET_STORAGE_IDS, OP_GET_STORAGE_INFO,
     OP_OPEN_SESSION, RESPONSE_OK, decode_container, encode_container,
 };
+use std::cell::Cell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Duration;
 
 const PROFILE_TEXT: &str = "\
-vendor_id=0x7fff
-product_id=0x7ffe
+vendor_id=0x057e
+product_id=0x201d
 serial_utf8_hex=53455249414c
-interface_number=4
+interface_number=0
 alternate_setting=0
 bulk_in_endpoint=0x81
 bulk_out_endpoint=0x02
@@ -32,7 +34,9 @@ struct FakeChannel {
     last_operation: Option<u16>,
     connection_valid: bool,
     cancel_after_open_response: Option<CancellationToken>,
+    cancel_after_close_response: Option<CancellationToken>,
     cancel_on_connection_check: Option<CancellationToken>,
+    advance_on_close_response: Option<(ManualClock, Duration)>,
     connection_checks: usize,
 }
 
@@ -44,7 +48,9 @@ impl FakeChannel {
             last_operation: None,
             connection_valid: true,
             cancel_after_open_response: None,
+            cancel_after_close_response: None,
             cancel_on_connection_check: None,
+            advance_on_close_response: None,
             connection_checks: 0,
         }
     }
@@ -85,6 +91,14 @@ impl MtpIo for FakeChannel {
                 cancellation.cancel();
             }
         }
+        if result.is_ok() && self.last_operation == Some(OP_CLOSE_SESSION) {
+            if let Some(cancellation) = self.cancel_after_close_response.take() {
+                cancellation.cancel();
+            }
+            if let Some((clock, target)) = self.advance_on_close_response.take() {
+                clock.set(target);
+            }
+        }
         result
     }
 
@@ -109,6 +123,7 @@ fn successful_probe_uses_only_authorized_operations_and_profile_mapped_sd_storag
     .unwrap();
 
     assert_eq!(report.sd_card_capacity_bytes, 200);
+    assert_eq!(report.sd_card_free_space_bytes, 50);
     assert_eq!(report.session_state, SessionState::Closed);
     assert_eq!(
         channel.command_operations(),
@@ -196,6 +211,7 @@ fn cancellation_after_positive_open_closes_once_before_returning() {
 
     assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
     assert_eq!(failure.session_state, SessionState::Closed);
+    assert_eq!(failure.transaction_state, TransactionState::Complete);
     assert!(failure.close_attempted);
     assert_eq!(
         channel.command_operations(),
@@ -218,6 +234,46 @@ fn cancellation_during_connection_validation_still_closes_owned_session() {
     .unwrap_err();
 
     assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
+    assert_eq!(failure.session_state, SessionState::Closed);
+    assert!(failure.close_attempted);
+    assert_eq!(channel.command_operations().last(), Some(&OP_CLOSE_SESSION));
+}
+
+#[test]
+fn cancellation_after_successful_close_returns_cancelled_with_closed_session() {
+    let cancellation = CancellationToken::default();
+    let mut channel = FakeChannel::new(successful_script(true));
+    channel.cancel_after_close_response = Some(cancellation.clone());
+
+    let failure = execute_probe(
+        &mut channel,
+        &profile(),
+        &InvocationContext::new(Duration::from_secs(60), cancellation),
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
+    assert_eq!(failure.session_state, SessionState::Closed);
+    assert!(failure.close_attempted);
+    assert_eq!(channel.command_operations().last(), Some(&OP_CLOSE_SESSION));
+}
+
+#[test]
+fn deadline_during_successful_close_returns_expired_with_closed_session() {
+    let clock = ManualClock::default();
+    let mut channel = FakeChannel::new(successful_script(true));
+    channel.advance_on_close_response = Some((clock.clone(), Duration::from_secs(2)));
+
+    let failure = execute_probe(
+        &mut channel,
+        &profile(),
+        &InvocationContext::new(Duration::from_secs(2), CancellationToken::default()),
+        &clock,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.kind, ProbeFailureKind::InvocationDeadline);
     assert_eq!(failure.session_state, SessionState::Closed);
     assert!(failure.close_attempted);
     assert_eq!(channel.command_operations().last(), Some(&OP_CLOSE_SESSION));
@@ -282,6 +338,7 @@ fn probe_records_cancellation_only_after_cancelled_terminal_completion() {
         settlement: Some(Settlement {
             elapsed: Duration::from_millis(250),
             within_threshold: true,
+            cancellation_requested_against_pending: true,
             terminal_status: Some(TransferStatus::Cancelled),
         }),
         submitted: true,
@@ -302,6 +359,33 @@ fn probe_records_cancellation_only_after_cancelled_terminal_completion() {
 }
 
 #[test]
+fn cancelled_terminal_without_cancel_request_is_not_a_cancellation_trial_pass() {
+    let mut incoming = device_info_exchange();
+    incoming.push(Err(TransferFailure {
+        cause: TransferFailureCause::CallerCancelled,
+        settlement: Some(Settlement {
+            elapsed: Duration::from_millis(100),
+            within_threshold: true,
+            cancellation_requested_against_pending: false,
+            terminal_status: Some(TransferStatus::Cancelled),
+        }),
+        submitted: true,
+    }));
+    let mut channel = FakeChannel::new(incoming);
+
+    let failure = execute_probe(
+        &mut channel,
+        &profile(),
+        &InvocationContext::new(Duration::from_secs(60), CancellationToken::default()),
+        &TestClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
+    assert!(!failure.cancelled_transfer_settled);
+}
+
+#[test]
 fn threshold_failure_remains_fail_even_when_cancelled_transfer_eventually_settles() {
     let mut incoming = device_info_exchange();
     incoming.push(Err(TransferFailure {
@@ -309,6 +393,7 @@ fn threshold_failure_remains_fail_even_when_cancelled_transfer_eventually_settle
         settlement: Some(Settlement {
             elapsed: Duration::from_millis(5_001),
             within_threshold: false,
+            cancellation_requested_against_pending: true,
             terminal_status: Some(TransferStatus::Cancelled),
         }),
         submitted: true,
@@ -333,6 +418,21 @@ struct TestClock;
 impl nusb_mtp_qualification::lifecycle::MonotonicClock for TestClock {
     fn now(&self) -> Duration {
         Duration::ZERO
+    }
+}
+
+#[derive(Clone, Default)]
+struct ManualClock(Rc<Cell<Duration>>);
+
+impl ManualClock {
+    fn set(&self, value: Duration) {
+        self.0.set(value);
+    }
+}
+
+impl nusb_mtp_qualification::lifecycle::MonotonicClock for ManualClock {
+    fn now(&self) -> Duration {
+        self.0.get()
     }
 }
 
@@ -406,7 +506,7 @@ fn storage_info(description: &str, capacity: u64) -> Vec<u8> {
     payload.extend_from_slice(&2_u16.to_le_bytes());
     payload.extend_from_slice(&0_u16.to_le_bytes());
     payload.extend_from_slice(&capacity.to_le_bytes());
-    payload.extend_from_slice(&capacity.to_le_bytes());
+    payload.extend_from_slice(&(capacity / 4).to_le_bytes());
     payload.extend_from_slice(&10_u32.to_le_bytes());
     append_string(&mut payload, description);
     append_string(&mut payload, "");

@@ -40,7 +40,11 @@ struct FakeQueue {
     cancel_count: usize,
     observations: usize,
     cancel_at_observation: Option<usize>,
+    cancel_delay: Duration,
+    threshold_reports: usize,
+    pending_at_threshold_report: usize,
     signal_on_submit: bool,
+    signal_on_completion: bool,
     cancellation: Option<CancellationToken>,
 }
 
@@ -53,7 +57,11 @@ impl FakeQueue {
             cancel_count: 0,
             observations: 0,
             cancel_at_observation: None,
+            cancel_delay: Duration::ZERO,
+            threshold_reports: 0,
+            pending_at_threshold_report: 0,
             signal_on_submit: false,
+            signal_on_completion: false,
             cancellation: None,
         }
     }
@@ -76,8 +84,18 @@ impl TransferQueue for FakeQueue {
         self.pending
     }
 
-    fn cancel_all(&mut self) {
-        self.cancel_count += 1;
+    fn cancel_all(&mut self) -> bool {
+        let requested = self.pending != 0;
+        if requested {
+            self.cancel_count += 1;
+            self.clock.advance(self.cancel_delay);
+        }
+        requested
+    }
+
+    fn settlement_threshold_exceeded(&mut self) {
+        self.threshold_reports += 1;
+        self.pending_at_threshold_report = self.pending;
     }
 
     fn wait_next_complete(&mut self, timeout: Duration) -> Option<TransferCompletion> {
@@ -115,11 +133,49 @@ impl TransferQueue for FakeQueue {
                     return None;
                 }
                 self.clock.advance(after);
+                if self.signal_on_completion {
+                    self.cancellation.as_ref().unwrap().cancel();
+                }
                 self.pending = 0;
                 Some(TransferCompletion { status, bytes })
             }
         }
     }
+}
+
+#[test]
+fn settlement_time_includes_a_delayed_cancel_request() {
+    let clock = FakeClock::default();
+    let cancellation = CancellationToken::default();
+    let mut queue = FakeQueue::new(
+        clock.clone(),
+        [Step::Complete {
+            after: Duration::ZERO,
+            status: TransferStatus::Cancelled,
+            bytes: Vec::new(),
+            allow_wait_overrun: true,
+        }],
+    );
+    queue.cancel_delay = Duration::from_secs(6);
+    queue.signal_on_submit = true;
+    queue.cancellation = Some(cancellation.clone());
+
+    let failure = execute_transfer(
+        &mut queue,
+        &clock,
+        &context(Duration::from_secs(60), cancellation),
+        TransferRequest::In(64),
+        Duration::from_secs(5),
+        ExecutionMode::Functional,
+    )
+    .unwrap_err();
+    let settlement = failure.settlement.expect("pending transfer was settled");
+
+    assert_eq!(settlement.elapsed, Duration::from_secs(6));
+    assert!(!settlement.within_threshold);
+    assert!(settlement.cancellation_requested_against_pending);
+    assert_eq!(queue.threshold_reports, 1);
+    assert_eq!(queue.pending_at_threshold_report, 1);
 }
 
 fn context(deadline: Duration, cancellation: CancellationToken) -> InvocationContext {
@@ -309,7 +365,7 @@ fn settlement_threshold_is_checked_on_a_direct_late_completion() {
 }
 
 #[test]
-fn completion_racing_cancellation_is_reported_as_completed() {
+fn terminal_response_racing_cancellation_is_preserved_without_cancel_request() {
     let clock = FakeClock::default();
     let cancellation = CancellationToken::default();
     let mut queue = FakeQueue::new(
@@ -321,10 +377,42 @@ fn completion_racing_cancellation_is_reported_as_completed() {
             allow_wait_overrun: false,
         }],
     );
-    queue.signal_on_submit = true;
+    queue.signal_on_completion = true;
     queue.cancellation = Some(cancellation.clone());
 
-    let error = execute_transfer(
+    let receipt = execute_transfer(
+        &mut queue,
+        &clock,
+        &context(Duration::from_secs(60), cancellation),
+        TransferRequest::In(64),
+        Duration::from_secs(5),
+        ExecutionMode::Functional,
+    )
+    .unwrap();
+
+    assert_eq!(receipt.bytes, [7]);
+    assert_eq!(queue.cancel_count, 0);
+    assert_eq!(queue.pending_at_threshold_report, 0);
+    assert_eq!(queue.pending(), 0);
+}
+
+#[test]
+fn cancelled_completion_racing_signal_does_not_claim_a_cancel_request() {
+    let clock = FakeClock::default();
+    let cancellation = CancellationToken::default();
+    let mut queue = FakeQueue::new(
+        clock.clone(),
+        [Step::Complete {
+            after: Duration::from_millis(20),
+            status: TransferStatus::Cancelled,
+            bytes: Vec::new(),
+            allow_wait_overrun: false,
+        }],
+    );
+    queue.signal_on_completion = true;
+    queue.cancellation = Some(cancellation.clone());
+
+    let failure = execute_transfer(
         &mut queue,
         &clock,
         &context(Duration::from_secs(60), cancellation),
@@ -334,12 +422,12 @@ fn completion_racing_cancellation_is_reported_as_completed() {
     )
     .unwrap_err();
 
-    assert_eq!(error.cause, TransferFailureCause::CallerCancelled);
-    assert_eq!(
-        error.settlement.unwrap().terminal_status,
-        Some(TransferStatus::Completed)
-    );
-    assert_eq!(queue.pending(), 0);
+    assert_eq!(failure.cause, TransferFailureCause::CallerCancelled);
+    let settlement = failure
+        .settlement
+        .expect("terminal cancellation is observed");
+    assert!(!settlement.cancellation_requested_against_pending);
+    assert_eq!(queue.cancel_count, 0);
 }
 
 #[test]

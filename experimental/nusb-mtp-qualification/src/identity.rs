@@ -1,6 +1,6 @@
 //! Keeps physical selection, current attachment, and in-process ownership distinct.
 
-use crate::profile::DeviceProfile;
+use crate::profile::{DeviceProfile, OWNER_APPROVED_ALTERNATE_SETTING};
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -112,6 +112,7 @@ pub enum SelectionError {
     AttachmentUnknown,
     MtpInterfaceMissing,
     MtpInterfaceAmbiguous,
+    MtpAlternateSettingUnverifiable,
     EndpointMissing,
     EndpointAmbiguous,
     EndpointNotBulk,
@@ -140,16 +141,18 @@ pub fn validate_mtp_configuration(
         return Err(SelectionError::MtpInterfaceMissing);
     }
 
-    let selected: Vec<&ConfiguredInterfaceFacts> = interfaces
+    let interface_settings: Vec<&ConfiguredInterfaceFacts> = interfaces
         .iter()
-        .filter(|interface| {
-            interface.number == profile.interface.number
-                && interface.alternate_setting == profile.interface.alternate_setting
-        })
+        .filter(|interface| interface.number == profile.interface.number)
         .collect();
-    let [interface] = selected.as_slice() else {
-        return Err(SelectionError::MtpInterfaceMissing);
+    let [interface] = interface_settings.as_slice() else {
+        return Err(SelectionError::MtpAlternateSettingUnverifiable);
     };
+    if profile.interface.alternate_setting != OWNER_APPROVED_ALTERNATE_SETTING
+        || interface.alternate_setting != OWNER_APPROVED_ALTERNATE_SETTING
+    {
+        return Err(SelectionError::MtpAlternateSettingUnverifiable);
+    }
     if interface.class != MTP_INTERFACE_CLASS
         || interface.subclass != MTP_INTERFACE_SUBCLASS
         || interface.protocol != MTP_INTERFACE_PROTOCOL

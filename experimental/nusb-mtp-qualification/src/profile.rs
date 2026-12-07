@@ -3,6 +3,10 @@
 use std::collections::HashMap;
 use std::fmt;
 
+pub const OWNER_APPROVED_VENDOR_ID: u16 = 0x057e;
+pub const OWNER_APPROVED_PRODUCT_ID: u16 = 0x201d;
+pub const OWNER_APPROVED_INTERFACE_NUMBER: u8 = 0;
+pub const OWNER_APPROVED_ALTERNATE_SETTING: u8 = 0;
 pub const MAX_PROFILE_BYTES: usize = 4096;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -12,6 +16,33 @@ pub struct DeviceProfile {
     pub serial_number: String,
     pub interface: InterfaceProfile,
     pub sd_storage: StorageMapping,
+}
+
+impl DeviceProfile {
+    /// Confirms that the selector and interface match the qualified DBI profile.
+    pub fn validate_owner_approved_device(&self) -> Result<(), ProfileError> {
+        if self.vendor_id != OWNER_APPROVED_VENDOR_ID
+            || self.product_id != OWNER_APPROVED_PRODUCT_ID
+            || self.interface.number != OWNER_APPROVED_INTERFACE_NUMBER
+            || self.interface.alternate_setting != OWNER_APPROVED_ALTERNATE_SETTING
+        {
+            return Err(ProfileError::NotOwnerApproved);
+        }
+        if self.serial_number.is_empty() {
+            return Err(ProfileError::EmptySerial);
+        }
+        if self.sd_storage.description.is_empty() {
+            return Err(ProfileError::EmptyStorageDescription);
+        }
+        if self.interface.bulk_in_endpoint & 0x80 == 0
+            || self.interface.bulk_out_endpoint & 0x80 != 0
+            || self.interface.bulk_in_endpoint & 0x0f == 0
+            || self.interface.bulk_out_endpoint & 0x0f == 0
+        {
+            return Err(ProfileError::InvalidEndpoint);
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for DeviceProfile {
@@ -62,6 +93,7 @@ pub enum ProfileError {
     InvalidNumber,
     InvalidHex,
     InvalidUtf8,
+    NotOwnerApproved,
     EmptySerial,
     EmptyStorageDescription,
     InvalidEndpoint,
@@ -137,16 +169,7 @@ pub fn parse_profile(input: &str) -> Result<DeviceProfile, ProfileError> {
         },
     };
 
-    if profile.vendor_id == 0 || profile.product_id == 0 {
-        return Err(ProfileError::InvalidNumber);
-    }
-    if profile.interface.bulk_in_endpoint & 0x80 == 0
-        || profile.interface.bulk_out_endpoint & 0x80 != 0
-        || profile.interface.bulk_in_endpoint & 0x0f == 0
-        || profile.interface.bulk_out_endpoint & 0x0f == 0
-    {
-        return Err(ProfileError::InvalidEndpoint);
-    }
+    profile.validate_owner_approved_device()?;
 
     Ok(profile)
 }

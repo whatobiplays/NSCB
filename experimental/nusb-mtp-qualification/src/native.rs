@@ -3,6 +3,7 @@
 //! The module does not select a default device, change USB configuration, detach a
 //! driver, clear an endpoint halt, reset a device, or perform object operations.
 
+use crate::container_receiver::{ContainerTransferSource, receive_container};
 use crate::identity::{
     AttachmentIdentity, ConfiguredInterfaceFacts, DeviceFacts, DeviceLease, EndpointFacts,
     EndpointTransferType, InterfaceFacts, LeaseError, SelectionError, process_lease_registry,
@@ -16,20 +17,16 @@ use crate::lifecycle::{
 };
 use crate::operator_gate::{GateResult, wait_for_enter};
 use crate::profile::{DeviceProfile, MAX_PROFILE_BYTES, parse_profile};
-use crate::protocol::{
-    CONTAINER_HEADER_LEN, ContainerType, MAX_CONTAINER_DATA_BYTES, decode_container,
-    decode_container_length,
-};
+use crate::protocol::{ContainerType, decode_container};
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, Bulk, In, Out, TransferError};
-use nusb::{Device, DeviceInfo, Endpoint, Interface, MaybeFuture};
+use nusb::{Device, DeviceInfo, Endpoint, ErrorKind, Interface, MaybeFuture};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
 const MAX_PROFILE_MATCHES: usize = 64;
-const TRANSFER_CHUNK_BYTES: usize = 16 * 1024;
 const MAX_USB_BULK_PACKET_BYTES: usize = 1024;
 
 /// Sanitized failure categories for the offline instrument command.
@@ -39,12 +36,14 @@ pub enum NativeError {
     DeadlineExpired,
     DeviceLeaseContended,
     DeviceLeaseUnavailable,
+    ProfileNotApproved,
     EnumerationFailed,
     Selection(SelectionError),
     DeviceOpenFailed,
     AttachmentChanged,
     ConfigurationUnavailable,
     InterfaceProfileMismatch,
+    InterfaceBusy,
     InterfaceClaimFailed,
     EndpointOpenFailed,
     Probe(ProbeFailure),
@@ -65,6 +64,7 @@ impl NativeError {
             Self::DeadlineExpired => "invocation_deadline_expired",
             Self::DeviceLeaseContended => "same_process_device_contention",
             Self::DeviceLeaseUnavailable => "same_process_lease_unavailable",
+            Self::ProfileNotApproved => "owner_dbi_profile_not_approved",
             Self::EnumerationFailed => "usb_enumeration_failed",
             Self::Selection(SelectionError::NoMatchingDevice) => "profile_device_not_found",
             Self::Selection(SelectionError::MissingSerial) => "matching_device_serial_missing",
@@ -72,6 +72,9 @@ impl NativeError {
             Self::Selection(SelectionError::AttachmentUnknown) => "attachment_identity_unknown",
             Self::Selection(SelectionError::MtpInterfaceMissing) => "profile_mtp_interface_missing",
             Self::Selection(SelectionError::MtpInterfaceAmbiguous) => "mtp_interface_ambiguous",
+            Self::Selection(SelectionError::MtpAlternateSettingUnverifiable) => {
+                "mtp_alternate_setting_unverifiable"
+            }
             Self::Selection(SelectionError::EndpointMissing) => "profile_endpoint_missing",
             Self::Selection(SelectionError::EndpointAmbiguous) => "profile_endpoint_ambiguous",
             Self::Selection(SelectionError::EndpointNotBulk) => "profile_endpoint_not_bulk",
@@ -80,6 +83,7 @@ impl NativeError {
             Self::AttachmentChanged => "attachment_changed_during_acquisition",
             Self::ConfigurationUnavailable => "active_configuration_unavailable",
             Self::InterfaceProfileMismatch => "active_interface_profile_mismatch",
+            Self::InterfaceBusy => "mtp_interface_busy",
             Self::InterfaceClaimFailed => "mtp_interface_claim_failed",
             Self::EndpointOpenFailed => "bulk_endpoint_open_failed",
             Self::Probe(_) => "read_only_probe_failed",
@@ -121,6 +125,7 @@ pub fn run_probe_with_options(
     options: NativeOptions,
 ) -> Result<ProbeReport, NativeError> {
     check_context(context, clock)?;
+    require_owner_approved_profile(profile)?;
     let lease = process_lease_registry()
         .try_acquire(profile)
         .map_err(map_lease_error)?;
@@ -135,6 +140,7 @@ pub fn run_contention_control(
     clock: &SystemClock,
 ) -> Result<ProbeReport, NativeError> {
     check_context(context, clock)?;
+    require_owner_approved_profile(profile)?;
     let registry = process_lease_registry();
     let lease = registry.try_acquire(profile).map_err(map_lease_error)?;
     match registry.try_acquire(profile) {
@@ -157,11 +163,29 @@ fn run_probe_with_lease(
     lease: DeviceLease,
     options: NativeOptions,
 ) -> Result<ProbeReport, NativeError> {
+    let lease = DeviceLeaseGuard::new(lease);
     let mut connection = connect(profile, context, clock, lease, options)?;
     let result =
         execute_probe(&mut connection.io, profile, context, clock).map_err(NativeError::Probe);
-    drop(connection);
+    connection.release();
     result
+}
+
+struct DeviceLeaseGuard(Option<DeviceLease>);
+
+impl DeviceLeaseGuard {
+    fn new(lease: DeviceLease) -> Self {
+        Self(Some(lease))
+    }
+}
+
+impl Drop for DeviceLeaseGuard {
+    fn drop(&mut self) {
+        if let Some(lease) = self.0.take() {
+            drop(lease);
+            eprintln!("DEVICE_LEASE_RELEASED");
+        }
+    }
 }
 
 struct NativeConnection<'a> {
@@ -170,16 +194,35 @@ struct NativeConnection<'a> {
     io: NativeMtpIo<'a>,
     _interface: Interface,
     _device: Device,
-    _lease: DeviceLease,
+    _lease: DeviceLeaseGuard,
+}
+
+impl NativeConnection<'_> {
+    fn release(self) {
+        let Self {
+            io,
+            _interface,
+            _device,
+            _lease,
+        } = self;
+        drop(io);
+        eprintln!("USB_ENDPOINT_HANDLES_DROPPED");
+        drop(_interface);
+        eprintln!("USB_INTERFACE_HANDLE_DROPPED");
+        drop(_device);
+        eprintln!("USB_DEVICE_HANDLE_DROPPED");
+        drop(_lease);
+    }
 }
 
 fn connect<'a>(
     profile: &DeviceProfile,
     context: &InvocationContext,
     clock: &'a SystemClock,
-    lease: DeviceLease,
+    lease: DeviceLeaseGuard,
     options: NativeOptions,
 ) -> Result<NativeConnection<'a>, NativeError> {
+    require_owner_approved_profile(profile)?;
     let (info, selected_facts) = select_profile_device(profile, Some((context, clock)))?;
     let selected_attachment = selected_facts
         .attachment
@@ -219,14 +262,14 @@ fn connect<'a>(
         })
         .collect::<Vec<_>>();
     validate_mtp_configuration(&configured_facts, profile).map_err(NativeError::Selection)?;
+    eprintln!(
+        "INTERFACE_ALT_EVIDENCE descriptor_alt_setting=0 descriptor_alt_count=1 active_setting_independent_read=unavailable"
+    );
 
     check_context(context, clock)?;
     let claim_result = device.claim_interface(profile.interface.number).wait();
     check_context(context, clock)?;
-    let interface = claim_result.map_err(|_| NativeError::InterfaceClaimFailed)?;
-    if interface.get_alt_setting() != profile.interface.alternate_setting {
-        return Err(NativeError::InterfaceProfileMismatch);
-    }
+    let interface = claim_result.map_err(|error| classify_interface_claim_error(error.kind()))?;
     verify_current_attachment(profile, &selected_attachment, Some((context, clock)))?;
 
     check_context(context, clock)?;
@@ -367,6 +410,19 @@ fn map_lease_error(error: LeaseError) -> NativeError {
     }
 }
 
+fn require_owner_approved_profile(profile: &DeviceProfile) -> Result<(), NativeError> {
+    profile
+        .validate_owner_approved_device()
+        .map_err(|_| NativeError::ProfileNotApproved)
+}
+
+fn classify_interface_claim_error(kind: ErrorKind) -> NativeError {
+    match kind {
+        ErrorKind::Busy => NativeError::InterfaceBusy,
+        _ => NativeError::InterfaceClaimFailed,
+    }
+}
+
 fn validate_packet_size(size: usize) -> Result<(), NativeError> {
     if size == 0 || size > MAX_USB_BULK_PACKET_BYTES {
         Err(NativeError::InterfaceProfileMismatch)
@@ -385,39 +441,28 @@ struct NativeMtpIo<'a> {
     pause_before_first_input: bool,
 }
 
-impl NativeMtpIo<'_> {
-    fn receive_one_transfer(
+struct NativeInputSource<'a> {
+    endpoint: &'a mut Endpoint<Bulk, In>,
+    clock: &'a SystemClock,
+}
+
+impl ContainerTransferSource for NativeInputSource<'_> {
+    fn receive(
         &mut self,
         length: usize,
+        timeout: Duration,
         context: &InvocationContext,
         mode: ExecutionMode,
     ) -> Result<Vec<u8>, TransferFailure> {
-        let mut queue = NativeTransferQueue::input(&mut self.endpoint_in);
+        let mut queue = NativeTransferQueue::input(self.endpoint);
         execute_native_transfer(
             &mut queue,
             self.clock,
             context,
             TransferRequest::In(length),
+            timeout,
             mode,
         )
-    }
-
-    fn next_read_length(&self, current_len: usize) -> Result<usize, TransferFailure> {
-        let maximum_wire_len = CONTAINER_HEADER_LEN
-            .checked_add(MAX_CONTAINER_DATA_BYTES)
-            .ok_or_else(transport_failure)?;
-        let remaining = maximum_wire_len.saturating_sub(current_len);
-        if remaining == 0 {
-            return Err(transport_failure());
-        }
-        let packet = self.endpoint_in.max_packet_size();
-        validate_packet_size(packet).map_err(|_| transport_failure())?;
-        let rounded_remaining = remaining
-            .checked_add(packet - 1)
-            .ok_or_else(transport_failure)?
-            / packet
-            * packet;
-        Ok(TRANSFER_CHUNK_BYTES.min(rounded_remaining.max(packet)))
     }
 }
 
@@ -443,6 +488,7 @@ impl MtpIo for NativeMtpIo<'_> {
             self.clock,
             context,
             TransferRequest::Out(bytes.to_vec()),
+            TRANSFER_TIMEOUT,
             mode,
         )
         .map(|_| ())
@@ -455,50 +501,24 @@ impl MtpIo for NativeMtpIo<'_> {
     ) -> Result<Vec<u8>, TransferFailure> {
         if self.pause_before_first_input {
             self.pause_before_first_input = false;
-            wait_for_operator_before_first_input(context)?;
+            wait_for_operator_before_first_input(context, self.clock)?;
         }
-        let maximum_wire_len = CONTAINER_HEADER_LEN
-            .checked_add(MAX_CONTAINER_DATA_BYTES)
-            .ok_or_else(transport_failure)?;
-        let mut raw = std::mem::take(&mut self.read_ahead);
-        let mut declared_len = None;
-
-        loop {
-            if declared_len.is_none() && raw.len() >= CONTAINER_HEADER_LEN {
-                match decode_container_length(&raw[..CONTAINER_HEADER_LEN]) {
-                    Ok(length) => declared_len = Some(length),
-                    Err(_) => return Ok(raw[..CONTAINER_HEADER_LEN].to_vec()),
-                }
-            }
-
-            if let Some(length) = declared_len {
-                if raw.len() >= length {
-                    let read_ahead = raw.len() - length;
-                    if read_ahead > TRANSFER_CHUNK_BYTES {
-                        return Err(transport_failure());
-                    }
-                    self.read_ahead
-                        .try_reserve(read_ahead)
-                        .map_err(|_| transport_failure())?;
-                    self.read_ahead.extend_from_slice(&raw[length..]);
-                    raw.truncate(length);
-                    trace_container(&raw);
-                    return Ok(raw);
-                }
-                if raw.len() >= maximum_wire_len {
-                    return Err(transport_failure());
-                }
-            }
-
-            let request_len = self.next_read_length(raw.len())?;
-            let bytes = self.receive_one_transfer(request_len, context, mode)?;
-            if bytes.len() > maximum_wire_len.saturating_add(TRANSFER_CHUNK_BYTES) {
-                return Err(transport_failure());
-            }
-            raw.try_reserve(bytes.len())
-                .map_err(|_| transport_failure())?;
-            raw.extend_from_slice(&bytes);
-        }
+        let packet_size = self.endpoint_in.max_packet_size();
+        let clock = self.clock;
+        let mut source = NativeInputSource {
+            endpoint: &mut self.endpoint_in,
+            clock,
+        };
+        let raw = receive_container(
+            &mut self.read_ahead,
+            &mut source,
+            clock,
+            context,
+            mode,
+            packet_size,
+        )?;
+        trace_container(&raw);
+        Ok(raw)
     }
 
     fn connection_valid(&mut self) -> bool {
@@ -508,16 +528,20 @@ impl MtpIo for NativeMtpIo<'_> {
 
 fn wait_for_operator_before_first_input(
     context: &InvocationContext,
+    clock: &SystemClock,
 ) -> Result<(), TransferFailure> {
     eprintln!(
         "OPERATOR_GATE after=GetDeviceInfo_command before=first_bulk_IN action=stop_DBI_MTP_then_press_Enter"
     );
-    match wait_for_enter(libc::STDIN_FILENO, || context.cancellation().is_cancelled())
-        .map_err(|_| transport_failure())?
-    {
+    match wait_for_enter(libc::STDIN_FILENO, context, clock).map_err(|_| transport_failure())? {
         GateResult::Proceed => Ok(()),
         GateResult::Cancelled => Err(TransferFailure {
             cause: TransferFailureCause::CallerCancelled,
+            settlement: None,
+            submitted: false,
+        }),
+        GateResult::DeadlineExpired => Err(TransferFailure {
+            cause: TransferFailureCause::InvocationDeadline,
             settlement: None,
             submitted: false,
         }),
@@ -598,16 +622,24 @@ impl TransferQueue for NativeTransferQueue<'_> {
         }
     }
 
-    fn cancel_all(&mut self) {
+    fn cancel_all(&mut self) -> bool {
         if self.pending() == 0 {
-            return;
+            return false;
         }
         match &mut self.endpoint {
             NativeEndpoint::Input(endpoint) => endpoint.cancel_all(),
             NativeEndpoint::Output(endpoint) => endpoint.cancel_all(),
         }
-        eprintln!("TRANSFER_CANCEL_REQUESTED endpoint={}", self.label());
+        eprintln!(
+            "TRANSFER_CANCEL_REQUESTED endpoint={} against_pending=true",
+            self.label()
+        );
         eprintln!("CANCELLATION_PENDING endpoint={}", self.label());
+        true
+    }
+
+    fn settlement_threshold_exceeded(&mut self) {
+        eprintln!("SETTLEMENT_THRESHOLD=FAIL resources_retained=true");
     }
 
     fn wait_next_complete(&mut self, timeout: Duration) -> Option<TransferCompletion> {
@@ -655,15 +687,17 @@ fn execute_native_transfer(
     clock: &impl MonotonicClock,
     context: &InvocationContext,
     request: TransferRequest,
+    transfer_timeout: Duration,
     mode: ExecutionMode,
 ) -> Result<Vec<u8>, TransferFailure> {
-    let result = execute_transfer(queue, clock, context, request, TRANSFER_TIMEOUT, mode);
+    let result = execute_transfer(queue, clock, context, request, transfer_timeout, mode);
     if let Err(failure) = &result {
         if let Some(settlement) = failure.settlement {
             eprintln!(
-                "SETTLEMENT_TERMINAL elapsed_ms={} within_threshold={} transfer_status={}",
+                "SETTLEMENT_TERMINAL elapsed_ms={} within_threshold={} cancel_requested_pending={} transfer_status={}",
                 settlement.elapsed.as_millis(),
                 settlement.within_threshold,
+                settlement.cancellation_requested_against_pending,
                 settlement
                     .terminal_status
                     .map(transfer_status_label)
@@ -688,5 +722,46 @@ fn transport_failure() -> TransferFailure {
         cause: TransferFailureCause::TransportFailed,
         settlement: None,
         submitted: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NativeError, classify_interface_claim_error, require_owner_approved_profile};
+    use nusb::ErrorKind;
+
+    const APPROVED_PROFILE: &str = "\
+vendor_id=0x057e
+product_id=0x201d
+serial_utf8_hex=53455249414c
+interface_number=0
+alternate_setting=0
+bulk_in_endpoint=0x81
+bulk_out_endpoint=0x02
+sd_card_description_utf8_hex=53442043617264
+sd_card_volume_identifier_utf8_hex=
+";
+
+    #[test]
+    fn busy_interface_claim_remains_distinct_from_other_claim_failures() {
+        assert_eq!(
+            classify_interface_claim_error(ErrorKind::Busy),
+            NativeError::InterfaceBusy
+        );
+        assert_eq!(
+            classify_interface_claim_error(ErrorKind::Other),
+            NativeError::InterfaceClaimFailed
+        );
+    }
+
+    #[test]
+    fn hardware_profile_gate_rejects_unapproved_selector_before_enumeration() {
+        let mut profile = crate::profile::parse_profile(APPROVED_PROFILE).unwrap();
+        profile.product_id = 0x2000;
+
+        assert_eq!(
+            require_owner_approved_profile(&profile),
+            Err(NativeError::ProfileNotApproved)
+        );
     }
 }
