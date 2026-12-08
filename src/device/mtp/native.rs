@@ -66,7 +66,13 @@ impl NativeError {
             }
             Self::Selection(SelectionError::EndpointMissing) => "profile_endpoint_missing",
             Self::Selection(SelectionError::EndpointAmbiguous) => "profile_endpoint_ambiguous",
+            Self::Selection(SelectionError::EndpointCountMismatch) => {
+                "profile_endpoint_count_mismatch"
+            }
             Self::Selection(SelectionError::EndpointNotBulk) => "profile_endpoint_not_bulk",
+            Self::Selection(SelectionError::EndpointNotInterrupt) => {
+                "profile_interrupt_endpoint_invalid"
+            }
             Self::Selection(SelectionError::TooManyCandidates) => "profile_candidate_set_too_large",
             Self::DeviceOpenFailed => "usb_device_open_failed",
             Self::AttachmentChanged => "attachment_changed_during_acquisition",

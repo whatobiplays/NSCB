@@ -21,12 +21,19 @@ device's unit convention and rounding.
 
 ## Corrected DBI display interpretation
 
-The DBI documentation describes the bottom-left `96.99/239 GB` display as
-occupied capacity over total capacity. The `239 GB` portion is consistent with
-the MTP total at the displayed precision. The `96.99 GB` portion is occupied
-space and must not be treated as the free-space reading. The independent
-free-space comparison above uses the owner's Switch System Settings report,
-not that DBI display value.
+The DBI documentation historically describes the bottom-left
+`96.99/239 GB` display as occupied capacity over total capacity. That is the
+documentation's interpretation; it was not independently established for
+firmware 23.5.0 and DBI 905-ru in the guest trial. The displayed `239 GB`
+total is consistent in magnitude with the MTP result of 238.7031 GiB if the
+display rounds binary units, but the unit convention was not verified. Do not
+treat `96.99 GB` as a measured occupied-space or free-space value for the
+tested DBI version.
+
+The independent free-space comparison is the owner's 96.9 GB Switch System
+Settings observation recorded above, not the DBI bottom-left value. It
+corroborates the MTP result at the displayed precision, but not byte-for-byte:
+the display's unit base and exact byte value were not captured.
 
 ## Scope and limitations
 

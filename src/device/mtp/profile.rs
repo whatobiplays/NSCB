@@ -36,6 +36,10 @@ impl DeviceProfile {
             || self.interface.bulk_out_endpoint & 0x80 != 0
             || self.interface.bulk_in_endpoint & 0x0f == 0
             || self.interface.bulk_out_endpoint & 0x0f == 0
+            || self.interface.interrupt_in_endpoint & 0x80 == 0
+            || self.interface.interrupt_in_endpoint & 0x0f == 0
+            || self.interface.interrupt_in_endpoint == self.interface.bulk_in_endpoint
+            || self.interface.interrupt_in_endpoint == self.interface.bulk_out_endpoint
         {
             return Err(ProfileError::InvalidEndpoint);
         }
@@ -61,6 +65,8 @@ pub struct InterfaceProfile {
     pub alternate_setting: u8,
     pub bulk_in_endpoint: u8,
     pub bulk_out_endpoint: u8,
+    /// Descriptor address checked during admission and left unopened by the probe.
+    pub interrupt_in_endpoint: u8,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -108,6 +114,7 @@ pub(crate) fn dbi_profile(serial_number: String) -> DeviceProfile {
             alternate_setting: SUPPORTED_DBI_ALTERNATE_SETTING,
             bulk_in_endpoint: 0x81,
             bulk_out_endpoint: 0x01,
+            interrupt_in_endpoint: 0x82,
         },
         sd_storage: StorageMapping {
             description: "1: SD Card".to_owned(),
@@ -129,6 +136,7 @@ mod tests {
         assert_eq!(profile.interface.alternate_setting, 0);
         assert_eq!(profile.interface.bulk_in_endpoint, 0x81);
         assert_eq!(profile.interface.bulk_out_endpoint, 0x01);
+        assert_eq!(profile.interface.interrupt_in_endpoint, 0x82);
         assert_eq!(profile.sd_storage.description, "1: SD Card");
         assert!(profile.sd_storage.volume_identifier.is_none());
         assert!(!format!("{profile:?}").contains("test-only-serial"));

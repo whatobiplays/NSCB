@@ -115,12 +115,16 @@ pub enum SelectionError {
     MtpAlternateSettingUnverifiable,
     EndpointMissing,
     EndpointAmbiguous,
+    EndpointCountMismatch,
     EndpointNotBulk,
+    EndpointNotInterrupt,
     TooManyCandidates,
 }
 
-/// Confirms that the active configuration exposes the exact profiled MTP
-/// alternate setting and its two profiled bulk endpoints.
+/// Confirms the profiled MTP alternate setting and all three DBI endpoints.
+///
+/// The interrupt endpoint is validated during admission. The probe opens only
+/// the two profiled bulk endpoints.
 pub fn validate_mtp_configuration(
     interfaces: &[ConfiguredInterfaceFacts],
     profile: &DeviceProfile,
@@ -160,8 +164,38 @@ pub fn validate_mtp_configuration(
         return Err(SelectionError::MtpInterfaceMissing);
     }
 
+    if interface.endpoints.len() != 3 {
+        return Err(SelectionError::EndpointCountMismatch);
+    }
+
     validate_bulk_endpoint(interface, profile.interface.bulk_in_endpoint, true)?;
-    validate_bulk_endpoint(interface, profile.interface.bulk_out_endpoint, false)
+    validate_bulk_endpoint(interface, profile.interface.bulk_out_endpoint, false)?;
+    validate_interrupt_endpoint(interface, profile.interface.interrupt_in_endpoint)
+}
+
+fn validate_interrupt_endpoint(
+    interface: &ConfiguredInterfaceFacts,
+    address: u8,
+) -> Result<(), SelectionError> {
+    let matches: Vec<&EndpointFacts> = interface
+        .endpoints
+        .iter()
+        .filter(|endpoint| endpoint.address == address)
+        .collect();
+    let [endpoint] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            SelectionError::EndpointMissing
+        } else {
+            SelectionError::EndpointAmbiguous
+        });
+    };
+    if endpoint.transfer_type != EndpointTransferType::Interrupt
+        || endpoint.address & 0x80 == 0
+        || endpoint.address & 0x0f == 0
+    {
+        return Err(SelectionError::EndpointNotInterrupt);
+    }
+    Ok(())
 }
 
 fn validate_bulk_endpoint(
@@ -386,6 +420,10 @@ mod tests {
                     address: 0x01,
                     transfer_type: EndpointTransferType::Bulk,
                 },
+                EndpointFacts {
+                    address: 0x82,
+                    transfer_type: EndpointTransferType::Interrupt,
+                },
             ],
         }
     }
@@ -429,5 +467,30 @@ mod tests {
         let mut wrong_endpoint = approved_interface();
         wrong_endpoint.endpoints[0].transfer_type = EndpointTransferType::Interrupt;
         assert!(validate_mtp_configuration(&[wrong_endpoint], &profile).is_err());
+    }
+
+    #[test]
+    fn active_interface_validation_requires_the_exact_three_endpoint_dbi_shape() {
+        let profile = dbi_profile("device-a".to_owned());
+        assert!(validate_mtp_configuration(&[approved_interface()], &profile).is_ok());
+
+        let mut missing_interrupt = approved_interface();
+        missing_interrupt.endpoints.pop();
+        assert!(validate_mtp_configuration(&[missing_interrupt], &profile).is_err());
+
+        let mut wrong_interrupt_address = approved_interface();
+        wrong_interrupt_address.endpoints[2].address = 0x83;
+        assert!(validate_mtp_configuration(&[wrong_interrupt_address], &profile).is_err());
+
+        let mut wrong_interrupt_type = approved_interface();
+        wrong_interrupt_type.endpoints[2].transfer_type = EndpointTransferType::Bulk;
+        assert!(validate_mtp_configuration(&[wrong_interrupt_type], &profile).is_err());
+
+        let mut extra_endpoint = approved_interface();
+        extra_endpoint.endpoints.push(EndpointFacts {
+            address: 0x84,
+            transfer_type: EndpointTransferType::Interrupt,
+        });
+        assert!(validate_mtp_configuration(&[extra_endpoint], &profile).is_err());
     }
 }

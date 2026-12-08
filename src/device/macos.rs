@@ -3,6 +3,10 @@
 use crate::device::mtp::identity::{
     AttachmentIdentity, MTP_INTERFACE_CLASS, MTP_INTERFACE_PROTOCOL, MTP_INTERFACE_SUBCLASS,
 };
+use crate::device::mtp::lifecycle::{
+    ProbeEvidence, ProbeFailureKind, ProbeOperationOutcome, ProbeReport, SdCardMappingState,
+    SessionState, Settlement, TransactionState, TransferStatus,
+};
 use crate::device::mtp::native::{NativeError, run_probe_selected};
 use crate::device::mtp::profile::dbi_profile;
 use crate::device::{
@@ -111,16 +115,16 @@ impl MacosMtpAdapter {
         diagnostics.push("selection=explicit_unique".to_owned());
         diagnostics.push("provider=nusb-0.2.9; profile=dbi-mtp".to_owned());
         let probe_result = run_probe_selected(&profile, &attachment, context);
-        diagnostics.push("native_probe_returned=true; native_resources_released=true".to_owned());
-        match probe_result {
-            Ok(_report) => diagnostics.push("read_only_probe=completed".to_owned()),
-            Err(error) => {
-                if error == NativeError::InterfaceBusy {
-                    diagnostics.push(INTERFACE_CONTENTION_DIAGNOSTIC.to_owned());
-                }
-                diagnostics.push(format!("read_only_probe=failed; reason={}", error.label()));
-                return Err(map_native_error(error));
+        append_probe_diagnostics(&probe_result, diagnostics);
+        diagnostics.push(
+            "native_scope=returned; pending_transfer=none; usb_handles=scope_dropped; device_lease=scope_dropped_or_not_acquired"
+                .to_owned(),
+        );
+        if let Err(error) = probe_result {
+            if error == NativeError::InterfaceBusy {
+                diagnostics.push(INTERFACE_CONTENTION_DIAGNOSTIC.to_owned());
             }
+            return Err(map_native_error(error));
         }
 
         let final_snapshot = SnapshotHost {
@@ -338,6 +342,199 @@ fn map_adapter_error(error: DeviceAdapterError) -> DeviceDiscoveryError {
     DeviceDiscoveryError::new(code)
 }
 
+fn append_probe_diagnostics(
+    result: &Result<ProbeReport, NativeError>,
+    diagnostics: &mut Vec<String>,
+) {
+    match result {
+        Ok(report) => {
+            diagnostics.push("read_only_probe=completed".to_owned());
+            append_probe_evidence(
+                &report.evidence,
+                report.session_state,
+                report.transaction_state,
+                report.close_attempted,
+                report.settlement_threshold_exceeded,
+                report.cancelled_transfer_settled,
+                diagnostics,
+            );
+        }
+        Err(NativeError::Probe(failure)) => {
+            diagnostics.push(format!(
+                "read_only_probe=failed; reason={}",
+                probe_failure_label(&failure.kind)
+            ));
+            append_probe_evidence(
+                &failure.evidence,
+                failure.session_state,
+                failure.transaction_state,
+                failure.close_attempted,
+                failure.settlement_threshold_exceeded,
+                failure.cancelled_transfer_settled,
+                diagnostics,
+            );
+        }
+        Err(error) => diagnostics.push(format!(
+            "read_only_probe=not_started; reason={}",
+            error.label()
+        )),
+    }
+}
+
+fn append_probe_evidence(
+    evidence: &ProbeEvidence,
+    session_state: SessionState,
+    transaction_state: TransactionState,
+    close_attempted: bool,
+    settlement_threshold_exceeded: bool,
+    cancelled_transfer_settled: bool,
+    diagnostics: &mut Vec<String>,
+) {
+    let operations = evidence.operations;
+    diagnostics.push(format!(
+        "operations=get_device_info={},open_session={},get_storage_ids={},get_storage_info={},close_session={}",
+        operation_outcome_label(operations.get_device_info),
+        operation_outcome_label(operations.open_session),
+        operation_outcome_label(operations.get_storage_ids),
+        operation_outcome_label(operations.get_storage_info),
+        operation_outcome_label(operations.close_session),
+    ));
+
+    let storage_count = evidence
+        .storage_count
+        .map_or_else(|| "unavailable".to_owned(), |count| count.to_string());
+    let (storage_scan_state, matching_entries) = match evidence.sd_card_mapping {
+        crate::device::mtp::lifecycle::SdCardMappingState::NotEvaluated => (
+            "not_evaluated",
+            "matching_storage_entries=unavailable".to_owned(),
+        ),
+        crate::device::mtp::lifecycle::SdCardMappingState::Searching => (
+            "incomplete",
+            format!(
+                "matching_storage_entries_observed={}",
+                evidence.matching_storage_entries
+            ),
+        ),
+        crate::device::mtp::lifecycle::SdCardMappingState::Unique
+        | crate::device::mtp::lifecycle::SdCardMappingState::NotFound => (
+            "complete",
+            format!(
+                "matching_storage_entries={}",
+                evidence.matching_storage_entries
+            ),
+        ),
+        crate::device::mtp::lifecycle::SdCardMappingState::Ambiguous => (
+            "stopped_ambiguous",
+            format!(
+                "matching_storage_entries_at_least={}",
+                evidence.matching_storage_entries
+            ),
+        ),
+    };
+    diagnostics.push(format!(
+        "sd_mapping={}; storage_count={storage_count}; storage_scan={storage_scan_state}; {matching_entries}",
+        sd_mapping_label(evidence.sd_card_mapping),
+    ));
+    if evidence.sd_card_mapping == SdCardMappingState::Unique {
+        diagnostics.push(format!(
+            "capacity_bytes={}; free_space_bytes={}",
+            evidence
+                .capacity_bytes
+                .map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+            evidence
+                .free_space_bytes
+                .map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+        ));
+    } else {
+        diagnostics.push("capacity_bytes=unavailable; free_space_bytes=unavailable".to_owned());
+    }
+
+    diagnostics.push(format!(
+        "session_state={}; transaction_state={}; close_attempted={close_attempted}",
+        session_state_label(session_state),
+        transaction_state_label(transaction_state),
+    ));
+    diagnostics.push(format!(
+        "settlement_threshold_exceeded={settlement_threshold_exceeded}; cancelled_transfer_settled={cancelled_transfer_settled}"
+    ));
+    diagnostics.push(settlement_label(evidence.last_settlement));
+}
+
+fn operation_outcome_label(outcome: ProbeOperationOutcome) -> String {
+    if outcome.attempts == 0 {
+        "not_attempted".to_owned()
+    } else if outcome.completed == outcome.attempts {
+        format!("completed({}/{})", outcome.completed, outcome.attempts)
+    } else {
+        format!("partial({}/{})", outcome.completed, outcome.attempts)
+    }
+}
+
+fn sd_mapping_label(state: SdCardMappingState) -> &'static str {
+    match state {
+        SdCardMappingState::NotEvaluated => "not_evaluated",
+        SdCardMappingState::Searching => "search_incomplete",
+        SdCardMappingState::Unique => "unique",
+        SdCardMappingState::NotFound => "none",
+        SdCardMappingState::Ambiguous => "ambiguous",
+    }
+}
+
+fn session_state_label(state: SessionState) -> &'static str {
+    match state {
+        SessionState::NotOpened => "not_opened",
+        SessionState::Owned => "owned",
+        SessionState::Closed => "closed",
+        SessionState::Unknown => "unknown",
+    }
+}
+
+fn transaction_state_label(state: TransactionState) -> &'static str {
+    match state {
+        TransactionState::NotStarted => "not_started",
+        TransactionState::Complete => "complete",
+        TransactionState::Unknown => "unknown",
+    }
+}
+
+fn settlement_label(settlement: Option<Settlement>) -> String {
+    match settlement {
+        Some(settlement) => format!(
+            "transfer_settlement=terminal; elapsed_millis={}; within_threshold={}; cancellation_requested_against_pending={}; terminal_status={}",
+            settlement.elapsed.as_millis(),
+            settlement.within_threshold,
+            settlement.cancellation_requested_against_pending,
+            transfer_status_label(settlement.terminal_status),
+        ),
+        None => "transfer_settlement=none_recorded; pending_transfer=none_at_return".to_owned(),
+    }
+}
+
+fn transfer_status_label(status: Option<TransferStatus>) -> &'static str {
+    match status {
+        Some(TransferStatus::Completed) => "completed",
+        Some(TransferStatus::Cancelled) => "cancelled",
+        Some(TransferStatus::Disconnected) => "disconnected",
+        Some(TransferStatus::Failed) => "failed",
+        None => "unknown",
+    }
+}
+
+fn probe_failure_label(kind: &ProbeFailureKind) -> &'static str {
+    match kind {
+        ProbeFailureKind::CallerCancelled => "caller_cancelled",
+        ProbeFailureKind::InvocationDeadline => "invocation_deadline",
+        ProbeFailureKind::Transfer(_) => "transfer_failure",
+        ProbeFailureKind::Protocol(_) => "protocol_failure",
+        ProbeFailureKind::DeviceRejected(_) => "device_rejected",
+        ProbeFailureKind::UnsupportedOperations => "unsupported_operations",
+        ProbeFailureKind::NoSdCardMapping => "sd_card_mapping_not_found",
+        ProbeFailureKind::AmbiguousSdCardMapping => "sd_card_mapping_ambiguous",
+        ProbeFailureKind::ConnectionInvalid => "connection_invalid",
+        ProbeFailureKind::CleanupFailed => "cleanup_failed",
+    }
+}
+
 fn map_native_error(error: NativeError) -> DeviceDiscoveryError {
     let code = match error {
         NativeError::Cancelled | NativeError::DeadlineExpired => {
@@ -363,7 +560,13 @@ fn map_native_error(error: NativeError) -> DeviceDiscoveryError {
         | NativeError::InterfaceClaimFailed
         | NativeError::EndpointOpenFailed => DeviceDiscoveryErrorCode::PrerequisiteUnavailable,
         NativeError::EnumerationFailed => DeviceDiscoveryErrorCode::DiscoveryFailed,
-        NativeError::Probe(_) => DeviceDiscoveryErrorCode::ProbeUnavailable,
+        NativeError::Probe(failure) => match failure.kind {
+            crate::device::mtp::lifecycle::ProbeFailureKind::CallerCancelled
+            | crate::device::mtp::lifecycle::ProbeFailureKind::InvocationDeadline => {
+                DeviceDiscoveryErrorCode::Cancelled
+            }
+            _ => DeviceDiscoveryErrorCode::ProbeUnavailable,
+        },
     };
     DeviceDiscoveryError::new(code)
 }
@@ -372,6 +575,11 @@ fn map_native_error(error: NativeError) -> DeviceDiscoveryError {
 mod tests {
     use super::{SnapshotHost, connection_identity, digest_hex, observation, selector_for_serial};
     use crate::device::mtp::identity::AttachmentIdentity;
+    use crate::device::mtp::lifecycle::{
+        OperationOutcomes, ProbeEvidence, ProbeFailure, ProbeFailureKind, ProbeOperationOutcome,
+        ProbeReport, SdCardMappingState, SessionState, Settlement, TransactionState,
+        TransferStatus,
+    };
     use crate::device::{
         DeviceIdentityEvidence, DeviceSelector, ResponderContinuityState, StableIdentityProof,
     };
@@ -457,5 +665,164 @@ mod tests {
         assert!(super::INTERFACE_CONTENTION_DIAGNOSTIC.contains("another_local_mtp_client"));
         assert!(super::INTERFACE_CONTENTION_DIAGNOSTIC.contains("no_client_displaced"));
         assert!(!super::INTERFACE_CONTENTION_DIAGNOSTIC.contains("serial"));
+    }
+
+    fn probe_failure(kind: ProbeFailureKind) -> ProbeFailure {
+        ProbeFailure {
+            kind,
+            session_state: SessionState::NotOpened,
+            transaction_state: TransactionState::NotStarted,
+            close_attempted: false,
+            settlement_threshold_exceeded: false,
+            cancelled_transfer_settled: false,
+            evidence: Box::new(ProbeEvidence::default()),
+        }
+    }
+
+    fn completed_probe_evidence() -> ProbeEvidence {
+        let one = ProbeOperationOutcome {
+            attempts: 1,
+            completed: 1,
+        };
+        ProbeEvidence {
+            operations: OperationOutcomes {
+                get_device_info: one,
+                open_session: one,
+                get_storage_ids: one,
+                get_storage_info: ProbeOperationOutcome {
+                    attempts: 2,
+                    completed: 2,
+                },
+                close_session: one,
+            },
+            storage_count: Some(2),
+            sd_card_mapping: SdCardMappingState::Unique,
+            matching_storage_entries: 1,
+            capacity_bytes: Some(900),
+            free_space_bytes: Some(300),
+            ..ProbeEvidence::default()
+        }
+    }
+
+    #[test]
+    fn probe_diagnostics_use_success_report_values() {
+        let report = ProbeReport {
+            sd_card_capacity_bytes: 900,
+            sd_card_free_space_bytes: 300,
+            storage_count: 2,
+            session_state: SessionState::Closed,
+            transaction_state: TransactionState::Complete,
+            transactions_completed: 6,
+            close_attempted: true,
+            settlement_threshold_exceeded: false,
+            cancelled_transfer_settled: false,
+            evidence: completed_probe_evidence(),
+        };
+        let mut diagnostics = Vec::new();
+
+        super::append_probe_diagnostics(&Ok(report), &mut diagnostics);
+
+        let output = diagnostics.join("\n");
+        assert!(output.contains("get_device_info=completed(1/1)"));
+        assert!(output.contains("get_storage_info=completed(2/2)"));
+        assert!(output.contains("sd_mapping=unique"));
+        assert!(output.contains("capacity_bytes=900"));
+        assert!(output.contains("free_space_bytes=300"));
+        assert!(output.contains("session_state=closed"));
+        assert!(output.contains("transaction_state=complete"));
+        assert!(output.contains("close_attempted=true"));
+        assert!(!output.contains("fixture-serial"));
+    }
+
+    #[test]
+    fn probe_diagnostics_preserve_failure_settlement_and_threshold_evidence() {
+        let mut failure = probe_failure(ProbeFailureKind::InvocationDeadline);
+        failure.session_state = SessionState::Unknown;
+        failure.transaction_state = TransactionState::Unknown;
+        failure.close_attempted = true;
+        failure.settlement_threshold_exceeded = true;
+        failure.evidence = Box::new(ProbeEvidence {
+            operations: OperationOutcomes {
+                get_device_info: ProbeOperationOutcome {
+                    attempts: 1,
+                    completed: 1,
+                },
+                open_session: ProbeOperationOutcome {
+                    attempts: 1,
+                    completed: 1,
+                },
+                get_storage_ids: ProbeOperationOutcome {
+                    attempts: 1,
+                    completed: 1,
+                },
+                get_storage_info: ProbeOperationOutcome {
+                    attempts: 3,
+                    completed: 2,
+                },
+                ..OperationOutcomes::default()
+            },
+            storage_count: Some(3),
+            sd_card_mapping: SdCardMappingState::Searching,
+            matching_storage_entries: 1,
+            last_settlement: Some(Settlement {
+                elapsed: std::time::Duration::from_millis(5_200),
+                within_threshold: false,
+                cancellation_requested_against_pending: true,
+                terminal_status: Some(TransferStatus::Completed),
+            }),
+            ..completed_probe_evidence()
+        });
+        let mut diagnostics = Vec::new();
+
+        super::append_probe_diagnostics(&Err(super::NativeError::Probe(failure)), &mut diagnostics);
+
+        let output = diagnostics.join("\n");
+        assert!(output.contains("get_storage_info=partial(2/3)"));
+        assert!(output.contains("sd_mapping=search_incomplete"));
+        assert!(output.contains("storage_scan=incomplete"));
+        assert!(output.contains("matching_storage_entries_observed=1"));
+        assert!(output.contains("capacity_bytes=unavailable"));
+        assert!(output.contains("free_space_bytes=unavailable"));
+        assert!(output.contains("session_state=unknown"));
+        assert!(output.contains("settlement_threshold_exceeded=true"));
+        assert!(output.contains("elapsed_millis=5200"));
+        assert!(output.contains("cancellation_requested_against_pending=true"));
+        assert!(output.contains("terminal_status=completed"));
+    }
+
+    #[test]
+    fn probe_diagnostics_report_ambiguous_match_count_as_a_lower_bound() {
+        let mut failure = probe_failure(ProbeFailureKind::AmbiguousSdCardMapping);
+        failure.evidence = Box::new(ProbeEvidence {
+            sd_card_mapping: SdCardMappingState::Ambiguous,
+            matching_storage_entries: 2,
+            ..ProbeEvidence::default()
+        });
+        let mut diagnostics = Vec::new();
+
+        super::append_probe_diagnostics(&Err(super::NativeError::Probe(failure)), &mut diagnostics);
+
+        let output = diagnostics.join("\n");
+        assert!(output.contains("storage_scan=stopped_ambiguous"));
+        assert!(output.contains("matching_storage_entries_at_least=2"));
+    }
+
+    #[test]
+    fn nested_probe_cancellation_and_deadline_map_to_the_cancelled_cli_class() {
+        for kind in [
+            ProbeFailureKind::CallerCancelled,
+            ProbeFailureKind::InvocationDeadline,
+        ] {
+            let error = super::map_native_error(super::NativeError::Probe(probe_failure(kind)));
+            assert_eq!(error.code(), super::DeviceDiscoveryErrorCode::Cancelled);
+        }
+
+        let error = super::map_native_error(super::NativeError::Probe(probe_failure(
+            ProbeFailureKind::UnsupportedOperations,
+        )));
+        assert_eq!(
+            error.code(),
+            super::DeviceDiscoveryErrorCode::ProbeUnavailable
+        );
     }
 }

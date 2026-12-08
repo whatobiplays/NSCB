@@ -375,6 +375,78 @@ pub enum ProbeFailureKind {
     CleanupFailed,
 }
 
+/// Counts requested and successfully acknowledged transactions for one MTP operation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProbeOperationOutcome {
+    /// Number of times the lifecycle requested this operation.
+    pub attempts: usize,
+    /// Number of successful terminal responses with valid parameters and required data.
+    pub completed: usize,
+}
+
+/// Sanitized transaction counts for the read-only MTP sequence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OperationOutcomes {
+    pub get_device_info: ProbeOperationOutcome,
+    pub open_session: ProbeOperationOutcome,
+    pub get_storage_ids: ProbeOperationOutcome,
+    pub get_storage_info: ProbeOperationOutcome,
+    pub close_session: ProbeOperationOutcome,
+}
+
+impl OperationOutcomes {
+    fn outcome_mut(&mut self, operation: u16) -> Option<&mut ProbeOperationOutcome> {
+        match operation {
+            OP_GET_DEVICE_INFO => Some(&mut self.get_device_info),
+            OP_OPEN_SESSION => Some(&mut self.open_session),
+            OP_GET_STORAGE_IDS => Some(&mut self.get_storage_ids),
+            OP_GET_STORAGE_INFO => Some(&mut self.get_storage_info),
+            OP_CLOSE_SESSION => Some(&mut self.close_session),
+            _ => None,
+        }
+    }
+
+    fn record_attempt(&mut self, operation: u16) {
+        if let Some(outcome) = self.outcome_mut(operation) {
+            outcome.attempts = outcome.attempts.saturating_add(1);
+        }
+    }
+
+    fn record_completed(&mut self, operation: u16) {
+        if let Some(outcome) = self.outcome_mut(operation) {
+            outcome.completed = outcome.completed.saturating_add(1);
+        }
+    }
+}
+
+/// State of the SD Card description match across the complete storage list.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SdCardMappingState {
+    /// Storage information has not been evaluated.
+    #[default]
+    NotEvaluated,
+    /// The list is still being checked, so no unique mapping is established.
+    Searching,
+    /// Exactly one storage matched the approved description.
+    Unique,
+    /// The complete list contained no matching storage.
+    NotFound,
+    /// More than one storage matched the approved description.
+    Ambiguous,
+}
+
+/// Sanitized evidence retained from a successful or failed probe.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProbeEvidence {
+    pub operations: OperationOutcomes,
+    pub storage_count: Option<usize>,
+    pub sd_card_mapping: SdCardMappingState,
+    pub matching_storage_entries: usize,
+    pub capacity_bytes: Option<u64>,
+    pub free_space_bytes: Option<u64>,
+    pub last_settlement: Option<Settlement>,
+}
+
 /// The final protocol state reported with a failed probe.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeFailure {
@@ -384,6 +456,7 @@ pub struct ProbeFailure {
     pub close_attempted: bool,
     pub settlement_threshold_exceeded: bool,
     pub cancelled_transfer_settled: bool,
+    pub evidence: Box<ProbeEvidence>,
 }
 
 /// Sanitized result of a successful read-only capacity inspection.
@@ -393,7 +466,12 @@ pub struct ProbeReport {
     pub sd_card_free_space_bytes: u64,
     pub storage_count: usize,
     pub session_state: SessionState,
+    pub transaction_state: TransactionState,
     pub transactions_completed: usize,
+    pub close_attempted: bool,
+    pub settlement_threshold_exceeded: bool,
+    pub cancelled_transfer_settled: bool,
+    pub evidence: ProbeEvidence,
 }
 
 /// The protocol driver depends on a transfer provider, so offline tests exercise the same
@@ -426,6 +504,7 @@ struct ProbeState {
     close_attempted: bool,
     settlement_threshold_exceeded: bool,
     cancelled_transfer_settled: bool,
+    evidence: ProbeEvidence,
 }
 
 impl Default for ProbeState {
@@ -439,6 +518,7 @@ impl Default for ProbeState {
             close_attempted: false,
             settlement_threshold_exceeded: false,
             cancelled_transfer_settled: false,
+            evidence: ProbeEvidence::default(),
         }
     }
 }
@@ -494,7 +574,12 @@ where
                         sd_card_free_space_bytes: free_space,
                         storage_count,
                         session_state: state.session,
+                        transaction_state: state.transaction,
                         transactions_completed: state.transactions_completed,
+                        close_attempted: state.close_attempted,
+                        settlement_threshold_exceeded: state.settlement_threshold_exceeded,
+                        cancelled_transfer_settled: state.cancelled_transfer_settled,
+                        evidence: state.evidence.clone(),
                     }),
                 },
                 Err(kind) => Err(probe_failure(
@@ -588,6 +673,8 @@ where
     .ok_or(ProbeFailureKind::Protocol(ProtocolError::InvalidDataset))?;
     let storage_ids =
         parse_storage_ids(&storage_payload, budget).map_err(ProbeFailureKind::Protocol)?;
+    state.evidence.storage_count = Some(storage_ids.len());
+    state.evidence.sd_card_mapping = SdCardMappingState::Searching;
     check_context(context, clock.now())?;
 
     let mut matching_storage = None;
@@ -612,17 +699,27 @@ where
                 .volume_identifier
                 .as_ref()
                 .is_none_or(|expected| expected == &info.volume_identifier);
-        if matches
-            && matching_storage
+        if matches {
+            state.evidence.matching_storage_entries =
+                state.evidence.matching_storage_entries.saturating_add(1);
+            if matching_storage
                 .replace((info.max_capacity, info.free_space_bytes))
                 .is_some()
-        {
-            return Err(ProbeFailureKind::AmbiguousSdCardMapping);
+            {
+                state.evidence.sd_card_mapping = SdCardMappingState::Ambiguous;
+                return Err(ProbeFailureKind::AmbiguousSdCardMapping);
+            }
         }
         check_context(context, clock.now())?;
     }
 
-    let (capacity, free_space) = matching_storage.ok_or(ProbeFailureKind::NoSdCardMapping)?;
+    let Some((capacity, free_space)) = matching_storage else {
+        state.evidence.sd_card_mapping = SdCardMappingState::NotFound;
+        return Err(ProbeFailureKind::NoSdCardMapping);
+    };
+    state.evidence.sd_card_mapping = SdCardMappingState::Unique;
+    state.evidence.capacity_bytes = Some(capacity);
+    state.evidence.free_space_bytes = Some(free_space);
     if budget.consumed() > MAX_AGGREGATE_DATA_BYTES {
         return Err(ProbeFailureKind::Protocol(
             ProtocolError::AggregateLimitExceeded,
@@ -665,6 +762,7 @@ where
         check_context(context, clock.now())?;
     }
 
+    state.evidence.operations.record_attempt(request.operation);
     let (transaction_id, previous_next_id) = if state.session == SessionState::Owned {
         state.take_transaction_id()
     } else {
@@ -719,7 +817,13 @@ where
         Err(error) => {
             record_settlement_outcome(state, &error);
             if let Some(container) = error.terminal_container.as_deref() {
-                record_terminal_response(container, transaction_id, request.operation, state);
+                record_terminal_response(
+                    container,
+                    transaction_id,
+                    request.operation,
+                    !request.expects_data || data_payload.is_some(),
+                    state,
+                );
             }
             return Err(resolve_transfer_failure(
                 error,
@@ -744,6 +848,10 @@ where
             ProtocolError::InvalidResponseParameters,
         ));
     }
+    state
+        .evidence
+        .operations
+        .record_completed(request.operation);
     Ok(data_payload)
 }
 
@@ -751,6 +859,7 @@ fn record_terminal_response(
     bytes: &[u8],
     transaction_id: u32,
     operation: u16,
+    required_data_received: bool,
     state: &mut ProbeState,
 ) {
     let Ok(container) = decode_container(bytes) else {
@@ -771,6 +880,9 @@ fn record_terminal_response(
     }
     if response.code != RESPONSE_OK {
         return;
+    }
+    if required_data_received {
+        state.evidence.operations.record_completed(operation);
     }
     match operation {
         OP_OPEN_SESSION => {
@@ -893,10 +1005,14 @@ fn probe_failure(kind: ProbeFailureKind, state: &ProbeState) -> ProbeFailure {
         close_attempted: state.close_attempted,
         settlement_threshold_exceeded: state.settlement_threshold_exceeded,
         cancelled_transfer_settled: state.cancelled_transfer_settled,
+        evidence: Box::new(state.evidence.clone()),
     }
 }
 
 fn record_settlement_outcome(state: &mut ProbeState, failure: &TransferFailure) {
+    if let Some(settlement) = failure.settlement {
+        state.evidence.last_settlement = Some(settlement);
+    }
     state.settlement_threshold_exceeded |= failure
         .settlement
         .is_some_and(|settlement| !settlement.within_threshold);
@@ -1123,6 +1239,30 @@ mod tests {
     }
 
     #[test]
+    fn terminal_response_requires_the_data_phase_before_counting_data_operations() {
+        let response = [12, 0, 0, 0, 3, 0, 1, 0x20, 0, 0, 0, 0];
+
+        for (required_data_received, expected_completed) in [(false, 0), (true, 1)] {
+            let mut state = super::ProbeState::default();
+            state.evidence.operations.record_attempt(OP_GET_DEVICE_INFO);
+
+            super::record_terminal_response(
+                &response,
+                0,
+                OP_GET_DEVICE_INFO,
+                required_data_received,
+                &mut state,
+            );
+
+            assert_eq!(
+                state.evidence.operations.get_device_info.completed,
+                expected_completed
+            );
+            assert_eq!(state.transaction, TransactionState::Complete);
+        }
+    }
+
+    #[test]
     fn cancelled_open_session_response_establishes_ownership_before_cleanup() {
         let cancellation = CancellationHandle::new();
         let context =
@@ -1157,6 +1297,14 @@ mod tests {
             ]
         );
         assert_eq!(io.commands.last().unwrap().0, OP_CLOSE_SESSION);
+
+        assert_eq!(failure.evidence.operations.get_device_info.attempts, 1);
+        assert_eq!(failure.evidence.operations.get_device_info.completed, 1);
+        assert_eq!(failure.evidence.operations.open_session.attempts, 1);
+        assert_eq!(failure.evidence.operations.open_session.completed, 1);
+        assert_eq!(failure.evidence.operations.get_storage_ids.attempts, 0);
+        assert_eq!(failure.evidence.operations.close_session.attempts, 1);
+        assert_eq!(failure.evidence.operations.close_session.completed, 1);
     }
 
     #[test]
@@ -1201,6 +1349,9 @@ mod tests {
         transaction_id: u32,
         data_sent: bool,
         commands: Vec<(u16, ExecutionMode)>,
+        storage_info_requests: usize,
+        include_second_storage_id: bool,
+        cancel_on_second_storage_info: bool,
     }
 
     impl MtpIo for SuccessfulProbeCancelledDuringClose {
@@ -1214,6 +1365,9 @@ mod tests {
             self.operation = Some(command.code);
             self.transaction_id = command.transaction_id;
             self.data_sent = false;
+            if command.code == OP_GET_STORAGE_INFO {
+                self.storage_info_requests += 1;
+            }
             self.commands.push((command.code, mode));
             Ok(())
         }
@@ -1224,9 +1378,32 @@ mod tests {
             mode: ExecutionMode,
         ) -> Result<Vec<u8>, TransferFailure> {
             let operation = self.operation.expect("a command precedes every response");
+            if operation == OP_GET_STORAGE_INFO
+                && self.cancel_on_second_storage_info
+                && self.storage_info_requests == 2
+                && !self.data_sent
+            {
+                self.cancellation.cancel();
+                return Err(TransferFailure {
+                    cause: TransferFailureCause::CallerCancelled,
+                    settlement: Some(super::Settlement {
+                        elapsed: Duration::from_millis(12),
+                        within_threshold: true,
+                        cancellation_requested_against_pending: true,
+                        terminal_status: Some(TransferStatus::Cancelled),
+                    }),
+                    submitted: true,
+                    terminal_bytes: None,
+                    terminal_container: None,
+                });
+            }
             let data = match operation {
                 OP_GET_DEVICE_INFO => Some(device_info_dataset()),
-                OP_GET_STORAGE_IDS => Some(storage_ids_dataset()),
+                OP_GET_STORAGE_IDS => Some(if self.include_second_storage_id {
+                    storage_ids_dataset_for(&[1, 2])
+                } else {
+                    storage_ids_dataset()
+                }),
                 OP_GET_STORAGE_INFO => Some(storage_info_dataset()),
                 _ => None,
             };
@@ -1272,9 +1449,15 @@ mod tests {
     }
 
     fn storage_ids_dataset() -> Vec<u8> {
+        storage_ids_dataset_for(&[1])
+    }
+
+    fn storage_ids_dataset_for(ids: &[u32]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&1_u32.to_le_bytes());
-        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+        for storage_id in ids {
+            bytes.extend_from_slice(&storage_id.to_le_bytes());
+        }
         bytes
     }
 
@@ -1301,6 +1484,44 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_during_storage_scan_keeps_mapping_incomplete() {
+        let cancellation = CancellationHandle::new();
+        let context =
+            DeviceDiscoveryContext::new(&cancellation, Instant::now() + Duration::from_secs(10));
+        let mut io = SuccessfulProbeCancelledDuringClose {
+            cancellation: cancellation.clone(),
+            operation: None,
+            transaction_id: 0,
+            data_sent: false,
+            commands: Vec::new(),
+            storage_info_requests: 0,
+            include_second_storage_id: true,
+            cancel_on_second_storage_info: true,
+        };
+
+        let failure = execute_probe(
+            &mut io,
+            &dbi_profile("fixture-serial".to_owned()),
+            &context,
+            &TestClock::default(),
+        )
+        .unwrap_err();
+
+        assert_eq!(failure.kind, ProbeFailureKind::CallerCancelled);
+        assert_eq!(
+            failure.evidence.sd_card_mapping,
+            super::SdCardMappingState::Searching
+        );
+        assert_eq!(failure.evidence.storage_count, Some(2));
+        assert_eq!(failure.evidence.matching_storage_entries, 1);
+        assert_eq!(failure.evidence.capacity_bytes, None);
+        assert_eq!(failure.evidence.free_space_bytes, None);
+        assert_eq!(failure.evidence.operations.get_storage_info.attempts, 2);
+        assert_eq!(failure.evidence.operations.get_storage_info.completed, 1);
+        assert!(!failure.close_attempted);
+    }
+
+    #[test]
     fn cancelled_close_response_preserves_confirmed_closed_session() {
         let cancellation = CancellationHandle::new();
         let context =
@@ -1311,6 +1532,9 @@ mod tests {
             transaction_id: 0,
             data_sent: false,
             commands: Vec::new(),
+            storage_info_requests: 0,
+            include_second_storage_id: false,
+            cancel_on_second_storage_info: false,
         };
 
         let failure = execute_probe(
@@ -1336,5 +1560,16 @@ mod tests {
                 (OP_CLOSE_SESSION, ExecutionMode::Cleanup),
             ]
         );
+
+        assert_eq!(failure.evidence.operations.get_device_info.attempts, 1);
+        assert_eq!(failure.evidence.operations.get_device_info.completed, 1);
+        assert_eq!(failure.evidence.operations.open_session.attempts, 1);
+        assert_eq!(failure.evidence.operations.open_session.completed, 1);
+        assert_eq!(failure.evidence.operations.get_storage_ids.attempts, 1);
+        assert_eq!(failure.evidence.operations.get_storage_ids.completed, 1);
+        assert_eq!(failure.evidence.operations.get_storage_info.attempts, 1);
+        assert_eq!(failure.evidence.operations.get_storage_info.completed, 1);
+        assert_eq!(failure.evidence.operations.close_session.attempts, 1);
+        assert_eq!(failure.evidence.operations.close_session.completed, 1);
     }
 }
