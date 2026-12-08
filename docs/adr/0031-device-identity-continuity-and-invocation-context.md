@@ -89,6 +89,25 @@ read-only observations. It does not resolve native transport cancellation
 settlement or any other provider findings. No USB dependency or native adapter
 is approved by this decision.
 
+### Subsequent Issue #31 implementation disposition
+
+Issue #31 later approved a bounded production adapter for the experimentally
+tested DBI profile. The macOS arm64 build pins `nusb` 0.2.9 as a target-specific
+dependency and uses its blocking API without enabling Tokio or smol. Passive
+discovery reports unknown responder continuity. Explicit inspection checks
+the selected attachment and performs only the approved read-only MTP metadata
+sequence, with session cleanup and terminal resource settlement. The adapter
+does not change USB configuration or alternate settings, reset the device, or
+displace an interface owner.
+
+This later implementation does not change the shared identity contract above.
+IOKit attachment facts remain connection evidence, not responder identity.
+The per-device lease coordinates this process only. Guest qualification
+supports provider and protocol feasibility but does not prove direct macOS
+host availability. Direct-host availability and final release qualification
+remain open under Issue #47. The standalone qualification crate remains
+experimental and is not a production dependency.
+
 A future operation could establish sufficient continuity within one
 invocation by obtaining a fresh explicit selection and an adapter-owned
 session for that exact connection, then checking its state before and after

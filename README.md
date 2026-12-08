@@ -471,6 +471,13 @@ resolves Cargo, rustc, rustfmt, Cargo Clippy, and clippy-driver from the Rust
 and puts the pinned toolchain directory first when locating Clippy, so caller
 PATH entries do not select alternate Rust tools:
 
+The macOS arm64 target uses `nusb` 0.2.9 for USB discovery and transport. It is
+an exact, target-specific dependency; other targets do not compile it. NSCB
+uses nusb's blocking `MaybeFuture::wait()` API without enabling its optional
+Tokio or smol features, so the adapter adds no async-runtime dependency. The
+crate is licensed under Apache-2.0 OR MIT. It uses macOS IOKit through nusb's
+platform implementation and does not install or manage a background service.
+
 ```sh
 make all
 ```
@@ -514,7 +521,10 @@ for supported profiles, encrypted NCA/NSX limitations, evidence and budgets.
 ## Device discovery
 
 `nscb device list [--json]` lists discovered devices. `nscb device inspect
---device <selector> [--json]` inspects one explicitly selected device. Native
-discovery adapters are unavailable in this build. See [Device discovery](docs/device-discovery.md)
-for selection rules, capability states, adapter freshness requirements, and
-binding revalidation.
+--device <selector> [--json] [--diagnostics]` inspects one explicitly selected
+device. The native adapter is available on macOS arm64; other targets report
+that no native adapter is available. `--diagnostics` writes sanitized provider
+and contention details to stderr after inspection cleanup, leaving JSON on
+stdout unchanged. See [Device discovery](docs/device-discovery.md) for
+selection rules, capability states, attachment and responder identity,
+cancellation, and binding revalidation.

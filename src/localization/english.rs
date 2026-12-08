@@ -1637,5 +1637,6 @@ mod tests {
         let usage = super::device_usage();
         assert!(usage.contains("nscb device list"));
         assert!(usage.contains("nscb device inspect --device <selector>"));
+        assert!(usage.contains("--diagnostics"));
     }
 }
