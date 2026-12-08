@@ -45,13 +45,15 @@ completion and safe release are established.
 
 ## Qualified profile and evidence limits
 
-The production adapter is restricted to Apple Silicon macOS and the approved
-DBI profile: VID/PID `057e:201d`, a unique nonempty serial selected from the
-private profile, interface 0, alternate setting 0, MTP class tuple `06/01/01`,
-bulk IN `0x81`, bulk OUT `0x01`, and the expected third interrupt-IN endpoint
-`0x82`. Admission validates the third endpoint descriptor but never opens or
-uses it. The SD Card mapping `1: SD Card` remains profile-specific and
-provisional where the responder description does not establish the mapping.
+The production adapter is restricted to Apple Silicon macOS. Its built-in DBI
+descriptor profile requires VID/PID `057e:201d`, interface 0, alternate setting
+0, MTP class tuple `06/01/01`, bulk IN `0x81`, bulk OUT `0x01`, and interrupt-IN
+endpoint `0x82`. Production obtains the serial from the explicitly selected
+passive discovery result. The private profile, including its serial selector,
+belongs exclusively to the standalone experimental instrument; production
+does not read it. Admission validates the interrupt endpoint descriptor but
+never opens or uses it. The SD Card mapping `1: SD Card` remains profile-specific
+and provisional where the responder description does not establish the mapping.
 
 The successful read-only MTP exchange was performed in the existing UTM
 macOS guest with USB passthrough. It supports protocol feasibility for the
