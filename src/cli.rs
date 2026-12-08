@@ -8,19 +8,22 @@ use crate::standalone::history::{
     SubmissionKind, WorkspaceSelection,
 };
 use crate::standalone::{CopyDestinationSelection, StandaloneConfig};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use nscb::MacosMtpAdapter;
 use nscb::{
     CancellationHandle, ConflictPolicy, ContainerProbeError, ContainerProbeErrorCode,
     CopyBatchCheckpointError, CopyBatchEventConsumer, CopyBatchEventKind, CopyBatchPlan,
     CopyBatchRequest, CopyBatchResult, CopyBatchSession, CopyBatchSessionSnapshot,
-    CopyThroughRequest, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceSelector, Engine,
-    ExtractionRequest, ExtractionSelection, ExtractionSelectors, InputResolutionCapabilities,
-    InputResolutionControl, InputResolutionRequest, InputSelection, InputSelectionSource,
-    InspectionErrorCode, InspectionHost, InspectionPreflightStatus, InspectionRequest,
-    InspectionResult, JobState, LocalSplitTrustStore, NcaContentId, NcaContentType,
-    OperationEventConsumer, OperationEventKind, OperationFailureCode, OperationPlan,
-    OperationResult, OperationSession, OperationSessionSnapshot, ProgramId, SplitLayout,
-    SplitQualificationKind, SplitRequest, SplitTrustWriter, UnavailableDeviceDiscoveryHost,
-    VerificationErrorCode, VerificationProfile, VerificationRequest,
+    CopyThroughRequest, DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode,
+    DeviceDiscoveryHost, DeviceInspection, DeviceSelector, Engine, ExtractionRequest,
+    ExtractionSelection, ExtractionSelectors, InputResolutionCapabilities, InputResolutionControl,
+    InputResolutionRequest, InputSelection, InputSelectionSource, InspectionErrorCode,
+    InspectionHost, InspectionPreflightStatus, InspectionRequest, InspectionResult, JobState,
+    LocalSplitTrustStore, NcaContentId, NcaContentType, OperationEventConsumer, OperationEventKind,
+    OperationFailureCode, OperationPlan, OperationResult, OperationSession,
+    OperationSessionSnapshot, ProgramId, SplitLayout, SplitQualificationKind, SplitRequest,
+    SplitTrustWriter, UnavailableDeviceDiscoveryHost, VerificationErrorCode, VerificationProfile,
+    VerificationRequest,
 };
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -29,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 const EXIT_SUCCESS: i32 = 0;
 const EXIT_USAGE: i32 = 2;
@@ -36,6 +40,7 @@ const EXIT_INPUT: i32 = 3;
 const EXIT_CONFLICT: i32 = 4;
 const EXIT_PROVIDER_DEVICE: i32 = 5;
 const EXIT_CANCELLED: i32 = 6;
+const DEVICE_INVOCATION_DEADLINE: Duration = Duration::from_secs(60);
 const EXIT_INTERNAL: i32 = 7;
 const EXIT_COMPLETED_WITH_ISSUES: i32 = 8;
 const EXTRACTION_USAGE: &str = concat!(
@@ -796,7 +801,7 @@ pub(crate) fn run(
 fn run_with_device_host(
     args: &[OsString],
     engine: &Engine,
-    device_host: &dyn DeviceDiscoveryHost,
+    device_host: &dyn DeviceCommandHost,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
@@ -1043,6 +1048,9 @@ pub(crate) fn run_with_standalone_config(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let device_host = MacosMtpAdapter::new();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let device_host = UnavailableDeviceDiscoveryHost;
     #[cfg(target_os = "macos")]
     {
@@ -1071,6 +1079,9 @@ pub(crate) fn run_with_reporting_and_standalone_config(
 ) -> i32 {
     let control = reporting.control();
     let (stdout, stderr) = reporting.writers();
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let device_host = MacosMtpAdapter::new();
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let device_host = UnavailableDeviceDiscoveryHost;
     run_with_control(
         args,
@@ -1131,7 +1142,7 @@ pub(crate) fn requires_reporting_session(args: &[OsString]) -> bool {
 fn run_with_control(
     args: &[OsString],
     engine: &Engine,
-    device_host: &dyn DeviceDiscoveryHost,
+    device_host: &dyn DeviceCommandHost,
     standalone: Option<&StandaloneConfig>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
@@ -1306,6 +1317,54 @@ fn run_with_control(
     }
 }
 
+struct DeviceCommandInspection {
+    result: Result<DeviceInspection, DeviceDiscoveryError>,
+    diagnostics: Vec<String>,
+}
+
+trait DeviceCommandHost: DeviceDiscoveryHost {
+    fn inspect_selected(
+        &self,
+        engine: &Engine,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+        _include_diagnostics: bool,
+    ) -> DeviceCommandInspection;
+}
+
+impl DeviceCommandHost for UnavailableDeviceDiscoveryHost {
+    fn inspect_selected(
+        &self,
+        engine: &Engine,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+        _include_diagnostics: bool,
+    ) -> DeviceCommandInspection {
+        DeviceCommandInspection {
+            result: engine.inspect_device_with_context(self, selector, context),
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+impl DeviceCommandHost for MacosMtpAdapter {
+    fn inspect_selected(
+        &self,
+        engine: &Engine,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+        include_diagnostics: bool,
+    ) -> DeviceCommandInspection {
+        let (result, diagnostics) =
+            self.inspect_selected_with_diagnostics(engine, selector, context, include_diagnostics);
+        DeviceCommandInspection {
+            result,
+            diagnostics,
+        }
+    }
+}
+
 enum DeviceCommandAction {
     List,
     Inspect(DeviceSelector),
@@ -1314,6 +1373,7 @@ enum DeviceCommandAction {
 struct DeviceCommandInvocation {
     action: DeviceCommandAction,
     json: bool,
+    diagnostics: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1331,6 +1391,7 @@ fn parse_device_command(
         _ => return Err(DeviceCommandParseError::Usage),
     };
     let mut json = false;
+    let mut diagnostics = false;
     let mut selector = None;
     let mut index = 2;
     while index < args.len() {
@@ -1339,6 +1400,11 @@ fn parse_device_command(
                 return Err(DeviceCommandParseError::Usage);
             }
             json = true;
+            index += 1;
+            continue;
+        }
+        if args[index] == OsStr::new("--diagnostics") && action == 1 && !diagnostics {
+            diagnostics = true;
             index += 1;
             continue;
         }
@@ -1364,13 +1430,17 @@ fn parse_device_command(
         (1, Some(selector)) => DeviceCommandAction::Inspect(selector),
         _ => return Err(DeviceCommandParseError::Usage),
     };
-    Ok(DeviceCommandInvocation { action, json })
+    Ok(DeviceCommandInvocation {
+        action,
+        json,
+        diagnostics,
+    })
 }
 
 fn run_device_command(
     args: &[OsString],
     engine: &Engine,
-    host: &dyn DeviceDiscoveryHost,
+    host: &dyn DeviceCommandHost,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
@@ -1397,8 +1467,24 @@ fn run_device_command(
         }
     };
 
+    let cancellation = match scoped_cancellation() {
+        Ok(cancellation) => cancellation,
+        Err(_) => {
+            return emit_device_error(
+                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                invocation.json,
+                stdout,
+                stderr,
+            );
+        }
+    };
+    let context = DeviceDiscoveryContext::new(
+        cancellation.handle(),
+        Instant::now() + DEVICE_INVOCATION_DEADLINE,
+    );
+
     match invocation.action {
-        DeviceCommandAction::List => match engine.discover_devices(host) {
+        DeviceCommandAction::List => match engine.discover_devices_with_context(host, &context) {
             Ok(devices) if invocation.json => {
                 let document = SuccessDocument {
                     schema_version: 1,
@@ -1422,31 +1508,44 @@ fn run_device_command(
             }
             Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
         },
-        DeviceCommandAction::Inspect(selector) => match engine.inspect_device(host, &selector) {
-            Ok(inspection) if invocation.json => {
-                let document = SuccessDocument {
-                    schema_version: 1,
-                    kind: "device.inspect.result",
-                    nscb_version: env!("CARGO_PKG_VERSION"),
-                    result: &inspection,
-                };
-                if write_json(&document, stdout) {
-                    EXIT_SUCCESS
-                } else {
-                    report_output_failure(stderr)
-                }
+        DeviceCommandAction::Inspect(selector) => {
+            let attempt =
+                host.inspect_selected(engine, &selector, &context, invocation.diagnostics);
+            if invocation.diagnostics && !write_device_diagnostics(&attempt.diagnostics, stderr) {
+                return EXIT_INTERNAL;
             }
-            Ok(inspection) => {
-                let output = crate::localization::english::device_inspection(&inspection);
-                if write_copy_record(stdout, &output) {
-                    EXIT_SUCCESS
-                } else {
-                    report_output_failure(stderr)
+            match attempt.result {
+                Ok(inspection) if invocation.json => {
+                    let document = SuccessDocument {
+                        schema_version: 1,
+                        kind: "device.inspect.result",
+                        nscb_version: env!("CARGO_PKG_VERSION"),
+                        result: &inspection,
+                    };
+                    if write_json(&document, stdout) {
+                        EXIT_SUCCESS
+                    } else {
+                        report_output_failure(stderr)
+                    }
                 }
+                Ok(inspection) => {
+                    let output = crate::localization::english::device_inspection(&inspection);
+                    if write_copy_record(stdout, &output) {
+                        EXIT_SUCCESS
+                    } else {
+                        report_output_failure(stderr)
+                    }
+                }
+                Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
             }
-            Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
-        },
+        }
     }
+}
+
+fn write_device_diagnostics(lines: &[String], stderr: &mut dyn Write) -> bool {
+    lines
+        .iter()
+        .all(|line| writeln!(stderr, "device diagnostic: {line}").is_ok())
 }
 
 fn emit_device_error(
@@ -1519,6 +1618,36 @@ mod device_cli_contract_tests {
         fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
             self.0.clone()
         }
+
+        fn discover_with_context(
+            &self,
+            context: &nscb::DeviceDiscoveryContext<'_>,
+        ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            if context.is_cancelled() {
+                Err(DeviceAdapterError::Cancelled)
+            } else {
+                self.0.clone()
+            }
+        }
+    }
+
+    impl super::DeviceCommandHost for FakeHost {
+        fn inspect_selected(
+            &self,
+            engine: &Engine,
+            selector: &DeviceSelector,
+            context: &nscb::DeviceDiscoveryContext<'_>,
+            include_diagnostics: bool,
+        ) -> super::DeviceCommandInspection {
+            super::DeviceCommandInspection {
+                result: engine.inspect_device_with_context(self, selector, context),
+                diagnostics: if include_diagnostics {
+                    vec!["test=sanitized".to_owned()]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
     }
 
     fn fake_host() -> FakeHost {
@@ -1538,6 +1667,51 @@ mod device_cli_contract_tests {
             )],
             ResponderInstanceIdentity::new("fixture-instance"),
         )]))
+    }
+
+    #[test]
+    fn device_inspect_accepts_opt_in_diagnostics_flag() {
+        let parsed = super::parse_device_command(&args(&[
+            "device",
+            "inspect",
+            "--device",
+            "fixture-device",
+            "--diagnostics",
+        ]));
+
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn diagnostics_are_written_to_stderr_without_changing_json_stdout() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_with_device_host(
+            &args(&[
+                "device",
+                "inspect",
+                "--device",
+                "fixture-device",
+                "--json",
+                "--diagnostics",
+            ]),
+            &Engine::new(),
+            &fake_host(),
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, 0);
+        assert!(String::from_utf8_lossy(&stderr).contains("device diagnostic: test=sanitized"));
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["kind"], "device.inspect.result");
+        assert!(!String::from_utf8_lossy(&stdout).contains("test=sanitized"));
+    }
+
+    #[test]
+    fn diagnostics_flag_is_rejected_for_device_listing() {
+        let parsed = super::parse_device_command(&args(&["device", "list", "--diagnostics"]));
+        assert!(parsed.is_err());
     }
 
     fn args(values: &[&str]) -> Vec<OsString> {

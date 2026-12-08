@@ -106,6 +106,9 @@ pub use device::{
     ResponderIdentity, ResponderInstanceContinuity, ResponderInstanceIdentity, StableIdentityProof,
     TransportIdentity, UnavailableDeviceDiscoveryHost,
 };
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::MacosMtpAdapter;
 pub use engine::{
     ContainerFormat, ContainerProbeEntry, ContainerProbeRequest, ContainerProbeResult, Engine,
 };

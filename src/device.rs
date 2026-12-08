@@ -1584,3 +1584,13 @@ mod tests {
         }
     }
 }
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "device/mtp/mod.rs"]
+pub(super) mod mtp;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[path = "device/macos.rs"]
+mod macos;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use macos::MacosMtpAdapter;

@@ -547,6 +547,7 @@ fn recognition_ambiguous_polyglot_is_a_result_with_exit_three() {
 }
 
 #[test]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn device_list_without_native_adapter_reports_typed_unavailable_error() {
     let output = isolated_command()
         .args(["device", "list", "--json"])

@@ -1,10 +1,60 @@
 # Device discovery
 
 The Engine and CLI share a read-only contract for listing, inspection,
-explicit selection, capability negotiation, and plan revalidation. This build
-has no native MTP adapter. Production discovery returns `AdapterUnavailable`
-with exit code 5. A successful empty result means discovery completed and found
-no devices.
+explicit selection, capability negotiation, and plan revalidation. A native
+DBI MTP adapter is built for macOS arm64. Other targets return
+`AdapterUnavailable` with exit code 5. A successful empty result means
+discovery completed and found no supported device.
+
+On macOS arm64, `device list` performs passive USB enumeration and does not
+claim an interface or open an MTP session. `device inspect --device <selector>`
+requires one explicit, unique selection and performs the read-only sequence
+`GetDeviceInfo`, `OpenSession`, `GetStorageIDs`, `GetStorageInfo` for the
+reported storages, and one eligible `CloseSession`. It does not list objects,
+read files, change device data, reset the device, or try to displace another
+local client. Generic metadata responses add no `Qualified` capability
+evidence.
+
+The production adapter is limited to macOS arm64 and the tested DBI USB
+profile: VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP
+class tuple `06/01/01`, bulk IN `0x81`, and bulk OUT `0x01`. It does not set the
+USB configuration or alternate setting. `nusb` is pinned to 0.2.9 for this
+target. The adapter uses the crate's blocking `MaybeFuture::wait()` API and
+does not enable its optional Tokio or smol features. `nusb` is licensed under
+Apache-2.0 OR MIT; its macOS implementation uses IOKit. NSCB does not start or
+manage a separate USB service.
+
+The adapter holds an in-process per-device lease through terminal transfer
+settlement and resource release. That prevents overlapping NSCB inspections
+in this process; it does not coordinate with other applications or processes.
+If another client owns the interface, inspection fails with the existing
+`PrerequisiteUnavailable` error. An optional diagnostic explains that another
+local MTP client may own the interface. NSCB never terminates or displaces it.
+Native calls and delayed completion can outlast the invocation deadline; the
+adapter retains the affected resources until safe release instead of reporting
+terminal cancellation early.
+
+Guest qualification supports protocol feasibility. It does not establish
+direct macOS host availability. Native-host availability and final release
+qualification remain subject to the separate obligations recorded under
+[Issue #47](https://github.com/whatobiplays/NSCB/issues/47).
+
+## Identity glossary
+
+- **Stable physical-device identity:** the explicit selector derived from the
+  supported vendor/product pair and USB serial. The selector is a
+  domain-separated SHA-256 digest. It is not authentication or a promise of
+  anonymity.
+- **Connection identity:** an opaque digest of the current USB attachment
+  facts. A new attachment can have a different connection identity even when
+  the physical device and MTP responder remain the same.
+- **Responder continuity:** `Known` only when the host has a positive basis to
+  compare responder instances; otherwise `Unknown`. The macOS adapter reports
+  `Unknown` because IOKit attachment identity alone does not establish
+  responder identity.
+- **Attachment generation:** the current USB attachment represented by the
+  observed transport facts. It is a candidate connection identity, not a
+  responder-instance identifier.
 
 ## Identity and continuity
 
@@ -38,8 +88,14 @@ could remain undetected when attachment identity stays the same.
 
 ```text
 nscb device list [--json]
-nscb device inspect --device <selector> [--json]
+nscb device inspect --device <selector> [--json] [--diagnostics]
 ```
+
+`--diagnostics` is valid only for `inspect`. It writes fixed, sanitized
+provider-stage and failure-category lines to stderr after the adapter has
+settled and released native resources. It does not add fields to schema-v1
+JSON and never prints the USB serial, selector digest, or opaque attachment
+identity.
 
 `list` reports each observation and its capability states. A selector appears
 only when its stable identity is unique in that discovery result. `inspect`

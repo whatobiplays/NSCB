@@ -1,5 +1,5 @@
 {
-  "usage": "Usage: nscb device list [--json]\n       nscb device inspect --device <selector> [--json]",
+  "usage": "Usage: nscb device list [--json]\n       nscb device inspect --device <selector> [--json] [--diagnostics]",
   "empty": "No devices were found.",
   "list_entry": "Device {selector}: {identity}; responder continuity is {continuity}; {protocol} over {transport}.",
   "inspection_header": "Device {selector}: {responder}; responder continuity is {continuity}; {protocol} over {transport}.",
@@ -29,7 +29,7 @@
     "discovery_failed": "Device discovery did not complete. Check the connection and retry.",
     "permission_denied": "The host denied access to the device. Grant access and retry.",
     "driver_unavailable": "A platform driver or service is unavailable. Install or enable it, then retry.",
-    "prerequisite_unavailable": "A device or responder prerequisite is unavailable. Check the connection and host setup, then retry.",
+    "prerequisite_unavailable": "A device or responder prerequisite is unavailable. Check the connection and host setup, then retry. With --diagnostics, check whether another local MTP client may own the USB interface.",
     "probe_unavailable": "A capability probe could not complete. Check the responder state and retry.",
     "cancelled": "Device discovery was interrupted. Retry when ready.",
     "invalid_selector": "The device selector is invalid. Use a selector returned by device listing.",
