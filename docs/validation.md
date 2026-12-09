@@ -75,9 +75,9 @@ The native Inspection qualification described below is separate from content-pol
 
 The `validate` job runs `make all` on `ubuntu-24.04` for pushes to `main` and pull requests. A separate required job named `content-policy-git` uses the same pinned checkout action, read-only repository permissions, and a bounded timeout to run `make test-content-policy-git` and `make test-cleanup-git`. Neither job uses `continue-on-error`, broad skips, or an allowed-failure mode.
 
-On Linux x86_64, `validate` verifies the host and pinned toolchain and runs the same four no-default-features integration targets and isolated checks as macOS. It also runs the exact NSP/NSZ unsupported-capability test without default features. The standalone suite covers the CLI error for an unavailable device adapter.
-
 The macOS 15 ARM64 job verifies the host and toolchain, then runs `make all`. It also runs `nsp_semantic_qualification`, `xci_to_nsp`, `device_contract`, and `device_invocation_context` with `--no-default-features`, followed by separate serial reservation and allocator checks. The full suites supply the semantic parser, key-file, bounded metadata, and standalone CLI checks.
+
+The separate semantic matrix runs on Linux x86_64, Linux ARM64, and Windows Server 2025 x86_64. It records the host and toolchain and runs the focused NSP and NSZ capability checks, native semantic and conversion tests, isolated reservation and allocator tests, and device contract and unavailable-adapter CLI checks.
 
 Repository branch protection is external GitHub configuration. If protection uses explicit required-check names, `content-policy-git` must be enrolled there in addition to `validate`; updating this workflow cannot prove that remote setting.
 
@@ -156,10 +156,10 @@ known-folder lookup, Windows replacement behavior, Linux permission behavior,
 or filesystem durability on another platform. Those claims require equivalent
 native execution on each platform.
 
-`make all` remains the required completion gate. It includes the content
-policy, all-target/all-feature type check and lint, the complete routine test
-suite, build, and real-binary smoke suite. GPT Repo MCP's `all` profile is
-separate evidence because it may select a different Cargo toolchain.
+`make all` remains the required completion gate. It checks the content policy
+and embedded dependency boundary, runs type checking and lint, and builds and
+tests the standalone binary as part of the full test profile. GPT Repo MCP's
+`all` profile is separate evidence because it may select a different Cargo toolchain.
 
 ## Recognition validation
 
