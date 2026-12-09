@@ -1117,6 +1117,7 @@ fn open_file_at(directory: &File, name: &OsStr) -> io::Result<File> {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, track_caller)]
 fn open_optional_directory_at(
     directory: &File,
     name: &OsStr,
@@ -1145,9 +1146,52 @@ fn open_optional_directory_at(
             OperationFailureCode::DestinationConflict,
         ))
     } else {
+        #[cfg(test)]
+        trace_destination_io(
+            "openat_destination",
+            "destination_identity_probe",
+            &error,
+            Some(std::panic::Location::caller().line()),
+        );
         Err(OperationError::new(
             OperationFailureCode::DestinationUnavailable,
         ))
+    }
+}
+
+// Keep worker errors until the test joins both threads and writes its snapshot.
+#[cfg(test)]
+static SPLIT_RECOVERY_DIAGNOSTIC_EVENTS: std::sync::Mutex<Vec<String>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+std::thread_local! {
+    // Keep tracing within the two workers participating in this test.
+    static CAPTURE_SPLIT_RECOVERY_IO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[track_caller]
+fn trace_destination_io(
+    operation: &str,
+    phase: &str,
+    error: &io::Error,
+    probe_caller_line: Option<u32>,
+) {
+    if !CAPTURE_SPLIT_RECOVERY_IO.with(|enabled| enabled.get()) {
+        return;
+    }
+    let site = std::panic::Location::caller();
+    let event = format!(
+        "operation={operation} site_line={} worker={:?} phase={phase} kind={:?} errno={:?} probe_caller_line={probe_caller_line:?}",
+        site.line(),
+        std::thread::current().id(),
+        error.kind(),
+        error.raw_os_error(),
+    );
+    match SPLIT_RECOVERY_DIAGNOSTIC_EVENTS.lock() {
+        Ok(mut events) => events.push(event),
+        Err(_) => eprintln!("split-recovery-io-buffer=poisoned"),
     }
 }
 
@@ -4557,21 +4601,42 @@ fn acquire_destination_lock(
             if created != 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() != io::ErrorKind::AlreadyExists {
+                    #[cfg(test)]
+                    trace_destination_io(
+                        "mkdirat_lock_directory",
+                        "before_destination_lock",
+                        &error,
+                        None,
+                    );
                     return Err(OperationFailureCode::DestinationUnavailable);
                 }
             } else {
-                parent
-                    .sync_all()
-                    .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+                parent.sync_all().map_err(|_error| {
+                    #[cfg(test)]
+                    trace_destination_io(
+                        "sync_destination_parent",
+                        "before_destination_lock",
+                        &_error,
+                        None,
+                    );
+                    OperationFailureCode::DestinationUnavailable
+                })?;
             }
             open_directory_at(parent, directory_name)
                 .map_err(|_| OperationFailureCode::UnsafePath)?
         }
         Err(_) => return Err(OperationFailureCode::UnsafePath),
     };
-    let directory_metadata = directory
-        .metadata()
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let directory_metadata = directory.metadata().map_err(|_error| {
+        #[cfg(test)]
+        trace_destination_io(
+            "metadata_lock_directory",
+            "before_destination_lock",
+            &_error,
+            None,
+        );
+        OperationFailureCode::DestinationUnavailable
+    })?;
     let effective_uid = unsafe { libc::geteuid() };
     if !directory_metadata.file_type().is_dir()
         || directory_metadata.uid() != effective_uid
@@ -4616,13 +4681,30 @@ fn acquire_destination_lock(
         )
     };
     if descriptor < 0 {
+        #[cfg(test)]
+        {
+            let error = io::Error::last_os_error();
+            trace_destination_io(
+                "openat_lock_marker",
+                "before_destination_lock",
+                &error,
+                None,
+            );
+        }
         return Err(OperationFailureCode::DestinationUnavailable);
     }
     // SAFETY: openat returned a new descriptor owned by this function.
     let file = unsafe { File::from_raw_fd(descriptor) };
-    let file_metadata = file
-        .metadata()
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let file_metadata = file.metadata().map_err(|_error| {
+        #[cfg(test)]
+        trace_destination_io(
+            "metadata_lock_marker",
+            "before_destination_lock",
+            &_error,
+            None,
+        );
+        OperationFailureCode::DestinationUnavailable
+    })?;
     if !file_metadata.file_type().is_file()
         || file_metadata.uid() != effective_uid
         || file_metadata.mode() & 0o077 != 0
@@ -4639,7 +4721,16 @@ fn acquire_destination_lock(
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Err(OperationFailureCode::DestinationBusy);
         }
-        Err(_) => return Err(OperationFailureCode::DestinationUnavailable),
+        Err(_error) => {
+            #[cfg(test)]
+            trace_destination_io(
+                "try_lock_exclusive",
+                "acquiring_destination_lock",
+                &_error,
+                None,
+            );
+            return Err(OperationFailureCode::DestinationUnavailable);
+        }
     }
     let lock = DestinationLock {
         file,
@@ -4736,6 +4827,7 @@ fn validate_source(
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, track_caller)]
 fn current_directory_identity(
     parent: &File,
     name: &OsStr,
@@ -7408,8 +7500,13 @@ fn recover_incomplete_for_destination(
             recovery_path: None,
             retained: true,
         })?;
-    let entries = fs::read_dir(parent_path)
-        .map_err(|_| plain_failure(OperationFailureCode::DestinationUnavailable))?;
+    let entries = fs::read_dir(parent_path).map_err(|_error| {
+        #[cfg(all(test, target_os = "macos"))]
+        trace_destination_io("read_dir_open", "recovery_both_locks_held", &_error, None);
+        plain_failure(OperationFailureCode::DestinationUnavailable)
+    })?;
+    #[cfg(all(test, target_os = "macos"))]
+    let mut cleaned_stage = false;
     let target_name = encode_os_name(&state.destination_name);
     for entry in entries {
         check_cancelled_if_attached(session).map_err(|code| SplitRunFailure {
@@ -7418,8 +7515,20 @@ fn recover_incomplete_for_destination(
             recovery_path: None,
             retained: true,
         })?;
-        let entry =
-            entry.map_err(|_| plain_failure(OperationFailureCode::DestinationUnavailable))?;
+        let entry = entry.map_err(|_error| {
+            #[cfg(all(test, target_os = "macos"))]
+            trace_destination_io(
+                "read_dir_next",
+                if cleaned_stage {
+                    "recovery_both_locks_held_after_stage_cleanup"
+                } else {
+                    "recovery_both_locks_held_before_stage_cleanup"
+                },
+                &_error,
+                None,
+            );
+            plain_failure(OperationFailureCode::DestinationUnavailable)
+        })?;
         let name = entry.file_name();
         let bytes = name.as_bytes();
         if !bytes.starts_with(b".nscb-split-") || !bytes.ends_with(b".journal") {
@@ -7523,6 +7632,10 @@ fn recover_incomplete_for_destination(
                     code,
                 )
             })?;
+            #[cfg(all(test, target_os = "macos"))]
+            {
+                cleaned_stage = true;
+            }
             continue;
         }
         if record.phase == JournalPhase::RolledBack {
@@ -7561,6 +7674,10 @@ fn recover_incomplete_for_destination(
                     code,
                 )
             })?;
+            #[cfg(all(test, target_os = "macos"))]
+            {
+                cleaned_stage = true;
+            }
             continue;
         }
         let Some(staged_identity) = record.staging_identity.as_deref().and_then(parse_identity)
@@ -8807,9 +8924,10 @@ mod tests {
 #[cfg(all(test, target_os = "macos"))]
 mod producer_tests {
     use super::{
-        JournalPhase, SPLIT_IO_BUFFER_SIZE, SPLIT_RECEIPT_LOCK_NAME, SplitLayout, SplitRequest,
-        SplitTestFailpoint, acquire_destination_lock, has_one_qualified_candidate,
-        open_journal_writer, plan_split_for_tests, plan_split_for_tests_with_cancellation,
+        CAPTURE_SPLIT_RECOVERY_IO, JournalPhase, SPLIT_IO_BUFFER_SIZE, SPLIT_RECEIPT_LOCK_NAME,
+        SPLIT_RECOVERY_DIAGNOSTIC_EVENTS, SplitLayout, SplitRequest, SplitTestFailpoint,
+        acquire_destination_lock, has_one_qualified_candidate, open_journal_writer,
+        plan_split_for_tests, plan_split_for_tests_with_cancellation,
         recover_incomplete_for_destination, validate_split_output_parent_with,
     };
     use crate::Engine;
@@ -11385,64 +11503,209 @@ mod producer_tests {
             plan_split_for_tests(SplitRequest::new(&source, &bundle), &trust, 9, None).unwrap(),
             plan_split_for_tests(SplitRequest::new(&source, &bundle), &trust, 9, None).unwrap(),
         ];
-        let results = std::thread::scope(|scope| {
+        let trace_buffer_reset = match SPLIT_RECOVERY_DIAGNOSTIC_EVENTS.lock() {
+            Ok(mut events) => {
+                events.clear();
+                true
+            }
+            Err(_) => false,
+        };
+        let diagnostic_capture_enabled = std::env::var_os("NSCB_SPLIT_DIAGNOSTIC_OUTPUT").is_some();
+        let expected_worker_count = plans.len();
+        let worker_joins = std::thread::scope(|scope| {
             let workers = plans
                 .into_iter()
                 .map(|plan| {
-                    scope.spawn(move || Engine::new().execute_split(plan, &OperationSession::new()))
+                    let worker = scope.spawn(move || {
+                        if diagnostic_capture_enabled {
+                            CAPTURE_SPLIT_RECOVERY_IO.with(|enabled| enabled.set(true));
+                        }
+                        Engine::new().execute_split(plan, &OperationSession::new())
+                    });
+                    (worker.thread().id(), worker)
                 })
                 .collect::<Vec<_>>();
             workers
                 .into_iter()
-                .map(|worker| worker.join().unwrap())
+                .map(|(thread_id, worker)| (thread_id, worker.join()))
                 .collect::<Vec<_>>()
         });
 
-        let dispositions = results
+        let worker_panics = worker_joins
             .iter()
-            .map(|result| {
-                (
+            .filter_map(|(thread_id, result)| result.is_err().then(|| format!("{thread_id:?}")))
+            .collect::<Vec<_>>();
+        let results = worker_joins
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok())
+            .collect::<Vec<_>>();
+        let dispositions = worker_joins
+            .iter()
+            .map(|(thread_id, joined)| match joined {
+                Ok(result) => format!(
+                    "worker={thread_id:?};outcome={:?};failure={:?};cleanup_artifact_retained={}",
                     result.outcome(),
                     result.failure().map(|failure| failure.code()),
-                    result.cleanup_artifact_retained(),
-                )
+                    result.cleanup_artifact_retained()
+                ),
+                Err(_) => format!("worker={thread_id:?};join=panicked"),
             })
             .collect::<Vec<_>>();
+        let successful_operations = results
+            .iter()
+            .filter(|result| result.failure().is_none())
+            .count();
+        let failure_dispositions_allowed =
+            (worker_joins.len() == expected_worker_count && worker_panics.is_empty()).then(|| {
+                results
+                    .iter()
+                    .filter_map(|result| result.failure())
+                    .all(|failure| {
+                        matches!(
+                            failure.code(),
+                            OperationFailureCode::DestinationBusy
+                                | OperationFailureCode::Busy
+                                | OperationFailureCode::DestinationChanged
+                                | OperationFailureCode::StalePlan
+                        )
+                    })
+            });
+
+        let (staging_absent, staging_observation) = match fs::symlink_metadata(&staging_path) {
+            Ok(metadata) => (false, format!("present:directory={}", metadata.is_dir())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (true, "absent".to_owned())
+            }
+            Err(error) => (
+                false,
+                format!(
+                    "observation-error:kind={:?};errno={:?}",
+                    error.kind(),
+                    error.raw_os_error()
+                ),
+            ),
+        };
+
+        let mut reconstructed = Vec::new();
+        let mut segment_observations = Vec::new();
+        let mut segment_read_errors = Vec::new();
+        for index in 0..3 {
+            let segment_path = bundle.join("loose.nca").join(format!("{index:02}"));
+            match fs::read(segment_path) {
+                Ok(segment) => {
+                    segment_observations.push(format!("{index}:ok:{}-bytes", segment.len()));
+                    reconstructed.extend_from_slice(&segment);
+                }
+                Err(error) => {
+                    let summary = format!(
+                        "{index}:error:kind={:?};errno={:?}",
+                        error.kind(),
+                        error.raw_os_error()
+                    );
+                    segment_observations.push(summary.clone());
+                    segment_read_errors.push(summary);
+                }
+            }
+        }
+        let reconstructed_matches = segment_read_errors.is_empty()
+            && reconstructed.as_slice() == b"concurrent recovery fixture";
+
+        let (journal_phase, journal_observation) = match bundle.parent() {
+            Some(parent_path) => match super::open_directory(parent_path) {
+                Ok(parent) => match super::open_journal_writer(&parent, &names.journal) {
+                    Ok(journal) => {
+                        let phase = journal.record.phase;
+                        let summary = format!("phase={phase:?}");
+                        (Some(phase), summary)
+                    }
+                    Err(error) => (
+                        None,
+                        format!(
+                            "open-error:kind={:?};errno={:?}",
+                            error.kind(),
+                            error.raw_os_error()
+                        ),
+                    ),
+                },
+                Err(error) => (
+                    None,
+                    format!(
+                        "parent-error:kind={:?};errno={:?}",
+                        error.kind(),
+                        error.raw_os_error()
+                    ),
+                ),
+            },
+            None => (None, "parent-error:no-parent".to_owned()),
+        };
+
+        let trace_events = match SPLIT_RECOVERY_DIAGNOSTIC_EVENTS.lock() {
+            Ok(mut events) => Some(std::mem::take(&mut *events)),
+            Err(_) => None,
+        };
+        let trace_collection_succeeded = trace_events.is_some();
+        let trace_observation = match trace_events.as_ref() {
+            Some(events) if events.is_empty() => "none".to_owned(),
+            Some(events) => events.join("\n"),
+            None => "collection-error:buffer-poisoned".to_owned(),
+        };
+
+        let diagnostic_output = std::env::var_os("NSCB_SPLIT_DIAGNOSTIC_OUTPUT");
+        let snapshot = format!(
+            "schema=1\ntest=concurrent_recovery_and_writers_serialize_stale_stage_cleanup\ndispositions={dispositions:?}\nworker_panics={worker_panics:?}\nsuccessful_operations={successful_operations}\nfailure_dispositions_allowed={failure_dispositions_allowed:?}\nstaging={staging_observation}\nsegments={segment_observations:?}\nsegment_read_errors={segment_read_errors:?}\nreconstructed_matches_fixture={reconstructed_matches}\njournal={journal_observation}\ntrace_buffer_reset={trace_buffer_reset}\ntrace_events_available={trace_collection_succeeded}\ntrace_events_begin\n{trace_observation}\ntrace_events_end\nsnapshot_output_configured={}\n",
+            diagnostic_output.is_some()
+        );
+        eprintln!("split-recovery-postconditions\n{snapshot}");
+        let snapshot_written = match diagnostic_output {
+            Some(path) => match fs::write(std::path::PathBuf::from(path), snapshot.as_bytes()) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!(
+                        "split-recovery-snapshot-write-error kind={:?} errno={:?}",
+                        error.kind(),
+                        error.raw_os_error()
+                    );
+                    false
+                }
+            },
+            None => true,
+        };
+
+        assert!(
+            worker_panics.is_empty(),
+            "worker threads panicked: {worker_panics:?}"
+        );
         assert_eq!(
-            results
-                .iter()
-                .filter(|result| result.failure().is_none())
-                .count(),
-            1,
+            successful_operations, 1,
             "exactly one concurrent operation should succeed: {dispositions:?}"
         );
-        assert!(
-            results
-                .iter()
-                .filter_map(|result| result.failure())
-                .all(|failure| {
-                    matches!(
-                        failure.code(),
-                        OperationFailureCode::DestinationBusy
-                            | OperationFailureCode::Busy
-                            | OperationFailureCode::DestinationChanged
-                            | OperationFailureCode::StalePlan
-                    )
-                }),
+        assert_eq!(
+            failure_dispositions_allowed,
+            Some(true),
             "unexpected concurrent failure disposition: {dispositions:?}"
         );
-        assert!(!staging_path.exists());
-        assert_eq!(
-            (0..3)
-                .flat_map(|index| {
-                    fs::read(bundle.join("loose.nca").join(format!("{index:02}"))).unwrap()
-                })
-                .collect::<Vec<_>>(),
-            b"concurrent recovery fixture"
+        assert!(
+            staging_absent,
+            "stale-stage cleanup postcondition failed: {staging_observation}"
         );
-        let parent = super::open_directory(bundle.parent().unwrap()).unwrap();
-        let journal = super::open_journal_writer(&parent, &names.journal).unwrap();
-        assert_eq!(journal.record.phase, super::JournalPhase::CleanupComplete);
+        assert!(
+            segment_read_errors.is_empty(),
+            "bundle segment observation failed: {segment_read_errors:?}"
+        );
+        assert_eq!(reconstructed.as_slice(), b"concurrent recovery fixture");
+        assert_eq!(
+            journal_phase,
+            Some(super::JournalPhase::CleanupComplete),
+            "journal observation: {journal_observation}"
+        );
+        assert!(
+            trace_buffer_reset && trace_collection_succeeded,
+            "destination I/O trace collection was unavailable"
+        );
+        assert!(
+            snapshot_written,
+            "could not persist the diagnostic snapshot"
+        );
     }
 
     #[test]

@@ -1,0 +1,104 @@
+name: Split recovery native diagnostic
+
+on:
+  push:
+    branches:
+      - codex/issue-102-split-recovery-concurrency
+    paths:
+      - .github/workflows/split-recovery-diagnostic.yml
+      - src/split_operation.rs
+
+permissions:
+  contents: read
+
+jobs:
+  split-recovery:
+    name: Split recovery on macOS 15 ARM64
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out the diagnostic source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+
+      - name: Verify runner and candidate identity
+        shell: bash
+        run: |
+          sw_vers
+          uname -a
+          test "$(uname -m)" = arm64
+          printf 'ImageOS=%s\n' "${ImageOS:-unknown}"
+          printf 'ImageVersion=%s\n' "${ImageVersion:-unknown}"
+          printf 'GITHUB_REF=%s\nGITHUB_SHA=%s\n' "$GITHUB_REF" "$GITHUB_SHA"
+          printf 'GITHUB_RUN_ATTEMPT=%s\n' "$GITHUB_RUN_ATTEMPT"
+          test "$GITHUB_REF" = refs/heads/codex/issue-102-split-recovery-concurrency
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git rev-parse HEAD 'HEAD^{tree}' HEAD^
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Bind the one authorized diagnostic run to the approved baseline.
+          test "$(git rev-parse HEAD^)" = \
+            37b95145c95617c6c141d4770b9ff090368879b9
+
+      - name: Select and verify Rust 1.98.1
+        shell: bash
+        run: |
+          toolchain=1.98.1-aarch64-apple-darwin
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo_path="$(rustup which --toolchain "$toolchain" cargo)"
+          rustc_path="$(rustup which --toolchain "$toolchain" rustc)"
+          rustfmt_path="$(rustup which --toolchain "$toolchain" rustfmt)"
+          case "$cargo_path" in */toolchains/1.98.1-aarch64-apple-darwin/bin/cargo) ;; *) exit 1 ;; esac
+          case "$rustc_path" in */toolchains/1.98.1-aarch64-apple-darwin/bin/rustc) ;; *) exit 1 ;; esac
+          case "$rustfmt_path" in */toolchains/1.98.1-aarch64-apple-darwin/bin/rustfmt) ;; *) exit 1 ;; esac
+          rustc_info="$("$rustc_path" -vV)"
+          printf '%s\n' "$rustc_info"
+          grep -Fx 'host: aarch64-apple-darwin' <<< "$rustc_info"
+          grep -Fx 'release: 1.98.1' <<< "$rustc_info"
+          "$cargo_path" --version
+          "$rustfmt_path" --version
+
+      - name: Run the full no-default-features library suite
+        id: run-suite
+        shell: bash
+        env:
+          NSCB_SPLIT_DIAGNOSTIC_OUTPUT: ${{ runner.temp }}/split-recovery-postconditions.txt
+        run: |
+          toolchain=1.98.1-aarch64-apple-darwin
+          cargo_path="$(rustup which --toolchain "$toolchain" cargo)"
+          rustc_path="$(rustup which --toolchain "$toolchain" rustc)"
+          rustfmt_path="$(rustup which --toolchain "$toolchain" rustfmt)"
+          toolchain_bin="${cargo_path%/cargo}"
+          unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+          test -z "${RUSTC_WRAPPER+x}"
+          test -z "${RUSTC_WORKSPACE_WRAPPER+x}"
+          printf 'RUST_TEST_THREADS=1 env -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER RUSTUP_TOOLCHAIN=1.98.1 RUSTC=%q RUSTFMT=%q PATH=%q NSCB_SPLIT_DIAGNOSTIC_OUTPUT=%q %q test --locked --lib --no-default-features\n' \
+            "$rustc_path" "$rustfmt_path" "$toolchain_bin:$PATH" \
+            "$NSCB_SPLIT_DIAGNOSTIC_OUTPUT" "$cargo_path"
+          RUST_TEST_THREADS=1 env \
+            -u RUSTC_WRAPPER \
+            -u RUSTC_WORKSPACE_WRAPPER \
+            RUSTUP_TOOLCHAIN=1.98.1 \
+            RUSTC="$rustc_path" \
+            RUSTFMT="$rustfmt_path" \
+            PATH="$toolchain_bin:$PATH" \
+            NSCB_SPLIT_DIAGNOSTIC_OUTPUT="$NSCB_SPLIT_DIAGNOSTIC_OUTPUT" \
+            "$cargo_path" test --locked --lib --no-default-features
+
+      - name: Expose the sanitized target-test snapshot
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.run-suite.outcome }}
+          NSCB_SPLIT_DIAGNOSTIC_OUTPUT: ${{ runner.temp }}/split-recovery-postconditions.txt
+        run: |
+          if [[ -s "$NSCB_SPLIT_DIAGNOSTIC_OUTPUT" ]]; then
+            cat "$NSCB_SPLIT_DIAGNOSTIC_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [[ "$TEST_OUTCOME" == success ]]; then
+            printf 'The suite passed but emitted no target-test snapshot.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          else
+            printf 'No target-test snapshot was emitted before the suite step ended with %s.\n' \
+              "$TEST_OUTCOME" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
