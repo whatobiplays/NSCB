@@ -19,6 +19,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          fetch-depth: 3
 
       - name: Verify runner, toolchain and source
         shell: bash
@@ -30,9 +31,12 @@ jobs:
           printf '%s\n' "$rustc_info"
           grep -Fx 'host: aarch64-apple-darwin' <<< "$rustc_info"
           grep -Fx 'release: 1.98.1' <<< "$rustc_info"
-          git rev-parse HEAD 'HEAD^{tree}' HEAD^
+          git rev-parse HEAD 'HEAD^{tree}' HEAD^ HEAD^^
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = 64256471884692beeb2485607c36ebc4d4073f35
+          test "$(git rev-parse HEAD^)" = \
+            f57e885fd36b83579fb600136c8700d5254ed0d5
+          test "$(git rev-parse HEAD^^)" = \
+            64256471884692beeb2485607c36ebc4d4073f35
 
       - name: Run the exact Split recovery test
         shell: bash
