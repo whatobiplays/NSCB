@@ -75,6 +75,8 @@ The native Inspection qualification described below is separate from content-pol
 
 The `validate` job runs `make all` on `ubuntu-24.04` for pushes to `main` and pull requests. A separate required job named `content-policy-git` uses the same pinned checkout action, read-only repository permissions, and a bounded timeout to run `make test-content-policy-git` and `make test-cleanup-git`. Neither job uses `continue-on-error`, broad skips, or an allowed-failure mode.
 
+On Linux x86_64, `validate` verifies the host and pinned toolchain and runs the same four no-default-features integration targets and isolated checks as macOS. It also runs the exact NSP/NSZ unsupported-capability test without default features. The standalone suite covers the CLI error for an unavailable device adapter.
+
 The macOS 15 ARM64 job verifies the host and toolchain, then runs `make all`. It also runs `nsp_semantic_qualification`, `xci_to_nsp`, `device_contract`, and `device_invocation_context` with `--no-default-features`, followed by separate serial reservation and allocator checks. The full suites supply the semantic parser, key-file, bounded metadata, and standalone CLI checks.
 
 Repository branch protection is external GitHub configuration. If protection uses explicit required-check names, `content-policy-git` must be enrolled there in addition to `validate`; updating this workflow cannot prove that remote setting.
