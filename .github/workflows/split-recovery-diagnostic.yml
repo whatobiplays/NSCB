@@ -26,20 +26,60 @@ jobs:
       - name: Verify runner and candidate identity
         shell: bash
         run: |
+          require_identity() {
+            local check_name="$1"
+            local expected="$2"
+            local actual="$3"
+            if [[ "$actual" != "$expected" ]]; then
+              printf 'Identity check failed: %s\n  expected: %q\n  actual:   %q\n' \
+                "$check_name" "$expected" "$actual" >&2
+              return 1
+            fi
+          }
+
+          resolve_revision() {
+            local check_name="$1"
+            local revision="$2"
+            local expected="$3"
+            local resolved
+            if resolved="$(git rev-parse --verify "$revision" 2>/dev/null)"; then
+              printf '%s' "$resolved"
+            else
+              printf 'Identity check failed: %s could not be resolved\n  expected: %q\n  actual:   %q\n' \
+                "$check_name" "$expected" '<unavailable>' >&2
+              return 1
+            fi
+          }
+
           sw_vers
           uname -a
-          test "$(uname -m)" = arm64
+          actual_arch="$(uname -m)"
+          require_identity "runner architecture" "arm64" "$actual_arch"
           printf 'ImageOS=%s\n' "${ImageOS:-unknown}"
           printf 'ImageVersion=%s\n' "${ImageVersion:-unknown}"
           printf 'GITHUB_REF=%s\nGITHUB_SHA=%s\n' "$GITHUB_REF" "$GITHUB_SHA"
           printf 'GITHUB_RUN_ATTEMPT=%s\n' "$GITHUB_RUN_ATTEMPT"
-          test "$GITHUB_REF" = refs/heads/codex/issue-102-split-recovery-concurrency
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          git rev-parse HEAD 'HEAD^{tree}' HEAD^
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          require_identity \
+            "GITHUB_REF" \
+            "refs/heads/codex/issue-102-split-recovery-concurrency" \
+            "$GITHUB_REF"
+          require_identity "GITHUB_RUN_ATTEMPT" "1" "$GITHUB_RUN_ATTEMPT"
+          actual_head="$(resolve_revision "HEAD" "HEAD" "$GITHUB_SHA")"
+          actual_head_parent="$(resolve_revision "HEAD^" "HEAD^" "499380529154112e469ba816bc1edc99a34743b2")"
+          actual_head_grandparent="$(resolve_revision "HEAD^^" "HEAD^^" "37b95145c95617c6d141d4770b9ff090368879b9")"
+          actual_tree="$(git rev-parse --verify 'HEAD^{tree}')"
+          printf 'Resolved revisions:\n  HEAD=%s\n  HEAD^{tree}=%s\n  HEAD^=%s\n  HEAD^^=%s\n' \
+            "$actual_head" "$actual_tree" "$actual_head_parent" "$actual_head_grandparent"
+          require_identity "HEAD" "$GITHUB_SHA" "$actual_head"
           # Bind the one authorized diagnostic run to the approved baseline.
-          test "$(git rev-parse HEAD^)" = \
-            37b95145c95617c6c141d4770b9ff090368879b9
+          require_identity \
+            "HEAD^" \
+            "499380529154112e469ba816bc1edc99a34743b2" \
+            "$actual_head_parent"
+          require_identity \
+            "HEAD^^" \
+            "37b95145c95617c6d141d4770b9ff090368879b9" \
+            "$actual_head_grandparent"
 
       - name: Select and verify Rust 1.98.1
         shell: bash
