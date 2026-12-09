@@ -35,7 +35,7 @@ help:
 	  '  make build                   Build the standalone nscb executable' \
 	  '  make smoke                   Run real Job history and CLI subprocess tests' \
 	  '  make fmt                     Apply Rust formatting (mutates source)' \
-	  '  make all                     Run every routine validation profile' \
+	  '  make all                     Run policy, type checks, lint, and full tests' \
 	  '  make clean                   Remove local target and Python bytecode (idle workspace)'
 
 fmt:
@@ -118,7 +118,7 @@ build:
 smoke: build check-standalone-tests
 	RUST_TEST_THREADS=$(RUST_TEST_THREADS) $(CARGO) test --locked --features $(STANDALONE_FEATURES) --test job_history_cli --test cli_subprocess
 
-all: content-policy typecheck embedded-boundary lint test build smoke
+all: content-policy typecheck embedded-boundary lint test
 
 clean:
 	PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/clean.py

@@ -24,7 +24,7 @@ validation uses only the standard library.
 | `test` | `make test` | Git-free policy and cleanup suites, a real standalone build, test-selection guards, no-default embedded library tests, then the full `standalone-job-history` suite |
 | `build` | `make build` | `cargo build --locked --features standalone-job-history`, then require and execute a regular standalone `nscb` binary |
 | `smoke` | `make smoke` | Require the standalone binary and nonzero history/CLI test selections, then run `job_history_cli` and `cli_subprocess` |
-| `all` | `make all` | `content-policy`, `typecheck`, `embedded-boundary`, `lint`, `test`, `build`, and `smoke`, in order |
+| `all` | `make all` | `content-policy`, `typecheck`, `embedded-boundary`, `lint`, and `test`. The `test` profile builds and verifies the executable and runs both standalone suites once. Use `make smoke` to run just those suites. |
 
 `make` prints every target. `make fmt` modifies Rust source files and is not a validation target. `make clean` runs the Python 3.11+ standard-library driver and is intentionally outside `make all`. The operator must stop all artifact producers first. It removes the entire conventional worktree-local `target/`, including internal generated locks, and independently removes Python bytecode under `scripts/` and `tests/`. It never invokes Cargo. Custom target/build locations are reported outside scope and never followed. Tracked or protected content inside `target/` prevents its deletion; symlinked roots are rejected. See [cleanup qualification](testing/cleanup-qualification.md) for scope, reports, and limits.
 
