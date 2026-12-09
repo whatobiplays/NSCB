@@ -1,0 +1,42 @@
+name: Split recovery diagnostic
+
+on:
+  push:
+    branches: [codex/split-recovery-diagnostic]
+
+permissions:
+  contents: read
+
+jobs:
+  split-recovery:
+    name: Split recovery on macOS 15 ARM64
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1-aarch64-apple-darwin
+    steps:
+      - name: Check out diagnostic source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Verify runner, toolchain and source
+        shell: bash
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc_info="$(rustc -vV)"
+          printf '%s\n' "$rustc_info"
+          grep -Fx 'host: aarch64-apple-darwin' <<< "$rustc_info"
+          grep -Fx 'release: 1.98.1' <<< "$rustc_info"
+          git rev-parse HEAD 'HEAD^{tree}' HEAD^
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 64256471884692beeb2485607c36ebc4d4073f35
+
+      - name: Run the exact Split recovery test
+        shell: bash
+        run: |
+          cargo test --locked --no-default-features --lib \
+            split_operation::producer_tests::concurrent_recovery_and_writers_serialize_stale_stage_cleanup \
+            -- --exact --nocapture --test-threads=1

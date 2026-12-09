@@ -1117,6 +1117,7 @@ fn open_file_at(directory: &File, name: &OsStr) -> io::Result<File> {
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, track_caller)]
 fn open_optional_directory_at(
     directory: &File,
     name: &OsStr,
@@ -1145,10 +1146,36 @@ fn open_optional_directory_at(
             OperationFailureCode::DestinationConflict,
         ))
     } else {
+        #[cfg(test)]
+        trace_destination_io(
+            "openat_destination",
+            "destination_identity_probe",
+            &error,
+            Some(std::panic::Location::caller().line()),
+        );
         Err(OperationError::new(
             OperationFailureCode::DestinationUnavailable,
         ))
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[track_caller]
+fn trace_destination_io(
+    operation: &str,
+    phase: &str,
+    error: &io::Error,
+    probe_caller_line: Option<u32>,
+) {
+    let site = std::panic::Location::caller();
+    eprintln!(
+        "split-recovery-io operation={operation} site={}:{} worker={:?} phase={phase} kind={:?} errno={:?} probe_caller_line={probe_caller_line:?}",
+        site.file(),
+        site.line(),
+        std::thread::current().id(),
+        error.kind(),
+        error.raw_os_error(),
+    );
 }
 
 fn required_identity(file: &File) -> Result<FileIdentity, OperationError> {
@@ -4557,21 +4584,42 @@ fn acquire_destination_lock(
             if created != 0 {
                 let error = io::Error::last_os_error();
                 if error.kind() != io::ErrorKind::AlreadyExists {
+                    #[cfg(test)]
+                    trace_destination_io(
+                        "mkdirat_lock_directory",
+                        "before_destination_lock",
+                        &error,
+                        None,
+                    );
                     return Err(OperationFailureCode::DestinationUnavailable);
                 }
             } else {
-                parent
-                    .sync_all()
-                    .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+                parent.sync_all().map_err(|_error| {
+                    #[cfg(test)]
+                    trace_destination_io(
+                        "sync_destination_parent",
+                        "before_destination_lock",
+                        &_error,
+                        None,
+                    );
+                    OperationFailureCode::DestinationUnavailable
+                })?;
             }
             open_directory_at(parent, directory_name)
                 .map_err(|_| OperationFailureCode::UnsafePath)?
         }
         Err(_) => return Err(OperationFailureCode::UnsafePath),
     };
-    let directory_metadata = directory
-        .metadata()
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let directory_metadata = directory.metadata().map_err(|_error| {
+        #[cfg(test)]
+        trace_destination_io(
+            "metadata_lock_directory",
+            "before_destination_lock",
+            &_error,
+            None,
+        );
+        OperationFailureCode::DestinationUnavailable
+    })?;
     let effective_uid = unsafe { libc::geteuid() };
     if !directory_metadata.file_type().is_dir()
         || directory_metadata.uid() != effective_uid
@@ -4616,13 +4664,30 @@ fn acquire_destination_lock(
         )
     };
     if descriptor < 0 {
+        #[cfg(test)]
+        {
+            let error = io::Error::last_os_error();
+            trace_destination_io(
+                "openat_lock_marker",
+                "before_destination_lock",
+                &error,
+                None,
+            );
+        }
         return Err(OperationFailureCode::DestinationUnavailable);
     }
     // SAFETY: openat returned a new descriptor owned by this function.
     let file = unsafe { File::from_raw_fd(descriptor) };
-    let file_metadata = file
-        .metadata()
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let file_metadata = file.metadata().map_err(|_error| {
+        #[cfg(test)]
+        trace_destination_io(
+            "metadata_lock_marker",
+            "before_destination_lock",
+            &_error,
+            None,
+        );
+        OperationFailureCode::DestinationUnavailable
+    })?;
     if !file_metadata.file_type().is_file()
         || file_metadata.uid() != effective_uid
         || file_metadata.mode() & 0o077 != 0
@@ -4639,7 +4704,16 @@ fn acquire_destination_lock(
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Err(OperationFailureCode::DestinationBusy);
         }
-        Err(_) => return Err(OperationFailureCode::DestinationUnavailable),
+        Err(_error) => {
+            #[cfg(test)]
+            trace_destination_io(
+                "try_lock_exclusive",
+                "acquiring_destination_lock",
+                &_error,
+                None,
+            );
+            return Err(OperationFailureCode::DestinationUnavailable);
+        }
     }
     let lock = DestinationLock {
         file,
@@ -4736,6 +4810,7 @@ fn validate_source(
 }
 
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, track_caller)]
 fn current_directory_identity(
     parent: &File,
     name: &OsStr,
@@ -7408,8 +7483,13 @@ fn recover_incomplete_for_destination(
             recovery_path: None,
             retained: true,
         })?;
-    let entries = fs::read_dir(parent_path)
-        .map_err(|_| plain_failure(OperationFailureCode::DestinationUnavailable))?;
+    let entries = fs::read_dir(parent_path).map_err(|_error| {
+        #[cfg(test)]
+        trace_destination_io("read_dir_open", "recovery_both_locks_held", &_error, None);
+        plain_failure(OperationFailureCode::DestinationUnavailable)
+    })?;
+    #[cfg(test)]
+    let mut cleaned_stage = false;
     let target_name = encode_os_name(&state.destination_name);
     for entry in entries {
         check_cancelled_if_attached(session).map_err(|code| SplitRunFailure {
@@ -7418,8 +7498,20 @@ fn recover_incomplete_for_destination(
             recovery_path: None,
             retained: true,
         })?;
-        let entry =
-            entry.map_err(|_| plain_failure(OperationFailureCode::DestinationUnavailable))?;
+        let entry = entry.map_err(|_error| {
+            #[cfg(test)]
+            trace_destination_io(
+                "read_dir_next",
+                if cleaned_stage {
+                    "recovery_both_locks_held_after_stage_cleanup"
+                } else {
+                    "recovery_both_locks_held_before_stage_cleanup"
+                },
+                &_error,
+                None,
+            );
+            plain_failure(OperationFailureCode::DestinationUnavailable)
+        })?;
         let name = entry.file_name();
         let bytes = name.as_bytes();
         if !bytes.starts_with(b".nscb-split-") || !bytes.ends_with(b".journal") {
@@ -7523,6 +7615,10 @@ fn recover_incomplete_for_destination(
                     code,
                 )
             })?;
+            #[cfg(test)]
+            {
+                cleaned_stage = true;
+            }
             continue;
         }
         if record.phase == JournalPhase::RolledBack {
@@ -7561,6 +7657,10 @@ fn recover_incomplete_for_destination(
                     code,
                 )
             })?;
+            #[cfg(test)]
+            {
+                cleaned_stage = true;
+            }
             continue;
         }
         let Some(staged_identity) = record.staging_identity.as_deref().and_then(parse_identity)
