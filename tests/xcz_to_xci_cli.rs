@@ -5,11 +5,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::io::{Seek, SeekFrom, Write};
 use std::ops::Range;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
@@ -26,7 +24,6 @@ const APPLICATION_KAEK: [u8; 16] = [
 ];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const UPSTREAM_XCZ: &[u8] = include_bytes!("fixtures/xcz-to-xci/upstream-nsz/upstream.xcz");
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const SOURCE_XCI: &[u8] = include_bytes!("fixtures/xcz-to-xci/upstream-nsz/source.xci");
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 const META_NCA: &[u8] = include_bytes!("fixtures/xcz-to-xci/upstream-nsz/meta.nca");
@@ -173,7 +170,6 @@ fn assert_error_document(output: &Output, exit_code: i32, code: &str, files: Opt
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn hfs_entries(image: &[u8], start: usize) -> Vec<(String, Range<usize>)> {
     let header = image.get(start..).expect("HFS0 start is in range");
     assert_eq!(header.get(..4), Some(b"HFS0".as_slice()));
@@ -293,6 +289,88 @@ fn assert_upstream_fixture_lineage() {
         &compressed_secure_bytes[ncz_members[0].1.clone()],
         PROGRAM_NCZ
     );
+}
+
+fn recognize_xci(path: &Path, working_directory: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nscb"))
+        .current_dir(working_directory)
+        .env("HOME", working_directory)
+        .args(["recognize"])
+        .arg(path)
+        .arg("--json")
+        .output()
+        .expect("run XCI recognition CLI")
+}
+
+#[test]
+fn historical_upstream_xci_rejects_legacy_page_and_accepts_page_only_correction() {
+    const LEGACY_PAGE: u32 = 0x83;
+    const SERIALIZED_FILE_PAGE: u32 = 0x7B;
+    const SERIALIZED_SECURE_FILE_OFFSET: u64 = 0xF600;
+    assert_eq!(
+        u32::from_le_bytes(
+            SOURCE_XCI[0x104..0x108]
+                .try_into()
+                .expect("fixed RomAreaStartPageAddress field")
+        ),
+        LEGACY_PAGE
+    );
+    let secure_partition = hfs_entries(SOURCE_XCI, 0xF000)
+        .into_iter()
+        .find(|(name, _)| name == "secure")
+        .expect("source XCI secure partition")
+        .1;
+    assert_eq!(
+        u64::try_from(secure_partition.start).expect("secure offset fits u64"),
+        SERIALIZED_SECURE_FILE_OFFSET
+    );
+    assert_eq!(
+        u64::from(SERIALIZED_FILE_PAGE) * 0x200,
+        SERIALIZED_SECURE_FILE_OFFSET
+    );
+    assert_eq!(LEGACY_PAGE, SERIALIZED_FILE_PAGE + 8);
+
+    let directory = tempfile::tempdir().expect("temporary recognition directory");
+    let source_path = directory.path().join("source.xci");
+    fs::write(&source_path, SOURCE_XCI).expect("copy historical source fixture");
+
+    let legacy = recognize_xci(&source_path, directory.path());
+    assert_eq!(legacy.status.code(), Some(3));
+    assert!(legacy.stderr.is_empty());
+    let legacy_document: Value =
+        serde_json::from_slice(&legacy.stdout).expect("one legacy recognition result");
+    assert_eq!(legacy_document["schema_version"], 1);
+    assert_eq!(legacy_document["kind"], "error");
+    assert_eq!(legacy_document["error"]["code"], "unsupported_structure");
+
+    // Change only the page field to make the matched positive control.
+    let mut source = fs::OpenOptions::new()
+        .write(true)
+        .open(&source_path)
+        .expect("open copied source fixture");
+    source
+        .seek(SeekFrom::Start(0x104))
+        .expect("seek to RomAreaStartPageAddress");
+    source
+        .write_all(&SERIALIZED_FILE_PAGE.to_le_bytes())
+        .expect("correct the page field");
+    drop(source);
+    let corrected_bytes = fs::read(&source_path).expect("read matched positive control");
+    let mut expected_bytes = SOURCE_XCI.to_vec();
+    expected_bytes[0x104..0x108].copy_from_slice(&SERIALIZED_FILE_PAGE.to_le_bytes());
+    assert_eq!(corrected_bytes, expected_bytes);
+
+    let corrected = recognize_xci(&source_path, directory.path());
+    assert_eq!(corrected.status.code(), Some(0));
+    assert!(corrected.stderr.is_empty());
+    let corrected_document: Value =
+        serde_json::from_slice(&corrected.stdout).expect("one corrected recognition result");
+    assert_eq!(corrected_document["kind"], "content_recognition.result");
+    assert_eq!(
+        corrected_document["result"]["recognition"]["outcome"],
+        "recognized"
+    );
+    assert_eq!(corrected_document["result"]["recognition"]["family"], "xci");
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
