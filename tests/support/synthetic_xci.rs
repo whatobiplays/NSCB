@@ -66,6 +66,22 @@ pub fn xci(meta_nca: &[u8], program_nca: &[u8], package: &[u8], key_file: &[u8])
     )
 }
 
+/// Adds the historical eight-page offset used by copied card headers.
+pub fn with_legacy_rom_area_page(mut fixture: Fixture) -> Fixture {
+    let page = u32::from_le_bytes(
+        fixture.image[0x104..0x108]
+            .try_into()
+            .expect("fixed synthetic RomArea field"),
+    );
+    fixture.image[0x104..0x108].copy_from_slice(
+        &page
+            .checked_add(8)
+            .expect("legacy synthetic RomArea page fits u32")
+            .to_le_bytes(),
+    );
+    fixture
+}
+
 fn canonical_package_members(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut strings = Vec::new();
     let mut entries = Vec::new();
@@ -348,8 +364,7 @@ pub fn with_auxiliary_unreferenced_bytes(partition_name: &str, extra: &[u8]) -> 
                 .expect("fixed RomArea page field"),
         ))
         .checked_mul(0x200)
-        .expect("synthetic secure page fits usize")
-            - 0x1000,
+        .expect("synthetic secure page fits usize"),
     )
     .expect("synthetic secure offset fits usize");
     let secure_offset = old_secure_offset
@@ -359,7 +374,7 @@ pub fn with_auxiliary_unreferenced_bytes(partition_name: &str, extra: &[u8]) -> 
             0
         };
     fixture.image[0x104..0x108].copy_from_slice(
-        &u32::try_from((secure_offset + 0x1000) / 0x200)
+        &u32::try_from(secure_offset / 0x200)
             .expect("synthetic RomArea page fits u32")
             .to_le_bytes(),
     );
@@ -419,14 +434,9 @@ pub fn with_auxiliary_gap_bytes(partition_name: &str, gap: &[u8]) -> Fixture {
 
     let secure_offset = fixture.root_entries[2].data_offset;
     fixture.image[0x104..0x108].copy_from_slice(
-        &u32::try_from(
-            secure_offset
-                .checked_add(0x1000)
-                .expect("synthetic physical card offset fits usize")
-                / 0x200,
-        )
-        .expect("synthetic RomArea page fits u32")
-        .to_le_bytes(),
+        &u32::try_from(secure_offset / 0x200)
+            .expect("synthetic RomArea page fits u32")
+            .to_le_bytes(),
     );
     let root_header_size = usize::try_from(u64::from_le_bytes(
         fixture.image[0x138..0x140]
@@ -495,7 +505,7 @@ pub fn expand_root_header_padding(mut fixture: Fixture) -> Fixture {
 
     let secure = fixture.root_entries[2].data_offset;
     fixture.image[0x104..0x108].copy_from_slice(
-        &u32::try_from((secure + 0x1000) / 0x200)
+        &u32::try_from(secure / 0x200)
             .expect("synthetic RomArea page fits u32")
             .to_le_bytes(),
     );
@@ -583,7 +593,7 @@ pub fn with_compressed_secure_member() -> Fixture {
     let nsp = crate::synthetic_nsp_qualification::valid();
     let package = canonical_package(&nsp.meta_nca, &nsp.program_nca);
     let compressed = ncz_member();
-    build_profile(
+    with_legacy_rom_area_page(build_profile(
         &nsp.meta_nca,
         &nsp.program_nca,
         &package,
@@ -594,14 +604,14 @@ pub fn with_compressed_secure_member() -> Fixture {
         2,
         Some([&compressed, &nsp.program_nca]),
         &[],
-    )
+    ))
 }
 
 pub fn with_compressed_second_secure_member() -> Fixture {
     let nsp = crate::synthetic_nsp_qualification::valid();
     let package = canonical_package(&nsp.meta_nca, &nsp.program_nca);
     let compressed = ncz_member();
-    build_profile(
+    with_legacy_rom_area_page(build_profile(
         &nsp.meta_nca,
         &nsp.program_nca,
         &package,
@@ -612,7 +622,7 @@ pub fn with_compressed_second_secure_member() -> Fixture {
         2,
         Some([&nsp.program_nca, &compressed]),
         &[],
-    )
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -705,7 +715,7 @@ fn build_profile_with_members(
             secure_offset = start;
         }
     }
-    image[0x104..0x108].copy_from_slice(&(((secure_offset + 0x1000) / 0x200) as u32).to_le_bytes());
+    image[0x104..0x108].copy_from_slice(&((secure_offset / 0x200) as u32).to_le_bytes());
 
     let secure_root_index = partitions.iter().position(|(name, _, _)| name == "secure");
     let secure_entries = secure_root_index

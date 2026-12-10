@@ -60,9 +60,12 @@ lowercase `.nca` suffix becomes `.ncz`; unsupported suffixes and name
 collisions fail closed.
 
 The writer retains the source `RomSize` and `ValidDataEndAddress` values as
-limits, recomputes the secure start page, root HFS0 geometry, and root digest,
-and preserves the card-header signature and opaque fields. It rejects layouts
-that exceed either declared physical bound instead of enlarging those fields.
+limits. It sets `RomAreaStartPageAddress` to the secure partition's serialized
+file offset divided by `0x200`, then recomputes the root HFS0 geometry and root
+digest. It preserves the card-header signature and opaque fields. The physical
+capacity check includes the existing `0x1000` bytes between serialized file
+length and physical card end. Layouts that exceed either declared bound fail
+instead of enlarging those fields.
 
 Execution writes the NCZ member to a private spool, measures it, then builds
 the final HFS0 table from the measured length. Before resolving destination

@@ -98,9 +98,8 @@ integrity rule.
    at most 3 KiB of HFS0 hash reads. The 0x200 prefix is an implementation
    choice, not a separately owner-approved policy invariant.
 4. `RomAreaStartPageAddress`, card-header bytes `[0x104..0x108]`, is recomputed
-   as `(secure_file_offset + 0x1000) / 0x200`. This uses the existing physical
-   card-origin convention: the physical origin is `0x1000` bytes before file
-   offset zero.
+   as `secure_file_offset / 0x200`, using the first serialized output byte as
+   the origin.
 5. The output's physical end is `output_file_length + 0x1000`; its page count
    is rounded up in `0x200`-byte units. It must fit both the capacity named by
    the preserved `RomSize` byte `[0x10D]` and the preserved

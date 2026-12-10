@@ -546,15 +546,11 @@ pub(crate) fn verify_staged_output(
             .try_into()
             .expect("fixed card-header field"),
     );
-    let physical_secure_offset = geometry
-        .secure_offset
-        .checked_add(0x1000)
-        .ok_or(crate::operation::OperationFailureCode::ResourceLimitExceeded)?;
     if root_offset != ROOT_PLACEMENT
         || root_offset != geometry.root_offset
         || root_header_size != HFS_HEADER_SIZE
         || root_header_size != geometry.root_header_size
-        || u64::from(page) != physical_secure_offset / CARD_HEADER_SIZE
+        || u64::from(page) != geometry.secure_offset / CARD_HEADER_SIZE
     {
         return Err(crate::operation::OperationFailureCode::ValidationFailed);
     }

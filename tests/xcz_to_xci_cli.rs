@@ -254,12 +254,12 @@ fn assert_upstream_fixture_lineage() {
     );
     assert_eq!(synthetic.meta_nca, META_NCA);
     assert_eq!(synthetic.program_nca, PROGRAM_NCA);
-    let source = synthetic_xci::xci(
+    let source = synthetic_xci::with_legacy_rom_area_page(synthetic_xci::xci(
         &synthetic.meta_nca,
         &synthetic.program_nca,
         &synthetic.package,
         &synthetic.key_file,
-    );
+    ));
     assert_eq!(source.image, SOURCE_XCI);
 
     let source_secure = hfs_entries(SOURCE_XCI, 0xF000)

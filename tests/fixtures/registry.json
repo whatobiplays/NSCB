@@ -605,11 +605,11 @@
     {
       "path": "tests/fixtures/xcz-to-xci/upstream-nsz/source.xci",
       "sha256": "32f9ceef52681b648bfc296e5603e8fb92a452ea23d9e1f529e9e7e059832573",
-      "source": "Synthetic rights-free XCI built from repository test fixtures.",
+      "source": "Historical synthetic rights-free XCI retained as the pinned NSZ compressor input. It deliberately stores the legacy +8 RomAreaStartPageAddress and remains a negative control for ordinary XCI recognition.",
       "provenance": {
         "kind": "synthetic",
-        "generator": "tests/support/synthetic_xci.rs and tests/support/synthetic_nsp_qualification.rs",
-        "reproduction": "Rebuild with the xcz_to_xci_cli test fixture helper and compare the output byte-for-byte."
+        "generator": "tests/support/synthetic_xci.rs (xci plus with_legacy_rom_area_page) and tests/support/synthetic_nsp_qualification.rs",
+        "reproduction": "Build with the legacy xcz_to_xci_cli fixture helper, compare bytes and SHA-256 with this file, then run tests/fixtures/xcz-to-xci/upstream-nsz/generate.py using the pinned NSZ checkout and requirements.lock."
       },
       "license_basis": "Original synthetic test data; no proprietary or user-provided content."
     },

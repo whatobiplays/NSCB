@@ -71,21 +71,21 @@ consists of a 16-byte header, 64-byte records, and names. Entries have checked
 ordered/nonoverlapping immediate-parent spans, UTF-8 terminated names, and
 hash-target offset plus hashed size within the member. The 64-bit field at entry
 offset 0x18 is a hash-target offset, not reserved padding.
-RomAreaStartPageAddress at 0x104 counts 0x200-byte pages from the physical card
-origin, which lies 0x1000 bytes before the first byte of a card image, so an
-ordinary card relates it to the secure partition placement. Compressed cards
-rebuild partitions while copying the source card header, so a validated NCZ
-leaf permits a copied address that differs from the rebuilt secure partition
-position. The copied page must still be at least 0x80, the page containing the
-documented root placement at file offset 0xF000. It must also fit the geometry
-the card header itself declares: RomSize at 0x10D selects a documented 1, 2, 4,
-8, 16, or 32 GiB card capacity, the page must start inside that capacity and no
-later than the ValidDataEndAddress at 0x118, and that valid-data end, also in
-0x200-byte pages, must not exceed the capacity. A page later than the declared
-valid-data end is impossible whichever way the end field counts its final page,
-and an undocumented RomSize code cannot establish card geometry; both are
-rejected as unsupported. The bounds follow the per-card declaration rather than
-a universal maximum card size.
+RomAreaStartPageAddress at 0x104 uses 0x200-byte pages. For ordinary XCI, it
+must equal the secure partition's file offset divided by 0x200, measured from
+the first serialized byte. The older page value that adds 0x1000 bytes before
+dividing is unsupported. Compressed cards use a separate rule: they rebuild
+partitions while copying the source card header, so a validated NCZ leaf allows
+the copied address to differ from the rebuilt secure partition position. The
+copied page must be at least 0x80 and must fit the geometry declared by the card
+header. RomSize at 0x10D selects a documented 1, 2, 4, 8, 16, or 32 GiB card
+capacity. The page must start inside that capacity and no later than
+ValidDataEndAddress at 0x118. That end value, also in 0x200-byte pages, must not
+exceed the capacity. A page later than the declared valid-data end is impossible
+whichever way the end field counts its final page, and an undocumented RomSize
+code cannot establish card geometry; both are rejected as unsupported. The
+bounds follow the per-card declaration rather than a universal maximum card
+size.
 Signatures, hashes, and key material are never verified. There is no generic
 recursive discovery.
 

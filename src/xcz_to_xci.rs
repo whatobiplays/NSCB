@@ -810,16 +810,12 @@ pub(crate) fn verify_staged_output(
             .try_into()
             .expect("fixed card-header field"),
     );
-    let physical_secure_offset = geometry
-        .secure_offset
-        .checked_add(0x1000)
-        .ok_or(crate::operation::OperationFailureCode::ResourceLimitExceeded)?;
     if root_offset != ROOT_PLACEMENT
         || root_offset != geometry.root_offset
         || root_header_size != HFS_HEADER_SIZE
         || root_header_size != geometry.root_header_size
         || page != geometry.rom_area_start_page
-        || u64::from(page) != physical_secure_offset / CARD_HEADER_SIZE
+        || u64::from(page) != geometry.secure_offset / CARD_HEADER_SIZE
     {
         return Err(crate::operation::OperationFailureCode::ValidationFailed);
     }
@@ -1135,18 +1131,14 @@ mod tests {
             u64::from_le_bytes(output_header[0x138..0x140].try_into().expect("root size")),
             HFS_HEADER_SIZE
         );
-        let physical_secure_page = output_source
-            .secure_partition_offset
-            .checked_add(0x1000)
-            .expect("physical secure offset fits")
-            / CARD_HEADER_SIZE;
+        let secure_file_page = output_source.secure_partition_offset / CARD_HEADER_SIZE;
         assert_eq!(
             u32::from_le_bytes(
                 output_header[0x104..0x108]
                     .try_into()
                     .expect("RomArea page")
             ),
-            u32::try_from(physical_secure_page).expect("page fits u32")
+            u32::try_from(secure_file_page).expect("page fits u32")
         );
         let root_hash = hash_file_range(&mut output, ROOT_PLACEMENT, HFS_HEADER_SIZE, |_| Ok(()))
             .expect("recompute padded root HFS0 hash");
