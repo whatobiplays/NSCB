@@ -576,7 +576,11 @@ impl NotificationContext {
         if !watch.is_valid() || !tracker.is_current_generation(key, generation) {
             return Err(());
         }
-        Ok(admit())
+        let evidence = admit();
+        if !watch.claim_current_at_admission() || !tracker.is_current_generation(key, generation) {
+            return Err(());
+        }
+        Ok(evidence)
     }
 }
 
@@ -847,6 +851,34 @@ mod tests {
 
         assert!(admission.is_err());
         assert!(!admitted);
+    }
+
+    #[test]
+    fn callback_during_final_evidence_admission_rejects_evidence() {
+        let context = NotificationContext::new();
+        let attachment = AttachmentKey::new("callback-during-final-admission");
+        let reconciliation = context.begin_reconciliation().unwrap();
+        let generation = context
+            .complete_reconciliation(reconciliation, std::slice::from_ref(&attachment))
+            .unwrap()[&attachment];
+        let watch = context.register_watch(&attachment, generation).unwrap();
+        let mut admitted = false;
+
+        let admission =
+            context.admit_if_generation_current(&attachment, generation, &watch, || {
+                admitted = true;
+                // This is the callback's first operation before it waits on
+                // the tracker mutex. The existing callback race control
+                // covers that callback-to-epoch connection.
+                context.monitoring_epoch.signal();
+                "evidence"
+            });
+
+        assert!(admitted);
+        assert!(
+            admission.is_err(),
+            "invalidation during admission must reject evidence"
+        );
     }
 
     #[test]

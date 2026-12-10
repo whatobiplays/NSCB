@@ -33,6 +33,18 @@ impl MonitoringEpoch {
         }
     }
 
+    fn claim_current(&self, expected: u64) -> bool {
+        if self.is_exhausted() {
+            return false;
+        }
+
+        self.0
+            .value
+            .compare_exchange(expected, expected, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            && !self.is_exhausted()
+    }
+
     fn current(&self) -> u64 {
         self.0.value.load(Ordering::Acquire)
     }
@@ -232,6 +244,15 @@ impl AttachmentTracker {
         reconciliation: Reconciliation,
         snapshot: &[AttachmentKey],
     ) -> Result<BTreeMap<AttachmentKey, AttachmentGeneration>, ReconciliationError> {
+        self.complete_reconciliation_with_hook(reconciliation, snapshot, || {})
+    }
+
+    fn complete_reconciliation_with_hook(
+        &mut self,
+        reconciliation: Reconciliation,
+        snapshot: &[AttachmentKey],
+        after_mapping: impl FnOnce(),
+    ) -> Result<BTreeMap<AttachmentKey, AttachmentGeneration>, ReconciliationError> {
         if self.permanently_uncertain
             || self.monitoring_epoch.is_exhausted()
             || self.monitoring_epoch.current() != self.observed_monitoring_epoch
@@ -269,6 +290,19 @@ impl AttachmentTracker {
                 };
                 self.attached.insert(key.clone(), generation);
             }
+        }
+        after_mapping();
+        if !self
+            .monitoring_epoch
+            .claim_current(reconciliation.monitoring_epoch)
+        {
+            self.invalidate();
+            self.observed_monitoring_epoch = self.monitoring_epoch.current();
+            if self.monitoring_epoch.is_exhausted() {
+                self.attached.clear();
+                self.permanently_uncertain = true;
+            }
+            return Err(ReconciliationError::Uncertain);
         }
         Ok(self.attached.clone())
     }
@@ -328,6 +362,14 @@ impl GenerationWatch {
         self.valid.load(Ordering::Acquire)
             && !self.monitoring_epoch.is_exhausted()
             && self.monitoring_epoch.current() == self.expected_monitoring_epoch
+    }
+
+    pub(super) fn claim_current_at_admission(&self) -> bool {
+        self.valid.load(Ordering::Acquire)
+            && self
+                .monitoring_epoch
+                .claim_current(self.expected_monitoring_epoch)
+            && self.valid.load(Ordering::Acquire)
     }
 }
 
@@ -517,6 +559,21 @@ mod tests {
         );
         let after_race = reconcile(&mut tracker, &[key("device-a")]);
         assert_ne!(first, after_race);
+    }
+
+    #[test]
+    fn notification_during_reconciliation_mapping_rejects_the_snapshot() {
+        let mut tracker = AttachmentTracker::new(GenerationClock::isolated(0));
+        let reconciliation = tracker.begin_reconciliation().unwrap();
+        let monitoring_epoch = tracker.monitoring_epoch();
+
+        let result =
+            tracker.complete_reconciliation_with_hook(reconciliation, &[key("device-a")], || {
+                monitoring_epoch.signal()
+            });
+
+        assert_eq!(result, Err(ReconciliationError::Uncertain));
+        assert_eq!(reconcile(&mut tracker, &[key("device-a")]).len(), 1);
     }
 
     #[test]

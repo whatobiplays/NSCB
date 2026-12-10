@@ -20,11 +20,11 @@ enumeration plus passive Configuration Manager PnP metadata to admit the
 supported USB MTP profile. It does not open WPD device sessions during
 discovery. `device inspect --device <selector>` opens only the explicitly
 selected WPD device with read access and shared read/write access, enumerates
-only immediate device-root objects, and queries an allowlist of storage
-functional-object properties. The query is bounded to 64 root objects and 16
-storage objects. It does not recurse, read file contents, or modify device
-content. Storage metadata is positive `Observed` inventory evidence; it does
-not qualify transfer capabilities.
+at most 16 storage functional objects, and queries an allowlist of their
+properties. It does not enumerate device-root objects, recurse, read file
+contents, or modify device content. Storage metadata is positive `Observed`
+inventory evidence when present; an empty collection returns
+`ProbeUnavailable`. Storage metadata does not qualify transfer capabilities.
 
 The Windows adapter registers for USB-interface notifications when the adapter
 is created and retains that registration across successive discovery and
