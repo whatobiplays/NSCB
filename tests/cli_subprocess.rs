@@ -519,7 +519,7 @@ fn recognition_ambiguous_polyglot_is_a_result_with_exit_three() {
         ("secure", &secure),
     ]);
     let secure_start = 0xF000 + root_size + (update.len() + normal.len()) as u64;
-    let page = u32::try_from((secure_start + 0x1000) / 0x200).unwrap();
+    let page = u32::try_from(secure_start / 0x200).unwrap();
     let mut bytes = vec![0u8; 0xF000];
     bytes[..4].copy_from_slice(b"PFS0");
     bytes[0x100..0x104].copy_from_slice(b"HEAD");

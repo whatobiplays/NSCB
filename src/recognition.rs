@@ -524,9 +524,7 @@ impl<R: Read + Seek> Parser<'_, R> {
                 }
             }
         }
-        // A RomArea page address counts 0x200-byte pages from the physical card
-        // origin, which sits 0x1000 bytes before this file's first byte.
-        let secure = add(secure_start, 0x1000)?;
+        // Ordinary XCI pages count from byte zero of the serialized file.
         if compressed {
             let minimum_page = (ROOT_PLACEMENT + 0x1000) / 0x200;
             if page < minimum_page {
@@ -541,7 +539,7 @@ impl<R: Read + Seek> Parser<'_, R> {
             if page >= capacity || valid_end > capacity || page > valid_end {
                 return Err(err(UnsupportedStructure));
             }
-        } else if page != secure / 0x200 {
+        } else if page != secure_start / 0x200 {
             return Err(err(UnsupportedStructure));
         }
         Ok(compressed)
@@ -1478,7 +1476,7 @@ mod tests {
         }
         let page = match (rom_page, secure) {
             (Some(page), _) => page,
-            (None, Some(start)) => (start + 0x1000) / 0x200,
+            (None, Some(start)) => start / 0x200,
             (None, None) => 0x80,
         };
         b[0x104..0x108].copy_from_slice(&(page as u32).to_le_bytes());
@@ -1822,16 +1820,87 @@ mod tests {
     }
 
     #[test]
-    fn xci_ordinary_card_requires_the_documented_secure_area_page() {
-        let leaf: &[u8] = &[0; 8];
-        let bytes = card(
-            &[("update", leaf), ("normal", leaf), ("secure", leaf)],
-            0xF000,
-            Some(0x80),
+    fn xci_ordinary_card_accepts_the_serialized_secure_area_page() {
+        let member = nca();
+        let bytes = xci(&member);
+        // The root header is 0x200 bytes and each earlier partition is 0x1000.
+        // The secure partition starts at 0x11200, or page 0x89 from file byte zero.
+        assert_eq!(u32le(&bytes[0x104..0x108]), 0x89);
+        assert!(parse(bytes, "a.xci").is_ok_and(|result| matches!(
+            result.recognition,
+            RecognitionOutcome::Recognized {
+                family: RecognizedFamily::Xci,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn xci_ordinary_card_rejects_the_legacy_plus_eight_page() {
+        let member = nca();
+        let mut bytes = xci(&member);
+        let page = u32le(&bytes[0x104..0x108]);
+        const SERIALIZED_PAGE: u64 = 0x89;
+        const LEGACY_PAGE: u32 = 0x91;
+        assert_eq!(page, SERIALIZED_PAGE);
+        assert_eq!(u64::from(LEGACY_PAGE), SERIALIZED_PAGE + 8);
+        bytes[0x104..0x108].copy_from_slice(&LEGACY_PAGE.to_le_bytes());
+        let result = parse(bytes, "a.xci");
+        assert!(
+            !result.as_ref().is_ok_and(|result| matches!(
+                result.recognition,
+                RecognitionOutcome::Recognized {
+                    family: RecognizedFamily::Xci,
+                    ..
+                }
+            )),
+            "legacy page {} was recognized: {result:?}",
+            page + 8
         );
-        assert_eq!(
-            parse(bytes, "a.xci").unwrap_err().code(),
-            UnsupportedStructure
+    }
+
+    #[test]
+    fn xci_ordinary_trimmed_and_full_readable_layouts_keep_the_same_page_origin() {
+        let member = nca();
+        let trimmed = xci(&member);
+        assert_eq!(u32le(&trimmed[0x104..0x108]), 0x89);
+        assert!(
+            parse(trimmed.clone(), "trimmed.xci").is_ok_and(|result| matches!(
+                result.recognition,
+                RecognitionOutcome::Recognized {
+                    family: RecognizedFamily::Xci,
+                    ..
+                }
+            ))
+        );
+
+        let mut full_readable = trimmed;
+        full_readable.extend_from_slice(&[0; 0x400]);
+        assert_eq!(u32le(&full_readable[0x104..0x108]), 0x89);
+        assert!(
+            parse(full_readable, "full-readable.xci").is_ok_and(|result| matches!(
+                result.recognition,
+                RecognitionOutcome::Recognized {
+                    family: RecognizedFamily::Xci,
+                    ..
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn xci_prefixed_header_remains_unsupported() {
+        let member = nca();
+        let mut prefixed = vec![0; 0x1000];
+        prefixed.extend_from_slice(&xci(&member));
+        assert!(
+            !parse(prefixed, "prefixed.xci").is_ok_and(|result| matches!(
+                result.recognition,
+                RecognitionOutcome::Recognized {
+                    family: RecognizedFamily::Xci,
+                    ..
+                }
+            ))
         );
     }
 

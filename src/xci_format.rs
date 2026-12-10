@@ -102,6 +102,7 @@ fn checked_output_layout(
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+/// Computes serialized XCI geometry and checks its physical card bounds.
 pub(crate) fn output_geometry(
     meta_length: u64,
     program_length: u64,
@@ -121,12 +122,8 @@ pub(crate) fn output_geometry(
     if physical_end_pages > capacity_pages || physical_end_pages > u64::from(valid_data_end) {
         return Err(crate::operation::OperationFailureCode::UnsupportedXciProfile);
     }
-    let physical_secure_page = layout
-        .secure_offset
-        .checked_add(0x1000)
-        .ok_or(crate::operation::OperationFailureCode::ResourceLimitExceeded)?
-        / CARD_HEADER_SIZE;
-    let rom_area_start_page = u32::try_from(physical_secure_page)
+    let secure_file_page = layout.secure_offset / CARD_HEADER_SIZE;
+    let rom_area_start_page = u32::try_from(secure_file_page)
         .map_err(|_| crate::operation::OperationFailureCode::UnsupportedXciProfile)?;
     Ok(OutputGeometry {
         root_offset: ROOT_PLACEMENT,
@@ -506,6 +503,14 @@ mod output_layout_tests {
     }
 
     #[test]
+    fn output_geometry_uses_the_serialized_secure_file_page() {
+        let geometry = output_geometry(0x400, 0x800, false, 0xE2, u32::MAX)
+            .expect("small layout fits the declared card");
+        // 0xF000 + 0x8000 + 0x400 = 0x17400; divided by 0x200 gives 0xBA.
+        assert_eq!(geometry.rom_area_start_page, 0xBA);
+    }
+
+    #[test]
     fn checked_layout_rejects_maximum_size_and_arithmetic_overflow() {
         assert_eq!(
             output_length_bound(MAX_PACKAGE_BYTES, 1, false),
@@ -537,6 +542,16 @@ mod output_layout_tests {
         let layout = checked_output_layout(0x400, 0x800, false).expect("small layout");
         let physical_end = layout.output_length + 0x1000;
         let physical_end_pages = physical_end.div_ceil(CARD_HEADER_SIZE);
+        assert!(
+            output_geometry(
+                0x400,
+                0x800,
+                false,
+                0xE2,
+                u32::try_from(physical_end_pages).expect("page count fits u32")
+            )
+            .is_ok()
+        );
         assert_eq!(
             output_geometry(0x400, 0x800, false, 0xE2, physical_end_pages as u32 - 1),
             Err(OperationFailureCode::UnsupportedXciProfile)
