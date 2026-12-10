@@ -1533,8 +1533,19 @@ fn run_device_command(
         Instant::now() + DEVICE_INVOCATION_DEADLINE,
     );
 
+    run_device_invocation(invocation, engine, host, &context, stdout, stderr)
+}
+
+fn run_device_invocation(
+    invocation: DeviceCommandInvocation,
+    engine: &Engine,
+    host: &dyn DeviceCommandHost,
+    context: &DeviceDiscoveryContext<'_>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
     match invocation.action {
-        DeviceCommandAction::List => match engine.discover_devices_with_context(host, &context) {
+        DeviceCommandAction::List => match engine.discover_devices_with_context(host, context) {
             Ok(devices) if invocation.json => {
                 let document = SuccessDocument {
                     schema_version: 1,
@@ -1559,12 +1570,16 @@ fn run_device_command(
             Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
         },
         DeviceCommandAction::Inspect(selector) => {
-            let attempt =
-                host.inspect_selected(engine, &selector, &context, invocation.diagnostics);
+            let attempt = host.inspect_selected(engine, &selector, context, invocation.diagnostics);
             if invocation.diagnostics && !write_device_diagnostics(&attempt.diagnostics, stderr) {
                 return EXIT_INTERNAL;
             }
-            match attempt.result {
+            let result = if context.is_cancelled() {
+                engine.inspect_device_with_context(host, &selector, context)
+            } else {
+                attempt.result
+            };
+            match result {
                 Ok(inspection) if invocation.json => {
                     let document = SuccessDocument {
                         schema_version: 1,
@@ -1707,6 +1722,38 @@ mod device_cli_contract_tests {
                 } else {
                     Vec::new()
                 },
+            }
+        }
+    }
+
+    struct CancelAfterHostError(nscb::CancellationHandle);
+
+    impl DeviceDiscoveryHost for CancelAfterHostError {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+
+        fn discover_with_context(
+            &self,
+            _context: &nscb::DeviceDiscoveryContext<'_>,
+        ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+    }
+
+    impl super::DeviceCommandHost for CancelAfterHostError {
+        fn inspect_selected(
+            &self,
+            engine: &Engine,
+            selector: &DeviceSelector,
+            context: &nscb::DeviceDiscoveryContext<'_>,
+            _include_diagnostics: bool,
+        ) -> super::DeviceCommandInspection {
+            let result = engine.inspect_device_with_context(self, selector, context);
+            self.0.cancel();
+            super::DeviceCommandInspection {
+                result,
+                diagnostics: Vec::new(),
             }
         }
     }
@@ -1969,6 +2016,41 @@ mod device_cli_contract_tests {
         );
 
         assert_eq!(exit, 6);
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "cancelled");
+    }
+
+    #[test]
+    fn device_inspection_preserves_cancellation_after_host_error() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cancellation = nscb::CancellationHandle::new();
+        let context = nscb::DeviceDiscoveryContext::new(
+            &cancellation,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let invocation = match super::parse_device_command(&args(&[
+            "device",
+            "inspect",
+            "--device",
+            "fixture-device",
+            "--json",
+        ])) {
+            Ok(invocation) => invocation,
+            Err(_) => panic!("test device inspection arguments should parse"),
+        };
+
+        let exit = super::run_device_invocation(
+            invocation,
+            &Engine::new(),
+            &CancelAfterHostError(cancellation.clone()),
+            &context,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, EXIT_CANCELLED);
         assert!(stderr.is_empty());
         let document: Value = serde_json::from_slice(&stdout).unwrap();
         assert_eq!(document["error"]["code"], "cancelled");

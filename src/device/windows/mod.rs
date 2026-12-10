@@ -88,7 +88,10 @@ impl WindowsMtpAdapter {
         include_diagnostics: bool,
     ) -> (Result<DeviceInspection, DeviceDiscoveryError>, Vec<String>) {
         let mut diagnostics = Vec::new();
-        let result = self.inspect_inner(engine, selector, context, &mut diagnostics);
+        let result = prefer_context_cancellation(
+            context,
+            self.inspect_inner(engine, selector, context, &mut diagnostics),
+        );
         if include_diagnostics {
             (result, diagnostics)
         } else {
@@ -413,6 +416,17 @@ impl Candidate {
             self.observation.evidence.clone(),
             self.observation.responder_continuity.clone(),
         );
+    }
+}
+
+fn prefer_context_cancellation<T>(
+    context: &DeviceDiscoveryContext<'_>,
+    result: Result<T, DeviceDiscoveryError>,
+) -> Result<T, DeviceDiscoveryError> {
+    if context.is_cancelled() {
+        Err(map_adapter_error(DeviceAdapterError::Cancelled))
+    } else {
+        result
     }
 }
 
@@ -771,15 +785,37 @@ impl Drop for DeviceLease {
 mod tests {
     use super::{
         Candidate, DeviceLease, NotificationContext, mark_duplicate_selectors_ambiguous,
-        selector_for_serial, usb_notification_callback,
+        prefer_context_cancellation, selector_for_serial, usb_notification_callback,
     };
     use crate::device::windows_attachment_tracker::{
         AttachmentKey, AttachmentTracker, GenerationClock,
     };
-    use crate::device::{DeviceIdentityEvidence, DeviceSelector};
+    use crate::device::{
+        DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode,
+        DeviceIdentityEvidence, DeviceSelector,
+    };
+    use crate::inspection::CancellationHandle;
     use std::sync::Arc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn cancellation_after_direct_adapter_error_preserves_cancelled_disposition() {
+        let cancellation = CancellationHandle::new();
+        let context =
+            DeviceDiscoveryContext::new(&cancellation, Instant::now() + Duration::from_secs(10));
+        cancellation.cancel();
+
+        let prior_result: Result<(), DeviceDiscoveryError> = Err(DeviceDiscoveryError::new(
+            DeviceDiscoveryErrorCode::DiscoveryFailed,
+        ));
+        let result = prefer_context_cancellation(&context, prior_result);
+
+        assert_eq!(
+            result.err().map(|error| error.code()),
+            Some(DeviceDiscoveryErrorCode::Cancelled)
+        );
+    }
 
     #[test]
     fn missing_physical_serial_is_connection_only_not_ambiguous() {
