@@ -546,6 +546,10 @@ impl<'a> DeviceDiscoveryContext<'a> {
         self.deadline
     }
 
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")),
+        allow(dead_code)
+    )]
     pub(crate) fn cloned_cancellation_handle(&self) -> CancellationHandle {
         self.cancellation.clone()
     }

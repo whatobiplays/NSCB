@@ -2,6 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
+#[cfg_attr(
+    not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")),
+    allow(dead_code)
+)]
 static PROCESS_GENERATION_CLOCK: OnceLock<Arc<AtomicU64>> = OnceLock::new();
 
 #[derive(Clone)]
@@ -58,6 +62,10 @@ impl MonitoringEpoch {
 pub(super) struct GenerationClock(Arc<AtomicU64>);
 
 impl GenerationClock {
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")),
+        allow(dead_code)
+    )]
     pub(super) fn process() -> Self {
         Self(Arc::clone(
             PROCESS_GENERATION_CLOCK.get_or_init(|| Arc::new(AtomicU64::new(0))),
@@ -212,6 +220,10 @@ impl AttachmentTracker {
         Ok(watch)
     }
 
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")),
+        allow(dead_code)
+    )]
     pub(super) fn is_current_generation(
         &self,
         key: &AttachmentKey,
@@ -364,6 +376,10 @@ impl GenerationWatch {
             && self.monitoring_epoch.current() == self.expected_monitoring_epoch
     }
 
+    #[cfg_attr(
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")),
+        allow(dead_code)
+    )]
     pub(super) fn claim_current_at_admission(&self) -> bool {
         self.valid.load(Ordering::Acquire)
             && self
