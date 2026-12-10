@@ -27,9 +27,11 @@ use windows::Win32::Foundation::{DEVPROPKEY, ERROR_INSUFFICIENT_BUFFER, GENERIC_
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize, IGlobalInterfaceTable,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoGetMalloc, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize, IGlobalInterfaceTable, IMalloc, MEMCTX_TASK,
 };
+use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
@@ -39,6 +41,7 @@ const MTP_COMPATIBLE_ID: &str = "USB\\MS_COMP_MTP";
 const MAX_PNP_DEVICES: usize = 256;
 const MAX_DEVICE_ANCESTORS: usize = 32;
 const MAX_DEVICE_INSTANCE_ID_CHARS: usize = 1024;
+const MAX_WPD_IDENTIFIER_CHARS: usize = 1024;
 const MAX_STORAGE_FUNCTIONAL_OBJECTS: usize = 16;
 const MAX_DEVICE_PROPERTY_BYTES: usize = 64 * 1024;
 const CLIENT_SHARE_MODE: u32 = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
@@ -216,6 +219,8 @@ fn enumerate_on_worker() -> Result<Vec<RawCandidate>, DeviceAdapterError> {
     let manager: IPortableDeviceManager =
         unsafe { CoCreateInstance(&PortableDeviceManager, None, CLSCTX_INPROC_SERVER) }
             .map_err(|_| DeviceAdapterError::DriverUnavailable)?;
+    let task_allocator = unsafe { CoGetMalloc(MEMCTX_TASK.0 as u32) }
+        .map_err(|_| DeviceAdapterError::DiscoveryFailed)?;
     unsafe { manager.RefreshDeviceList() }.map_err(|_| DeviceAdapterError::DiscoveryFailed)?;
 
     let mut count = 0u32;
@@ -239,8 +244,8 @@ fn enumerate_on_worker() -> Result<Vec<RawCandidate>, DeviceAdapterError> {
 
     let mut candidates = Vec::new();
     for identifier in identifiers.0.iter().take(fetched) {
-        let pnp_id =
-            unsafe { identifier.to_string() }.map_err(|_| DeviceAdapterError::DiscoveryFailed)?;
+        let pnp_id = read_task_allocated_wide_string(&task_allocator, *identifier)
+            .ok_or(DeviceAdapterError::DiscoveryFailed)?;
         let devinst = resolve_wpd_identifier(&pnp_id)?;
         let Some(profile) = resolve_supported_profile(devinst)? else {
             continue;
@@ -994,6 +999,8 @@ fn storage_functional_object_ids(
     if count > MAX_STORAGE_FUNCTIONAL_OBJECTS {
         return Err(DeviceAdapterError::ProbeUnavailable);
     }
+    let task_allocator = unsafe { CoGetMalloc(MEMCTX_TASK.0 as u32) }
+        .map_err(|_| DeviceAdapterError::ProbeUnavailable)?;
 
     let mut identifiers = Vec::with_capacity(count);
     for index in 0..count {
@@ -1004,7 +1011,7 @@ fn storage_functional_object_ids(
             let _ = unsafe { PropVariantClear(&mut value) };
             return Err(DeviceAdapterError::ProbeUnavailable);
         }
-        let identifier = propvariant_wide_string(&value);
+        let identifier = propvariant_wide_string(&value, &task_allocator);
         let cleared = unsafe { PropVariantClear(&mut value) };
         let identifier = identifier.ok_or(DeviceAdapterError::ProbeUnavailable)?;
         cleared.map_err(|_| DeviceAdapterError::ProbeUnavailable)?;
@@ -1013,7 +1020,7 @@ fn storage_functional_object_ids(
     Ok(identifiers)
 }
 
-fn propvariant_wide_string(value: &PROPVARIANT) -> Option<String> {
+fn propvariant_wide_string(value: &PROPVARIANT, task_allocator: &IMalloc) -> Option<String> {
     let variant = unsafe {
         &*std::ptr::addr_of!(value.Anonymous.Anonymous)
             .cast::<windows::Win32::System::Com::StructuredStorage::PROPVARIANT_0_0>()
@@ -1025,7 +1032,55 @@ fn propvariant_wide_string(value: &PROPVARIANT) -> Option<String> {
     if identifier.0.is_null() {
         return None;
     }
-    unsafe { identifier.to_string() }.ok()
+    read_task_allocated_wide_string(task_allocator, identifier)
+}
+
+// GetDevices strings and VT_LPWSTR values are task-allocator-owned. Bound the
+// native copy by that allocation and a local character cap. Read into initialized
+// storage rather than making a Rust slice over the provider allocation, then
+// validate the terminator and UTF-16 before creating a String.
+fn read_task_allocated_wide_string(task_allocator: &IMalloc, value: PWSTR) -> Option<String> {
+    let pointer = value.0;
+    if pointer.is_null() || !(pointer as usize).is_multiple_of(std::mem::align_of::<u16>()) {
+        return None;
+    }
+
+    let allocation_bytes = unsafe { task_allocator.GetSize(Some(pointer.cast())) };
+    if allocation_bytes == usize::MAX
+        || allocation_bytes < std::mem::size_of::<u16>()
+        || !allocation_bytes.is_multiple_of(std::mem::size_of::<u16>())
+    {
+        return None;
+    }
+
+    let allocation_units = allocation_bytes / std::mem::size_of::<u16>();
+    let units_to_read = allocation_units.min(MAX_WPD_IDENTIFIER_CHARS.checked_add(1)?);
+    let bytes_to_read = units_to_read.checked_mul(std::mem::size_of::<u16>())?;
+    let mut units = vec![0u16; units_to_read];
+    let mut bytes_read = 0usize;
+    unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            pointer.cast(),
+            units.as_mut_ptr().cast(),
+            bytes_to_read,
+            Some(&mut bytes_read),
+        )
+    }
+    .ok()?;
+    if bytes_read != bytes_to_read {
+        return None;
+    }
+
+    parse_bounded_wide_identifier(&units)
+}
+
+fn parse_bounded_wide_identifier(units: &[u16]) -> Option<String> {
+    let terminator = units.iter().position(|unit| *unit == 0)?;
+    if terminator == 0 || terminator > MAX_WPD_IDENTIFIER_CHARS {
+        return None;
+    }
+    String::from_utf16(&units[..terminator]).ok()
 }
 
 fn storage_property_keys() -> Result<IPortableDeviceKeyCollection, DeviceAdapterError> {
@@ -1067,10 +1122,11 @@ fn free_task_string(value: PWSTR) {
 #[cfg(test)]
 mod tests {
     use super::{
-        InspectionOutcome, NativeSettlementFailure, ProfileEvidence, StorageInspection,
-        cancellation_requested, finalize_inspection_outcome, matches_profile_vendor_product,
-        parse_device_string_list, physical_serial_from_instance_id,
-        physical_serial_from_usb_instance_id, storage_evidence_disposition,
+        InspectionOutcome, MEMCTX_TASK, NativeSettlementFailure, ProfileEvidence,
+        StorageInspection, cancellation_requested, finalize_inspection_outcome,
+        matches_profile_vendor_product, parse_device_string_list, physical_serial_from_instance_id,
+        physical_serial_from_usb_instance_id, read_task_allocated_wide_string,
+        storage_evidence_disposition,
     };
     use crate::device::windows_attachment_tracker::{
         AttachmentKey, AttachmentTracker, GenerationClock,
@@ -1190,6 +1246,55 @@ mod tests {
             parse_device_string_list(DEVPROP_TYPE_STRING_LIST, &[65, 0], 4),
             None
         );
+    }
+
+    #[test]
+    fn storage_functional_object_identifier_rejects_overlong_task_string() {
+        const MAX_CHARS: usize = 1024;
+        let mut units = vec![b'X' as u16; MAX_CHARS + 1];
+        units.push(0);
+        let allocation_bytes = std::mem::size_of_val(units.as_slice());
+        let allocation = unsafe { windows::Win32::System::Com::CoTaskMemAlloc(allocation_bytes) };
+        assert!(!allocation.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(units.as_ptr(), allocation.cast::<u16>(), units.len());
+        }
+
+        let mut value = super::PROPVARIANT::default();
+        let variant = unsafe {
+            &mut *std::ptr::addr_of_mut!(value.Anonymous.Anonymous)
+                .cast::<windows::Win32::System::Com::StructuredStorage::PROPVARIANT_0_0>()
+        };
+        variant.vt = windows::Win32::System::Variant::VT_LPWSTR;
+        variant.Anonymous.pwszVal = windows::core::PWSTR(allocation.cast());
+
+        let task_allocator =
+            unsafe { windows::Win32::System::Com::CoGetMalloc(MEMCTX_TASK.0 as u32).unwrap() };
+        let result = super::propvariant_wide_string(&value, &task_allocator);
+        unsafe { super::PropVariantClear(&mut value).unwrap() };
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn get_devices_identifier_rejects_overlong_task_string() {
+        const MAX_CHARS: usize = 1024;
+        let mut units = vec![b'P' as u16; MAX_CHARS + 1];
+        units.push(0);
+        let allocation_bytes = std::mem::size_of_val(units.as_slice());
+        let allocation = unsafe { windows::Win32::System::Com::CoTaskMemAlloc(allocation_bytes) };
+        assert!(!allocation.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(units.as_ptr(), allocation.cast::<u16>(), units.len());
+        }
+
+        let task_allocator =
+            unsafe { windows::Win32::System::Com::CoGetMalloc(MEMCTX_TASK.0 as u32).unwrap() };
+        let result = read_task_allocated_wide_string(
+            &task_allocator,
+            windows::core::PWSTR(allocation.cast()),
+        );
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(allocation)) };
+        assert_eq!(result, None);
     }
 
     #[test]
