@@ -2,8 +2,8 @@
 
 The Engine and CLI share a read-only contract for listing, inspection,
 explicit selection, capability negotiation, and plan revalidation. A native
-DBI MTP adapter is built for macOS arm64. Other targets return
-`AdapterUnavailable` with exit code 5. A successful empty result means
+DBI MTP adapter is built for macOS arm64 and Windows x64 MSVC. Other targets
+return `AdapterUnavailable` with exit code 5. A successful empty result means
 discovery completed and found no supported device.
 
 On macOS arm64, `device list` performs passive USB enumeration and does not
@@ -15,12 +15,59 @@ read files, change device data, reset the device, or try to displace another
 local client. Generic metadata responses add no `Qualified` capability
 evidence.
 
-The production adapter is limited to macOS arm64 and the tested DBI USB
-profile: VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP
-class tuple `06/01/01`, bulk IN `0x81`, and bulk OUT `0x01`. It does not set the
-USB configuration or alternate setting. `nusb` is pinned to 0.2.9 for this
-target. The adapter uses the crate's blocking `MaybeFuture::wait()` API and
-does not enable its optional Tokio or smol features. `nusb` is licensed under
+On Windows x64 MSVC, `device list` uses Windows Portable Devices (WPD) manager
+enumeration plus passive Configuration Manager PnP metadata to admit the
+supported USB MTP profile. It does not open WPD device sessions during
+discovery. `device inspect --device <selector>` opens only the explicitly
+selected WPD device with read access and shared read/write access, enumerates
+only immediate device-root objects, and queries an allowlist of storage
+functional-object properties. The query is bounded to 64 root objects and 16
+storage objects. It does not recurse, read file contents, or modify device
+content. Storage metadata is positive `Observed` inventory evidence; it does
+not qualify transfer capabilities.
+
+The Windows adapter registers for USB-interface notifications when the adapter
+is created and retains that registration across successive discovery and
+inspection calls. Each call owns and settles its COM apartment, WPD manager or
+session, worker, cancellation dispatcher, and per-device lease. Adapter
+teardown stops new calls, unregisters on the owner thread outside the callback,
+waits for admitted callbacks and active calls to settle, then releases callback
+context. A failed unregister or quiescence check is surfaced and callback
+ownership remains retained.
+
+An unchanged attachment keeps its generation across calls. Every USB interface
+notification conservatively invalidates current generations. Enumeration
+failure, cancellation during reconciliation, a notification racing a scan,
+synchronization failure, or another known monitoring gap also invalidates
+generations. The next complete reconciliation assigns new tokens from a
+process-wide monotonic clock, so tracker reinitialization cannot reuse a token.
+Generation exhaustion fails closed. If a full snapshot cannot be trusted, the
+adapter returns an error instead of carrying an earlier attachment identity
+forward.
+
+Windows selectors are domain-separated hashes of the supported VID/PID and a
+non-port-derived USB instance component. The instance component is a candidate
+physical serial, not proof by system uniqueness alone that the selector is
+stable across physical reconnects. The single approved OBIGAMING qualification
+campaign must establish selector stability on the manually launched DBI
+responder before that physical claim is treated as qualified. Responder
+continuity remains `Unknown`; attachment identity does not establish responder
+identity.
+
+For cancellation during a selected WPD inspection, a per-call dispatcher
+marshals the opened device interface through COM's Global Interface Table and
+uses the device-wide WPD cancellation call. The operation worker is joined,
+the WPD session is closed, COM interfaces are released, and only then is the
+device lease released. A native call can outlast the invocation deadline; the
+adapter retains the lease and resources until that call and cancellation have
+settled.
+
+The macOS adapter is limited to macOS arm64 and the tested DBI USB profile:
+VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP class tuple
+`06/01/01`, bulk IN `0x81`, and bulk OUT `0x01`. It does not set the USB
+configuration or alternate setting. `nusb` is pinned to 0.2.9 for this target.
+The adapter uses the crate's blocking `MaybeFuture::wait()` API and does not
+enable its optional Tokio or smol features. `nusb` is licensed under
 Apache-2.0 OR MIT; its macOS implementation uses IOKit. NSCB does not start or
 manage a separate USB service.
 
@@ -45,16 +92,15 @@ qualification remain subject to the separate obligations recorded under
   supported vendor/product pair and USB serial. The selector is a
   domain-separated SHA-256 digest. It is not authentication or a promise of
   anonymity.
-- **Connection identity:** an opaque digest of the current USB attachment
-  facts. A new attachment can have a different connection identity even when
-  the physical device and MTP responder remain the same.
+- **Connection identity:** an opaque host-issued token for the current
+  transport attachment. A new attachment can have a different connection
+  identity even when the physical device and MTP responder remain the same.
 - **Responder continuity:** `Known` only when the host has a positive basis to
   compare responder instances; otherwise `Unknown`. The macOS adapter reports
   `Unknown` because IOKit attachment identity alone does not establish
   responder identity.
-- **Attachment generation:** the current USB attachment represented by the
-  observed transport facts. It is a candidate connection identity, not a
-  responder-instance identifier.
+- **Attachment generation:** a host's token for the current USB attachment. It
+  is a candidate connection identity, not a responder-instance identifier.
 
 ## Identity and continuity
 

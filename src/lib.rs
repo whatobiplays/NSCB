@@ -109,6 +109,8 @@ pub use device::{
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::MacosMtpAdapter;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use device::WindowsMtpAdapter;
 pub use engine::{
     ContainerFormat, ContainerProbeEntry, ContainerProbeRequest, ContainerProbeResult, Engine,
 };

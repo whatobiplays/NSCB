@@ -12,6 +12,14 @@ use std::error::Error;
 use std::fmt;
 use std::time::Instant;
 
+#[cfg(any(target_os = "windows", test))]
+#[path = "device/windows/attachment_tracker.rs"]
+mod windows_attachment_tracker;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[path = "device/windows/mod.rs"]
+mod windows;
+
 /// A caller-visible selector backed by positive device identity evidence.
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
 #[serde(transparent)]
@@ -1594,3 +1602,6 @@ mod macos;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use macos::MacosMtpAdapter;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use windows::WindowsMtpAdapter;
