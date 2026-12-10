@@ -241,9 +241,7 @@ impl WindowsMtpAdapter {
         lease.mark_native_activity();
         let native =
             wpd::inspect_selected(selected_before_open.pnp_id.clone(), context, watch.clone());
-        if native.native_settled {
-            lease.mark_native_settled();
-        }
+        lease.apply_native_settlement(native.native_settled);
         for failure in &native.failures {
             diagnostics.push(format!("native_settlement={}", failure.code()));
         }
@@ -740,6 +738,12 @@ impl DeviceLease {
 
     fn mark_native_settled(&mut self) {
         self.native_settled = true;
+    }
+
+    fn apply_native_settlement(&mut self, settled: bool) {
+        if settled {
+            self.mark_native_settled();
+        }
     }
 }
 

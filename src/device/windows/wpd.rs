@@ -96,11 +96,32 @@ impl<T> InspectionOutcome<T> {
     }
 
     fn failed(failure: NativeSettlementFailure) -> Self {
-        Self {
-            result: Err(DeviceAdapterError::DiscoveryFailed),
-            failures: vec![failure],
-            native_settled: false,
-        }
+        let mut outcome = Self::settled(Err(DeviceAdapterError::DiscoveryFailed));
+        record_native_settlement_attempt(&mut outcome, failure, Err(()));
+        outcome
+    }
+}
+
+fn record_native_settlement_attempt<T>(
+    outcome: &mut InspectionOutcome<T>,
+    failure: NativeSettlementFailure,
+    result: Result<(), ()>,
+) -> bool {
+    if result.is_ok() {
+        return true;
+    }
+    outcome.failures.push(failure);
+    outcome.native_settled = false;
+    outcome.result = Err(DeviceAdapterError::DiscoveryFailed);
+    false
+}
+
+fn release_native_ownership_if_settled<T>(settled: bool, ownership: T) -> Result<(), T> {
+    if settled {
+        drop(ownership);
+        Ok(())
+    } else {
+        Err(ownership)
     }
 }
 
@@ -142,15 +163,20 @@ pub(super) fn inspect_selected(
             return InspectionOutcome::settled(Err(DeviceAdapterError::DiscoveryFailed));
         }
     };
-    let outcome = match settled_receiver.recv() {
+    let mut outcome = match settled_receiver.recv() {
         Ok(outcome) => outcome,
         Err(_) => {
             let _ = worker.join();
             return InspectionOutcome::failed(NativeSettlementFailure::WorkerSettlement);
         }
     };
-    if outcome.native_settled && worker.join().is_err() {
-        return InspectionOutcome::failed(NativeSettlementFailure::WorkerSettlement);
+    if outcome.native_settled {
+        let joined = worker.join().map(|_| ()).map_err(|_| ());
+        record_native_settlement_attempt(
+            &mut outcome,
+            NativeSettlementFailure::WorkerSettlement,
+            joined,
+        );
     }
     outcome
 }
@@ -194,15 +220,17 @@ fn inspection_worker(
     }
     let apartment = ComApartment;
     let outcome = inspect_on_worker(&pnp_id, context, &generation);
-    if outcome.native_settled {
-        drop(apartment);
-        let _ = settled_sender.send(outcome);
-    } else {
-        let _ = settled_sender.send(outcome);
-        // Keep the COM apartment alive along with any intentionally retained
-        // WPD references until process teardown; reacquisition is quarantined.
-        loop {
-            std::thread::park();
+    match release_native_ownership_if_settled(outcome.native_settled, apartment) {
+        Ok(()) => {
+            let _ = settled_sender.send(outcome);
+        }
+        Err(_apartment) => {
+            let _ = settled_sender.send(outcome);
+            // Keep the COM apartment alive along with any intentionally retained
+            // WPD references until process teardown; reacquisition is quarantined.
+            loop {
+                std::thread::park();
+            }
         }
     }
 }
@@ -276,20 +304,25 @@ struct ProfileEvidence {
     mtp_compatible: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ProfileNodeContext {
+    mapped_function: bool,
+    physical_usb_parent: bool,
+}
+
 impl ProfileEvidence {
     fn observe(
         &mut self,
         hardware_ids: &[String],
         compatible_ids: &[String],
-        mapped_function: bool,
-        physical_usb_parent: bool,
+        node: ProfileNodeContext,
     ) {
-        if physical_usb_parent {
+        if node.physical_usb_parent {
             self.vendor_product |= hardware_ids
                 .iter()
                 .any(|value| matches_profile_vendor_product(value));
         }
-        if mapped_function {
+        if node.mapped_function {
             self.mtp_compatible |= compatible_ids
                 .iter()
                 .any(|value| value.eq_ignore_ascii_case(MTP_COMPATIBLE_ID));
@@ -432,8 +465,10 @@ fn resolve_supported_profile(start: u32) -> Result<Option<SupportedProfile>, Dev
         evidence.observe(
             &hardware_ids,
             &compatible_ids,
-            mapped_function,
-            physical_usb_parent,
+            ProfileNodeContext {
+                mapped_function,
+                physical_usb_parent,
+            },
         );
         let has_supported_vendor_product = hardware_ids
             .iter()
@@ -709,24 +744,20 @@ fn inspect_on_worker(
         inspect_storage(&device, context, generation)
     });
     let close = if opened {
-        unsafe { device.Close() }
+        unsafe { device.Close() }.map_err(|_| ())
     } else {
         Ok(())
     };
-    if close.is_err() {
-        outcome.failures.push(NativeSettlementFailure::WpdClose);
-        outcome.native_settled = false;
-    }
+    record_native_settlement_attempt(&mut outcome, NativeSettlementFailure::WpdClose, close);
     finalize_inspection_outcome(&mut outcome, context.is_cancelled(), generation.is_valid());
-    if !outcome.native_settled {
+    if let Err(native_objects) =
+        release_native_ownership_if_settled(outcome.native_settled, (device, client_info))
+    {
         // The WPD session may still be live. Retain its COM references and the
         // worker apartment; the matching device lease remains quarantined.
-        std::mem::forget(device);
-        std::mem::forget(client_info);
+        std::mem::forget(native_objects);
         return outcome;
     }
-    drop(device);
-    drop(client_info);
     if !outcome.failures.is_empty() {
         outcome.result = Err(DeviceAdapterError::DiscoveryFailed);
     } else if !generation.is_valid() || context.is_cancelled() {
@@ -805,13 +836,11 @@ fn with_cancellation_dispatcher<T>(
                 drop(stop);
                 let joined = dispatcher.join();
                 let mut outcome = InspectionOutcome::settled(Err(error));
-                if joined.is_err() {
-                    outcome
-                        .failures
-                        .push(NativeSettlementFailure::DispatcherSettlement);
-                    outcome.native_settled = false;
-                    outcome.result = Err(DeviceAdapterError::DiscoveryFailed);
-                }
+                record_native_settlement_attempt(
+                    &mut outcome,
+                    NativeSettlementFailure::DispatcherSettlement,
+                    joined.map(|_| ()).map_err(|_| ()),
+                );
                 return outcome;
             }
 
@@ -822,23 +851,33 @@ fn with_cancellation_dispatcher<T>(
             drop(stop);
             match dispatcher.join() {
                 Err(_) => {
-                    outcome
-                        .failures
-                        .push(NativeSettlementFailure::DispatcherSettlement);
-                    outcome.native_settled = false;
+                    record_native_settlement_attempt(
+                        &mut outcome,
+                        NativeSettlementFailure::DispatcherSettlement,
+                        Err(()),
+                    );
                 }
                 Ok(Err(DispatchFailure::Cancellation)) => {
-                    outcome
-                        .failures
-                        .push(NativeSettlementFailure::CancellationDispatch);
+                    record_native_settlement_attempt(
+                        &mut outcome,
+                        NativeSettlementFailure::CancellationDispatch,
+                        Err(()),
+                    );
                 }
                 Ok(Err(DispatchFailure::Setup)) => {
-                    outcome
-                        .failures
-                        .push(NativeSettlementFailure::DispatcherSettlement);
-                    outcome.native_settled = false;
+                    record_native_settlement_attempt(
+                        &mut outcome,
+                        NativeSettlementFailure::DispatcherSettlement,
+                        Err(()),
+                    );
                 }
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    record_native_settlement_attempt(
+                        &mut outcome,
+                        NativeSettlementFailure::DispatcherSettlement,
+                        Ok(()),
+                    );
+                }
             }
             finalize_inspection_outcome(
                 &mut outcome,
@@ -852,12 +891,14 @@ fn with_cancellation_dispatcher<T>(
         Ok(outcome) => outcome,
         Err(_) => InspectionOutcome::failed(NativeSettlementFailure::DispatcherSettlement),
     };
-    if cookie_registration.revoke().is_err() {
-        outcome
-            .failures
-            .push(NativeSettlementFailure::ComInterfaceRevocation);
-        outcome.native_settled = false;
-        outcome.result = Err(DeviceAdapterError::DiscoveryFailed);
+    let revoked = record_native_settlement_attempt(
+        &mut outcome,
+        NativeSettlementFailure::ComInterfaceRevocation,
+        cookie_registration.revoke(),
+    );
+    if let Err(cookie_registration) =
+        release_native_ownership_if_settled(revoked, cookie_registration)
+    {
         // Keep the GIT reference and cookie ownership alive. Drop cannot report
         // a revoke error and must never silently release this ownership.
         std::mem::forget(cookie_registration);
@@ -1142,9 +1183,10 @@ fn free_task_string(value: PWSTR) {
 mod tests {
     use super::{
         InspectionOutcome, MEMCTX_TASK, NativeSettlementFailure, ProfileEvidence,
-        StorageInspection, cancellation_requested, finalize_inspection_outcome,
+        ProfileNodeContext, StorageInspection, cancellation_requested, finalize_inspection_outcome,
         matches_profile_vendor_product, parse_device_string_list, physical_serial_from_instance_id,
         physical_serial_from_usb_instance_id, read_task_allocated_wide_string,
+        record_native_settlement_attempt, release_native_ownership_if_settled,
         storage_evidence_disposition,
     };
     use crate::device::windows_attachment_tracker::{
@@ -1152,9 +1194,19 @@ mod tests {
     };
     use crate::device::{DeviceAdapterError, DeviceDiscoveryContext};
     use crate::inspection::CancellationHandle;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use windows::Win32::Devices::Properties::DEVPROP_TYPE_STRING_LIST;
+
+    struct DropProbe(Arc<AtomicBool>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn outer_cancellation_does_not_hide_native_settlement_failures() {
@@ -1165,11 +1217,13 @@ mod tests {
             NativeSettlementFailure::WpdClose,
             NativeSettlementFailure::ComInterfaceRevocation,
         ] {
-            let mut outcome = InspectionOutcome {
-                result: Ok(StorageInspection { storage_objects: 1 }),
-                failures: vec![failure],
-                native_settled: false,
-            };
+            let mut outcome =
+                InspectionOutcome::settled(Ok(StorageInspection { storage_objects: 1 }));
+            assert!(!record_native_settlement_attempt(
+                &mut outcome,
+                failure,
+                Err(()),
+            ));
 
             finalize_inspection_outcome(&mut outcome, true, false);
 
@@ -1187,6 +1241,49 @@ mod tests {
         assert_eq!(outcome.result, Err(DeviceAdapterError::Cancelled));
         assert!(outcome.failures.is_empty());
         assert!(outcome.native_settled);
+    }
+
+    #[test]
+    fn settlement_failures_retain_resources_and_quarantine_device_leases() {
+        let mut tracker = AttachmentTracker::new(GenerationClock::process());
+        let attachment = AttachmentKey::new("cancel-dispatch-failure");
+        let reconciliation = tracker.begin_reconciliation().unwrap();
+        let generation = tracker
+            .complete_reconciliation(reconciliation, std::slice::from_ref(&attachment))
+            .unwrap()[&attachment];
+        for failure in [
+            NativeSettlementFailure::CancellationDispatch,
+            NativeSettlementFailure::WorkerSettlement,
+            NativeSettlementFailure::DispatcherSettlement,
+            NativeSettlementFailure::WpdClose,
+            NativeSettlementFailure::ComInterfaceRevocation,
+        ] {
+            let key = format!("wpd-{}", failure.code());
+            let mut outcome: InspectionOutcome<StorageInspection> =
+                InspectionOutcome::settled(Err(DeviceAdapterError::Cancelled));
+            assert!(!record_native_settlement_attempt(
+                &mut outcome,
+                failure,
+                Err(()),
+            ));
+            finalize_inspection_outcome(&mut outcome, true, false);
+            assert!(!outcome.native_settled);
+
+            let dropped = Arc::new(AtomicBool::new(false));
+            let ownership = DropProbe(Arc::clone(&dropped));
+            let retained = release_native_ownership_if_settled(outcome.native_settled, ownership);
+            assert!(retained.is_err());
+            assert!(!dropped.load(Ordering::SeqCst));
+            drop(retained);
+            assert!(dropped.load(Ordering::SeqCst));
+
+            let mut lease = super::super::DeviceLease::try_acquire(&key, generation).unwrap();
+            lease.mark_native_activity();
+            lease.apply_native_settlement(outcome.native_settled);
+            drop(lease);
+
+            assert!(super::super::DeviceLease::try_acquire(&key, generation).is_err());
+        }
     }
 
     #[test]
@@ -1232,10 +1329,19 @@ mod tests {
         evidence.observe(
             &["USB\\VID_057E&PID_201D&REV_0100".to_owned()],
             &[],
-            false,
-            true,
+            ProfileNodeContext {
+                mapped_function: false,
+                physical_usb_parent: true,
+            },
         );
-        evidence.observe(&[], &["USB\\MS_COMP_MTP".to_owned()], true, false);
+        evidence.observe(
+            &[],
+            &["USB\\MS_COMP_MTP".to_owned()],
+            ProfileNodeContext {
+                mapped_function: true,
+                physical_usb_parent: false,
+            },
+        );
 
         assert!(evidence.supported());
     }
@@ -1246,10 +1352,19 @@ mod tests {
         evidence.observe(
             &["USB\\VID_057E&PID_201D&REV_0100".to_owned()],
             &[],
-            false,
-            true,
+            ProfileNodeContext {
+                mapped_function: false,
+                physical_usb_parent: true,
+            },
         );
-        evidence.observe(&[], &["USB\\MS_COMP_MTP".to_owned()], false, false);
+        evidence.observe(
+            &[],
+            &["USB\\MS_COMP_MTP".to_owned()],
+            ProfileNodeContext {
+                mapped_function: false,
+                physical_usb_parent: false,
+            },
+        );
 
         assert!(!evidence.supported());
     }
