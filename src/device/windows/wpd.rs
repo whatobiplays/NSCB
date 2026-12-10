@@ -277,13 +277,23 @@ struct ProfileEvidence {
 }
 
 impl ProfileEvidence {
-    fn observe(&mut self, hardware_ids: &[String], compatible_ids: &[String]) {
-        self.vendor_product |= hardware_ids
-            .iter()
-            .any(|value| matches_profile_vendor_product(value));
-        self.mtp_compatible |= compatible_ids
-            .iter()
-            .any(|value| value.eq_ignore_ascii_case(MTP_COMPATIBLE_ID));
+    fn observe(
+        &mut self,
+        hardware_ids: &[String],
+        compatible_ids: &[String],
+        mapped_function: bool,
+        physical_usb_parent: bool,
+    ) {
+        if physical_usb_parent {
+            self.vendor_product |= hardware_ids
+                .iter()
+                .any(|value| matches_profile_vendor_product(value));
+        }
+        if mapped_function {
+            self.mtp_compatible |= compatible_ids
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(MTP_COMPATIBLE_ID));
+        }
     }
 
     fn supported(&self) -> bool {
@@ -412,14 +422,23 @@ fn resolve_supported_profile(start: u32) -> Result<Option<SupportedProfile>, Dev
         let instance_id = device_instance_id(current)?;
         let hardware_ids =
             read_device_string_list(current, &DEVPKEY_Device_HardwareIds)?.unwrap_or_default();
-        let compatible_ids =
-            read_device_string_list(current, &DEVPKEY_Device_CompatibleIds)?.unwrap_or_default();
-
-        evidence.observe(&hardware_ids, &compatible_ids);
+        let mapped_function = current == start;
+        let compatible_ids = if mapped_function {
+            read_device_string_list(current, &DEVPKEY_Device_CompatibleIds)?.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let physical_usb_parent = is_physical_usb_instance_id(&instance_id);
+        evidence.observe(
+            &hardware_ids,
+            &compatible_ids,
+            mapped_function,
+            physical_usb_parent,
+        );
         let has_supported_vendor_product = hardware_ids
             .iter()
             .any(|value| matches_profile_vendor_product(value));
-        if has_supported_vendor_product && is_physical_usb_instance_id(&instance_id) {
+        if has_supported_vendor_product && physical_usb_parent {
             if usb_parent.as_ref().is_some_and(
                 |(existing, _, _): &(u32, String, Option<String>)| *existing != current,
             ) {
@@ -1208,12 +1227,31 @@ mod tests {
     }
 
     #[test]
-    fn vendor_product_and_mtp_compatible_ids_can_be_on_different_ancestors() {
+    fn vendor_product_parent_and_mapped_function_profile_are_independent() {
         let mut evidence = ProfileEvidence::default();
-        evidence.observe(&["USB\\VID_057E&PID_201D&REV_0100".to_owned()], &[]);
-        evidence.observe(&[], &["USB\\MS_COMP_MTP".to_owned()]);
+        evidence.observe(
+            &["USB\\VID_057E&PID_201D&REV_0100".to_owned()],
+            &[],
+            false,
+            true,
+        );
+        evidence.observe(&[], &["USB\\MS_COMP_MTP".to_owned()], true, false);
 
         assert!(evidence.supported());
+    }
+
+    #[test]
+    fn generic_ancestor_mtp_id_does_not_satisfy_mapped_function_profile() {
+        let mut evidence = ProfileEvidence::default();
+        evidence.observe(
+            &["USB\\VID_057E&PID_201D&REV_0100".to_owned()],
+            &[],
+            false,
+            true,
+        );
+        evidence.observe(&[], &["USB\\MS_COMP_MTP".to_owned()], false, false);
+
+        assert!(!evidence.supported());
     }
 
     #[test]
