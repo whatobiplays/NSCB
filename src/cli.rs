@@ -10,6 +10,8 @@ use crate::standalone::history::{
 use crate::standalone::{CopyDestinationSelection, StandaloneConfig};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nscb::MacosMtpAdapter;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use nscb::WindowsMtpAdapter;
 use nscb::{
     CancellationHandle, ConflictPolicy, ContainerProbeError, ContainerProbeErrorCode,
     CopyBatchCheckpointError, CopyBatchEventConsumer, CopyBatchEventKind, CopyBatchPlan,
@@ -1050,7 +1052,10 @@ pub(crate) fn run_with_standalone_config(
 ) -> i32 {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let device_host = MacosMtpAdapter::new();
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    )))]
     let device_host = UnavailableDeviceDiscoveryHost;
     #[cfg(target_os = "macos")]
     {
@@ -1064,7 +1069,32 @@ pub(crate) fn run_with_standalone_config(
             None,
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        if is_device_command(args) {
+            let device_host = WindowsMtpAdapter::new();
+            let result = run_with_control(args, engine, &device_host, Some(config), stdout, stderr);
+            if device_host.teardown().is_err() {
+                let _ = writeln!(stderr, "device_adapter_teardown_failed");
+                EXIT_INTERNAL
+            } else {
+                result
+            }
+        } else {
+            run_with_control(
+                args,
+                engine,
+                &UnavailableDeviceDiscoveryHost,
+                Some(config),
+                stdout,
+                stderr,
+            )
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+    ))]
     {
         run_with_control(args, engine, &device_host, Some(config), stdout, stderr)
     }
@@ -1097,6 +1127,11 @@ pub(crate) fn run_with_reporting_and_standalone_config(
 pub(crate) fn is_copy_command(args: &[OsString]) -> bool {
     args.first()
         .is_some_and(|argument| argument == OsStr::new("copy"))
+}
+
+fn is_device_command(args: &[OsString]) -> bool {
+    args.first()
+        .is_some_and(|argument| argument == OsStr::new("device"))
 }
 
 pub(crate) fn is_copy_batch_command(args: &[OsString]) -> bool {
@@ -1151,10 +1186,7 @@ fn run_with_control(
     if let Some(exit) = run_split_finalization_if_requested(args, stdout, stderr) {
         return exit;
     }
-    if args
-        .first()
-        .is_some_and(|argument| argument == OsStr::new("device"))
-    {
+    if is_device_command(args) {
         return run_device_command(args, engine, device_host, stdout, stderr);
     }
     if args
@@ -1349,6 +1381,24 @@ impl DeviceCommandHost for UnavailableDeviceDiscoveryHost {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 impl DeviceCommandHost for MacosMtpAdapter {
+    fn inspect_selected(
+        &self,
+        engine: &Engine,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+        include_diagnostics: bool,
+    ) -> DeviceCommandInspection {
+        let (result, diagnostics) =
+            self.inspect_selected_with_diagnostics(engine, selector, context, include_diagnostics);
+        DeviceCommandInspection {
+            result,
+            diagnostics,
+        }
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl DeviceCommandHost for WindowsMtpAdapter {
     fn inspect_selected(
         &self,
         engine: &Engine,
@@ -1599,7 +1649,8 @@ fn exit_for_device_error(code: DeviceDiscoveryErrorCode) -> i32 {
 #[cfg(test)]
 mod device_cli_contract_tests {
     use super::{
-        EXIT_CANCELLED, EXIT_PROVIDER_DEVICE, exit_for_device_error, run_with_device_host,
+        EXIT_CANCELLED, EXIT_PROVIDER_DEVICE, exit_for_device_error, is_device_command,
+        run_with_device_host,
     };
     use nscb::{
         CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
@@ -1611,6 +1662,16 @@ mod device_cli_contract_tests {
     use serde_json::Value;
     use std::ffi::OsString;
     use std::io::{self, Write};
+
+    #[test]
+    fn native_windows_device_adapter_lifecycle_is_selected_only_for_device_commands() {
+        assert!(is_device_command(&[
+            OsString::from("device"),
+            OsString::from("list")
+        ]));
+        assert!(!is_device_command(&[OsString::from("probe")]));
+        assert!(!is_device_command(&[]));
+    }
 
     struct FakeHost(Result<Vec<DeviceObservation>, DeviceAdapterError>);
 

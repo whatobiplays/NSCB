@@ -238,6 +238,6 @@ jobs:
           cargo test --locked --features standalone-job-history --bin nscb cli::device_cli_contract_tests
 
       - name: Run unavailable-adapter CLI test
-        if: matrix.name != 'macOS 15 arm64'
+        if: startsWith(matrix.name, 'Linux')
         shell: bash
         run: cargo test --locked --features standalone-job-history --test cli_subprocess device_list_without_native_adapter_reports_typed_unavailable_error
