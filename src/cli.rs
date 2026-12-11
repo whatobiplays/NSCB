@@ -1791,6 +1791,7 @@ mod device_cli_contract_tests {
 
     struct NativeSettlementFailureHost {
         cancellation: nscb::CancellationHandle,
+        failure: DeviceNativeSettlementFailure,
         inspections: std::sync::atomic::AtomicUsize,
     }
 
@@ -1818,13 +1819,14 @@ mod device_cli_contract_tests {
             self.inspections
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.cancellation.cancel();
+            let failure_code = self.failure.code();
             super::DeviceCommandInspection {
                 result: Err(DeviceDiscoveryError::with_native_settlement_failures(
                     DeviceDiscoveryErrorCode::DiscoveryFailed,
-                    DeviceNativeSettlementFailures::one(DeviceNativeSettlementFailure::WpdClose),
+                    DeviceNativeSettlementFailures::one(self.failure),
                 )),
                 diagnostics: if include_diagnostics {
-                    vec!["native_settlement=wpd_close_failed".to_owned()]
+                    vec![format!("native_settlement={failure_code}")]
                 } else {
                     Vec::new()
                 },
@@ -2140,60 +2142,73 @@ mod device_cli_contract_tests {
 
     #[test]
     fn native_settlement_failure_survives_public_result_mapping_with_or_without_diagnostics() {
-        for diagnostics in [false, true] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let cancellation = nscb::CancellationHandle::new();
-            let context = nscb::DeviceDiscoveryContext::new(
-                &cancellation,
-                std::time::Instant::now() + std::time::Duration::from_secs(30),
-            );
-            let mut input = vec![
-                "device".to_owned(),
-                "inspect".to_owned(),
-                "--device".to_owned(),
-                "fixture-device".to_owned(),
-                "--json".to_owned(),
-            ];
-            if diagnostics {
-                input.push("--diagnostics".to_owned());
+        for (failure, expected_code, expected_exit) in [
+            (
+                DeviceNativeSettlementFailure::CancellationDispatch,
+                "cancelled",
+                EXIT_CANCELLED,
+            ),
+            (
+                DeviceNativeSettlementFailure::WpdClose,
+                "discovery_failed",
+                EXIT_PROVIDER_DEVICE,
+            ),
+        ] {
+            for diagnostics in [false, true] {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let cancellation = nscb::CancellationHandle::new();
+                let context = nscb::DeviceDiscoveryContext::new(
+                    &cancellation,
+                    std::time::Instant::now() + std::time::Duration::from_secs(30),
+                );
+                let mut input = vec![
+                    "device".to_owned(),
+                    "inspect".to_owned(),
+                    "--device".to_owned(),
+                    "fixture-device".to_owned(),
+                    "--json".to_owned(),
+                ];
+                if diagnostics {
+                    input.push("--diagnostics".to_owned());
+                }
+                let input = input.into_iter().map(OsString::from).collect::<Vec<_>>();
+                let invocation = match super::parse_device_command(&input) {
+                    Ok(invocation) => invocation,
+                    Err(_) => panic!("test device inspection arguments should parse"),
+                };
+                let host = NativeSettlementFailureHost {
+                    cancellation: cancellation.clone(),
+                    failure,
+                    inspections: std::sync::atomic::AtomicUsize::new(0),
+                };
+
+                let exit = super::run_device_invocation(
+                    invocation,
+                    &Engine::new(),
+                    &host,
+                    &context,
+                    &mut stdout,
+                    &mut stderr,
+                );
+
+                assert_eq!(exit, expected_exit);
+                assert_eq!(
+                    host.inspections.load(std::sync::atomic::Ordering::SeqCst),
+                    1
+                );
+                let document: Value = serde_json::from_slice(&stdout).unwrap();
+                assert_eq!(document["error"]["code"], expected_code);
+                let failure_code = failure.code();
+                assert_eq!(
+                    document["error"]["native_settlement_failures"][0],
+                    failure_code
+                );
+                assert_eq!(
+                    String::from_utf8(stderr).unwrap().contains(failure_code),
+                    diagnostics
+                );
             }
-            let input = input.into_iter().map(OsString::from).collect::<Vec<_>>();
-            let invocation = match super::parse_device_command(&input) {
-                Ok(invocation) => invocation,
-                Err(_) => panic!("test device inspection arguments should parse"),
-            };
-            let host = NativeSettlementFailureHost {
-                cancellation: cancellation.clone(),
-                inspections: std::sync::atomic::AtomicUsize::new(0),
-            };
-
-            let exit = super::run_device_invocation(
-                invocation,
-                &Engine::new(),
-                &host,
-                &context,
-                &mut stdout,
-                &mut stderr,
-            );
-
-            assert_eq!(exit, EXIT_PROVIDER_DEVICE);
-            assert_eq!(
-                host.inspections.load(std::sync::atomic::Ordering::SeqCst),
-                1
-            );
-            let document: Value = serde_json::from_slice(&stdout).unwrap();
-            assert_eq!(document["error"]["code"], "discovery_failed");
-            assert_eq!(
-                document["error"]["native_settlement_failures"][0],
-                "wpd_close_failed"
-            );
-            assert_eq!(
-                String::from_utf8(stderr)
-                    .unwrap()
-                    .contains("wpd_close_failed"),
-                diagnostics
-            );
         }
     }
 

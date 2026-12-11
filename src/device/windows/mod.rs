@@ -426,12 +426,22 @@ fn prefer_context_cancellation<T>(
     context: &DeviceDiscoveryContext<'_>,
     result: Result<T, DeviceDiscoveryError>,
 ) -> Result<T, DeviceDiscoveryError> {
-    if context.is_cancelled()
-        && !matches!(&result, Err(error) if !error.native_settlement_failures().is_empty())
-    {
-        Err(map_adapter_error(DeviceAdapterError::Cancelled))
-    } else {
-        result
+    if !context.is_cancelled() {
+        return result;
+    }
+    match result {
+        Err(error)
+            if error
+                .native_settlement_failures()
+                .only_cancellation_dispatch() =>
+        {
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                DeviceDiscoveryErrorCode::Cancelled,
+                error.native_settlement_failures(),
+            ))
+        }
+        Err(error) if !error.native_settlement_failures().is_empty() => Err(error),
+        _ => Err(map_adapter_error(DeviceAdapterError::Cancelled)),
     }
 }
 
@@ -912,6 +922,44 @@ mod tests {
             result.err().map(|error| error.code()),
             Some(DeviceDiscoveryErrorCode::Cancelled)
         );
+    }
+
+    #[test]
+    fn settled_cancellation_dispatch_failure_keeps_cancelled_disposition_and_metadata() {
+        let cancellation = CancellationHandle::new();
+        let context =
+            DeviceDiscoveryContext::new(&cancellation, Instant::now() + Duration::from_secs(10));
+        cancellation.cancel();
+        let failures = DeviceNativeSettlementFailures::one(
+            DeviceNativeSettlementFailure::CancellationDispatch,
+        );
+        let prior_result: Result<(), DeviceDiscoveryError> =
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                failures,
+            ));
+
+        let error = prefer_context_cancellation(&context, prior_result).unwrap_err();
+        assert_eq!(error.code(), DeviceDiscoveryErrorCode::Cancelled);
+        assert_eq!(error.native_settlement_failures(), failures);
+    }
+
+    #[test]
+    fn uncertain_native_settlement_failure_remains_discovery_failed_after_cancellation() {
+        let cancellation = CancellationHandle::new();
+        let context =
+            DeviceDiscoveryContext::new(&cancellation, Instant::now() + Duration::from_secs(10));
+        cancellation.cancel();
+        let failures = DeviceNativeSettlementFailures::one(DeviceNativeSettlementFailure::WpdClose);
+        let prior_result: Result<(), DeviceDiscoveryError> =
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                failures,
+            ));
+
+        let error = prefer_context_cancellation(&context, prior_result).unwrap_err();
+        assert_eq!(error.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
+        assert_eq!(error.native_settlement_failures(), failures);
     }
 
     #[test]

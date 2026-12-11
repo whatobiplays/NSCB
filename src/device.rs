@@ -629,7 +629,7 @@ pub enum DeviceDiscoveryErrorCode {
     CapabilityNotQualified,
 }
 
-/// A native cleanup or cancellation stage that did not establish settlement.
+/// A native cancellation or cleanup stage that returned a failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceNativeSettlementFailure {
     /// WPD cancellation dispatch returned an error.
@@ -697,6 +697,10 @@ impl DeviceNativeSettlementFailures {
         self.0 == 0
     }
 
+    pub(crate) const fn only_cancellation_dispatch(self) -> bool {
+        self.0 == DeviceNativeSettlementFailure::CancellationDispatch.bit()
+    }
+
     /// Iterates failures in stable declaration order.
     pub fn iter(self) -> impl Iterator<Item = DeviceNativeSettlementFailure> {
         [
@@ -755,11 +759,10 @@ impl DeviceDiscoveryError {
         }
     }
 
-    /// Creates an error that retains native settlement failures for adapter callers.
+    /// Creates an error that retains native cancellation or cleanup failures.
     ///
-    /// Callers must use this when cleanup or cancellation could not prove that
-    /// native ownership settled. Such an error must not be mapped to ordinary
-    /// cancellation.
+    /// The error category and failure details are separate. Callers must not
+    /// treat a cancelled result as proof that native ownership settled.
     pub fn with_native_settlement_failures(
         code: DeviceDiscoveryErrorCode,
         native_settlement_failures: DeviceNativeSettlementFailures,
@@ -1270,11 +1273,24 @@ pub fn check_context_result<T>(
     context: &DeviceDiscoveryContext<'_>,
     result: Result<T, DeviceDiscoveryError>,
 ) -> Result<T, DeviceDiscoveryError> {
-    if matches!(&result, Err(error) if !error.native_settlement_failures().is_empty()) {
-        return result;
+    let context_error = match context.check() {
+        Ok(()) => return result,
+        Err(error) => error,
+    };
+    match result {
+        Err(error)
+            if error
+                .native_settlement_failures()
+                .only_cancellation_dispatch() =>
+        {
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                context_error.code(),
+                error.native_settlement_failures(),
+            ))
+        }
+        Err(error) if !error.native_settlement_failures().is_empty() => Err(error),
+        _ => Err(context_error),
     }
-    context.check()?;
-    result
 }
 
 fn map_adapter_error(error: DeviceAdapterError) -> DeviceDiscoveryError {
@@ -1682,6 +1698,48 @@ mod tests {
                 .code(),
             DeviceDiscoveryErrorCode::CapabilityNotQualified
         );
+    }
+
+    #[test]
+    fn cancellation_precedence_retains_settled_dispatch_failure_metadata() {
+        let cancellation = crate::inspection::CancellationHandle::new();
+        cancellation.cancel();
+        let context = DeviceDiscoveryContext::new(
+            &cancellation,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let failures = DeviceNativeSettlementFailures::one(
+            DeviceNativeSettlementFailure::CancellationDispatch,
+        );
+        let result: Result<(), DeviceDiscoveryError> =
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                failures,
+            ));
+
+        let error = check_context_result(&context, result).unwrap_err();
+        assert_eq!(error.code(), DeviceDiscoveryErrorCode::Cancelled);
+        assert_eq!(error.native_settlement_failures(), failures);
+    }
+
+    #[test]
+    fn cancellation_does_not_hide_uncertain_native_ownership() {
+        let cancellation = crate::inspection::CancellationHandle::new();
+        cancellation.cancel();
+        let context = DeviceDiscoveryContext::new(
+            &cancellation,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        );
+        let failures = DeviceNativeSettlementFailures::one(DeviceNativeSettlementFailure::WpdClose);
+        let result: Result<(), DeviceDiscoveryError> =
+            Err(DeviceDiscoveryError::with_native_settlement_failures(
+                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                failures,
+            ));
+
+        let error = check_context_result(&context, result).unwrap_err();
+        assert_eq!(error.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
+        assert_eq!(error.native_settlement_failures(), failures);
     }
 
     #[test]
