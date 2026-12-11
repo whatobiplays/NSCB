@@ -791,13 +791,18 @@ fn settle_native_inspection(
     quarantine: &NativeSettlementQuarantine,
 ) -> Result<(), DeviceDiscoveryError> {
     lease.apply_native_settlement(native.native_settled);
-    for failure in &native.failures {
-        diagnostics.push(format!("native_settlement={}", failure.code()));
-    }
     let mut settlement_failures = native.failure_set();
-    if !native.native_settled && settlement_failures.is_empty() {
+    let has_unsettled_failure = settlement_failures
+        .iter()
+        .any(|failure| failure != DeviceNativeSettlementFailure::CancellationDispatch);
+    // A dispatch failure alone does not prove that the worker returned or
+    // native resources settled; retain uncertainty for the outer mapper.
+    if !native.native_settled && !has_unsettled_failure {
         settlement_failures =
             settlement_failures.with(DeviceNativeSettlementFailure::WorkerSettlement);
+    }
+    for failure in settlement_failures.iter() {
+        diagnostics.push(format!("native_settlement={}", failure.code()));
     }
     if !native.native_settled {
         quarantine.retain(native.quarantined_worker.take(), settlement_failures);
@@ -1263,15 +1268,31 @@ mod tests {
             )
             .unwrap_err();
 
-            assert_eq!(error.native_settlement_failures(), failures);
-            assert_eq!(quarantine.failures(), failures);
+            let expected_failures = if failures.only_cancellation_dispatch() {
+                failures.with(DeviceNativeSettlementFailure::WorkerSettlement)
+            } else {
+                failures
+            };
+
+            assert_eq!(error.native_settlement_failures(), expected_failures);
+            assert_eq!(quarantine.failures(), expected_failures);
             assert_eq!(
                 diagnostics,
-                failures
+                expected_failures
                     .iter()
                     .map(|failure| format!("native_settlement={}", failure.code()))
                     .collect::<Vec<_>>()
             );
+            let cancellation = CancellationHandle::new();
+            let context = DeviceDiscoveryContext::new(
+                &cancellation,
+                Instant::now() + Duration::from_secs(10),
+            );
+            cancellation.cancel();
+            let mapped =
+                super::prefer_context_cancellation::<()>(&context, Err(error)).unwrap_err();
+            assert_eq!(mapped.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
+            assert_eq!(mapped.native_settlement_failures(), expected_failures);
             drop(lease);
             assert!(DeviceLease::try_acquire(&identity, second_generation).is_err());
         }
