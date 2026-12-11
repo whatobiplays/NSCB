@@ -677,6 +677,7 @@ dependencies = [
  "ureq",
  "url",
  "windows",
+ "windows-core",
  "windows-sys 0.59.0",
  "xts-mode",
  "zeroize",

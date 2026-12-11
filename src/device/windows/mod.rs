@@ -8,9 +8,10 @@ use super::windows_attachment_tracker::{
 use super::{
     CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
     DeviceCapability, DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode,
-    DeviceDiscoveryHost, DeviceIdentityEvidence, DeviceInspection, DeviceObservation,
-    DeviceProtocol, DeviceSelector, DeviceTransportKind, EvidenceProvenance, ResponderIdentity,
-    ResponderInstanceContinuity, StableIdentityProof, TransportIdentity, map_adapter_error,
+    DeviceDiscoveryHost, DeviceIdentityEvidence, DeviceInspection, DeviceNativeSettlementFailure,
+    DeviceNativeSettlementFailures, DeviceObservation, DeviceProtocol, DeviceSelector,
+    DeviceTransportKind, EvidenceProvenance, ResponderIdentity, ResponderInstanceContinuity,
+    StableIdentityProof, TransportIdentity, map_adapter_error,
 };
 use crate::engine::Engine;
 use sha2::{Digest, Sha256};
@@ -71,12 +72,17 @@ impl WindowsMtpAdapter {
                 poisoned.into_inner()
             }
         };
-        let Some(current) = registration.as_mut() else {
-            return Ok(());
-        };
-        current.unregister()?;
-        registration.take();
-        Ok(())
+        if let Some(current) = registration.as_mut() {
+            current.unregister()?;
+            registration.take();
+        }
+        drop(registration);
+        native_settlement_disposition(native_settlement_quarantine())
+    }
+
+    /// Returns cleanup failures for native inspection ownership still quarantined in-process.
+    pub fn outstanding_native_settlement_failures(&self) -> DeviceNativeSettlementFailures {
+        native_settlement_quarantine().failures()
     }
 
     /// Inspects one explicitly selected device and returns only safe diagnostics.
@@ -242,17 +248,14 @@ impl WindowsMtpAdapter {
             ));
         }
         lease.mark_native_activity();
-        let native =
+        let mut native =
             wpd::inspect_selected(selected_before_open.pnp_id.clone(), context, watch.clone());
-        lease.apply_native_settlement(native.native_settled);
-        for failure in &native.failures {
-            diagnostics.push(format!("native_settlement={}", failure.code()));
-        }
-        if !native.failures.is_empty() {
-            return Err(DeviceDiscoveryError::new(
-                DeviceDiscoveryErrorCode::DiscoveryFailed,
-            ));
-        }
+        settle_native_inspection(
+            &mut native,
+            &mut lease,
+            diagnostics,
+            native_settlement_quarantine(),
+        )?;
         if !watch.is_valid() {
             return Err(DeviceDiscoveryError::new(
                 DeviceDiscoveryErrorCode::ConnectionChanged,
@@ -423,7 +426,9 @@ fn prefer_context_cancellation<T>(
     context: &DeviceDiscoveryContext<'_>,
     result: Result<T, DeviceDiscoveryError>,
 ) -> Result<T, DeviceDiscoveryError> {
-    if context.is_cancelled() {
+    if context.is_cancelled()
+        && !matches!(&result, Err(error) if !error.native_settlement_failures().is_empty())
+    {
         Err(map_adapter_error(DeviceAdapterError::Cancelled))
     } else {
         result
@@ -717,6 +722,96 @@ struct DeviceLease {
 static DEVICE_LEASES: OnceLock<Mutex<std::collections::HashMap<String, AttachmentGeneration>>> =
     OnceLock::new();
 
+struct QuarantinedNativeOwnership {
+    _worker: Option<std::thread::JoinHandle<()>>,
+    failures: DeviceNativeSettlementFailures,
+}
+
+#[derive(Default)]
+struct NativeSettlementQuarantine {
+    ownership: Mutex<Vec<QuarantinedNativeOwnership>>,
+}
+
+impl NativeSettlementQuarantine {
+    fn retain(
+        &self,
+        worker: Option<std::thread::JoinHandle<()>>,
+        failures: DeviceNativeSettlementFailures,
+    ) {
+        let mut ownership = match self.ownership.lock() {
+            Ok(ownership) => ownership,
+            Err(poisoned) => {
+                self.ownership.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        ownership.push(QuarantinedNativeOwnership {
+            _worker: worker,
+            failures,
+        });
+    }
+
+    fn failures(&self) -> DeviceNativeSettlementFailures {
+        let ownership = match self.ownership.lock() {
+            Ok(ownership) => ownership,
+            Err(poisoned) => {
+                self.ownership.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        ownership
+            .iter()
+            .flat_map(|entry| entry.failures.iter())
+            .fold(DeviceNativeSettlementFailures::empty(), |set, failure| {
+                set.with(failure)
+            })
+    }
+}
+
+static NATIVE_SETTLEMENT_QUARANTINE: OnceLock<NativeSettlementQuarantine> = OnceLock::new();
+
+fn native_settlement_quarantine() -> &'static NativeSettlementQuarantine {
+    NATIVE_SETTLEMENT_QUARANTINE.get_or_init(NativeSettlementQuarantine::default)
+}
+
+fn settle_native_inspection(
+    native: &mut wpd::InspectionOutcome<wpd::StorageInspection>,
+    lease: &mut DeviceLease,
+    diagnostics: &mut Vec<String>,
+    quarantine: &NativeSettlementQuarantine,
+) -> Result<(), DeviceDiscoveryError> {
+    lease.apply_native_settlement(native.native_settled);
+    for failure in &native.failures {
+        diagnostics.push(format!("native_settlement={}", failure.code()));
+    }
+    let mut settlement_failures = native.failure_set();
+    if !native.native_settled && settlement_failures.is_empty() {
+        settlement_failures =
+            settlement_failures.with(DeviceNativeSettlementFailure::WorkerSettlement);
+    }
+    if !native.native_settled {
+        quarantine.retain(native.quarantined_worker.take(), settlement_failures);
+    }
+    if settlement_failures.is_empty() {
+        Ok(())
+    } else {
+        Err(DeviceDiscoveryError::with_native_settlement_failures(
+            DeviceDiscoveryErrorCode::DiscoveryFailed,
+            settlement_failures,
+        ))
+    }
+}
+
+fn native_settlement_disposition(
+    quarantine: &NativeSettlementQuarantine,
+) -> Result<(), DeviceAdapterError> {
+    if quarantine.failures().is_empty() {
+        Ok(())
+    } else {
+        Err(DeviceAdapterError::DiscoveryFailed)
+    }
+}
+
 impl DeviceLease {
     fn try_acquire(
         identity_key: &str,
@@ -791,11 +886,13 @@ mod tests {
         AttachmentKey, AttachmentTracker, GenerationClock,
     };
     use crate::device::{
-        DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode,
-        DeviceIdentityEvidence, DeviceSelector,
+        DeviceAdapterError, DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode,
+        DeviceIdentityEvidence, DeviceNativeSettlementFailure, DeviceNativeSettlementFailures,
+        DeviceSelector,
     };
     use crate::inspection::CancellationHandle;
     use std::sync::Arc;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -986,6 +1083,62 @@ mod tests {
         drop(lease);
 
         assert!(DeviceLease::try_acquire("win-mtp-quarantine", second_generation).is_err());
+    }
+
+    #[test]
+    fn unsettled_worker_is_retained_and_teardown_reports_it() {
+        let quarantine = super::NativeSettlementQuarantine::default();
+        let first_generation = test_generation("settlement-publication-a");
+        let second_generation = test_generation("settlement-publication-b");
+        let mut lease =
+            DeviceLease::try_acquire("wpd-settlement-publication", first_generation).unwrap();
+        lease.mark_native_activity();
+        let (entered_sender, entered_receiver) = mpsc::sync_channel(1);
+        let (release_sender, release_receiver) = mpsc::sync_channel(1);
+        let (done_sender, done_receiver) = mpsc::sync_channel(1);
+        let native_reference_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_native_reference = Arc::clone(&native_reference_released);
+        let worker = thread::spawn(move || {
+            entered_sender.send(()).unwrap();
+            release_receiver.recv().unwrap();
+            worker_native_reference.store(true, std::sync::atomic::Ordering::SeqCst);
+            done_sender.send(()).unwrap();
+        });
+        entered_receiver.recv().unwrap();
+        let mut native = super::wpd::InspectionOutcome {
+            result: Err(DeviceAdapterError::DiscoveryFailed),
+            failures: vec![DeviceNativeSettlementFailure::WpdClose],
+            native_settled: false,
+            quarantined_worker: Some(worker),
+        };
+        let mut diagnostics = Vec::new();
+
+        let error =
+            super::settle_native_inspection(&mut native, &mut lease, &mut diagnostics, &quarantine)
+                .unwrap_err();
+
+        assert_eq!(error.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
+        assert!(
+            error
+                .native_settlement_failures()
+                .contains(DeviceNativeSettlementFailure::WpdClose)
+        );
+        assert_eq!(diagnostics, ["native_settlement=wpd_close_failed"]);
+        assert_eq!(
+            quarantine.failures(),
+            DeviceNativeSettlementFailures::one(DeviceNativeSettlementFailure::WpdClose)
+        );
+        assert!(!native_reference_released.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(quarantine.ownership.lock().unwrap().len(), 1);
+        assert!(super::native_settlement_disposition(&quarantine).is_err());
+        drop(lease);
+        assert!(DeviceLease::try_acquire("wpd-settlement-publication", second_generation).is_err());
+
+        release_sender.send(()).unwrap();
+        done_receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(native_reference_released.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(quarantine.ownership.lock().unwrap()[0]._worker.is_some());
+        assert!(super::native_settlement_disposition(&quarantine).is_err());
     }
 
     #[test]

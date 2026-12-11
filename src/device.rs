@@ -629,6 +629,88 @@ pub enum DeviceDiscoveryErrorCode {
     CapabilityNotQualified,
 }
 
+/// A native cleanup or cancellation stage that did not establish settlement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceNativeSettlementFailure {
+    /// WPD cancellation dispatch returned an error.
+    CancellationDispatch,
+    /// The inspection worker could not be joined or proved complete.
+    WorkerSettlement,
+    /// The cancellation dispatcher could not be joined or proved complete.
+    DispatcherSettlement,
+    /// WPD Close did not establish session closure.
+    WpdClose,
+    /// COM interface revocation from the global table failed.
+    ComInterfaceRevocation,
+}
+
+impl DeviceNativeSettlementFailure {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::CancellationDispatch => 1 << 0,
+            Self::WorkerSettlement => 1 << 1,
+            Self::DispatcherSettlement => 1 << 2,
+            Self::WpdClose => 1 << 3,
+            Self::ComInterfaceRevocation => 1 << 4,
+        }
+    }
+
+    /// Returns the stable sanitized diagnostic identifier.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::CancellationDispatch => "cancellation_dispatch_failed",
+            Self::WorkerSettlement => "worker_settlement_failed",
+            Self::DispatcherSettlement => "dispatcher_settlement_failed",
+            Self::WpdClose => "wpd_close_failed",
+            Self::ComInterfaceRevocation => "com_interface_revocation_failed",
+        }
+    }
+}
+
+/// A compact set of native settlement failures retained on an inspection error.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DeviceNativeSettlementFailures(u8);
+
+impl DeviceNativeSettlementFailures {
+    /// Returns an empty failure set.
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    /// Returns a set containing one failure.
+    pub const fn one(failure: DeviceNativeSettlementFailure) -> Self {
+        Self(failure.bit())
+    }
+
+    /// Returns a copy of this set with the failure added.
+    pub const fn with(self, failure: DeviceNativeSettlementFailure) -> Self {
+        Self(self.0 | failure.bit())
+    }
+
+    /// Returns whether this set contains the supplied failure.
+    pub const fn contains(self, failure: DeviceNativeSettlementFailure) -> bool {
+        self.0 & failure.bit() != 0
+    }
+
+    /// Returns whether the set contains no failures.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Iterates failures in stable declaration order.
+    pub fn iter(self) -> impl Iterator<Item = DeviceNativeSettlementFailure> {
+        [
+            DeviceNativeSettlementFailure::CancellationDispatch,
+            DeviceNativeSettlementFailure::WorkerSettlement,
+            DeviceNativeSettlementFailure::DispatcherSettlement,
+            DeviceNativeSettlementFailure::WpdClose,
+            DeviceNativeSettlementFailure::ComInterfaceRevocation,
+        ]
+        .into_iter()
+        .filter(move |failure| self.contains(*failure))
+    }
+}
+
 impl DeviceDiscoveryErrorCode {
     /// Returns the stable machine-readable code used by the CLI contract.
     pub const fn as_str(self) -> &'static str {
@@ -661,16 +743,41 @@ impl DeviceDiscoveryErrorCode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeviceDiscoveryError {
     code: DeviceDiscoveryErrorCode,
+    native_settlement_failures: DeviceNativeSettlementFailures,
 }
 
 impl DeviceDiscoveryError {
-    fn new(code: DeviceDiscoveryErrorCode) -> Self {
-        Self { code }
+    /// Creates a device-discovery error with the supplied stable category.
+    pub fn new(code: DeviceDiscoveryErrorCode) -> Self {
+        Self {
+            code,
+            native_settlement_failures: DeviceNativeSettlementFailures::empty(),
+        }
+    }
+
+    /// Creates an error that retains native settlement failures for adapter callers.
+    ///
+    /// Callers must use this when cleanup or cancellation could not prove that
+    /// native ownership settled. Such an error must not be mapped to ordinary
+    /// cancellation.
+    pub fn with_native_settlement_failures(
+        code: DeviceDiscoveryErrorCode,
+        native_settlement_failures: DeviceNativeSettlementFailures,
+    ) -> Self {
+        Self {
+            code,
+            native_settlement_failures,
+        }
     }
 
     /// Returns the stable error category.
     pub const fn code(self) -> DeviceDiscoveryErrorCode {
         self.code
+    }
+
+    /// Returns native cancellation or cleanup failures associated with this error.
+    pub const fn native_settlement_failures(self) -> DeviceNativeSettlementFailures {
+        self.native_settlement_failures
     }
 
     /// Returns a next step without exposing host identifiers or adapter diagnostics.
@@ -1159,10 +1266,13 @@ fn discover_with_context(
     result.map_err(map_adapter_error)
 }
 
-fn check_context_result<T>(
+pub fn check_context_result<T>(
     context: &DeviceDiscoveryContext<'_>,
     result: Result<T, DeviceDiscoveryError>,
 ) -> Result<T, DeviceDiscoveryError> {
+    if matches!(&result, Err(error) if !error.native_settlement_failures().is_empty()) {
+        return result;
+    }
     context.check()?;
     result
 }
