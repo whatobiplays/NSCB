@@ -889,8 +889,9 @@ impl Drop for DeviceLease {
 #[cfg(test)]
 mod tests {
     use super::{
-        Candidate, DeviceLease, NotificationContext, mark_duplicate_selectors_ambiguous,
-        prefer_context_cancellation, selector_for_serial, usb_notification_callback,
+        Candidate, DeviceLease, NotificationContext, WindowsMtpAdapter,
+        mark_duplicate_selectors_ambiguous, prefer_context_cancellation, selector_for_serial,
+        usb_notification_callback,
     };
     use crate::device::windows_attachment_tracker::{
         AttachmentKey, AttachmentTracker, GenerationClock,
@@ -905,6 +906,28 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    fn settlement_failure_sets() -> Vec<DeviceNativeSettlementFailures> {
+        let failures = [
+            DeviceNativeSettlementFailure::CancellationDispatch,
+            DeviceNativeSettlementFailure::WorkerSettlement,
+            DeviceNativeSettlementFailure::DispatcherSettlement,
+            DeviceNativeSettlementFailure::WpdClose,
+            DeviceNativeSettlementFailure::ComInterfaceRevocation,
+        ];
+        (1..(1u8 << failures.len()))
+            .map(|mask| {
+                failures
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1u8 << *bit) != 0)
+                    .fold(
+                        DeviceNativeSettlementFailures::empty(),
+                        |set, (_, failure)| set.with(*failure),
+                    )
+            })
+            .collect()
+    }
 
     #[test]
     fn cancellation_after_direct_adapter_error_preserves_cancelled_disposition() {
@@ -960,6 +983,32 @@ mod tests {
         let error = prefer_context_cancellation(&context, prior_result).unwrap_err();
         assert_eq!(error.code(), DeviceDiscoveryErrorCode::DiscoveryFailed);
         assert_eq!(error.native_settlement_failures(), failures);
+    }
+
+    #[test]
+    fn cancellation_mapping_preserves_every_native_settlement_failure_combination() {
+        for failures in settlement_failure_sets() {
+            let cancellation = CancellationHandle::new();
+            let context = DeviceDiscoveryContext::new(
+                &cancellation,
+                Instant::now() + Duration::from_secs(10),
+            );
+            cancellation.cancel();
+            let prior_result: Result<(), DeviceDiscoveryError> =
+                Err(DeviceDiscoveryError::with_native_settlement_failures(
+                    DeviceDiscoveryErrorCode::DiscoveryFailed,
+                    failures,
+                ));
+
+            let error = prefer_context_cancellation(&context, prior_result).unwrap_err();
+            let expected = if failures.only_cancellation_dispatch() {
+                DeviceDiscoveryErrorCode::Cancelled
+            } else {
+                DeviceDiscoveryErrorCode::DiscoveryFailed
+            };
+            assert_eq!(error.code(), expected, "failures={failures:?}");
+            assert_eq!(error.native_settlement_failures(), failures);
+        }
     }
 
     #[test]
@@ -1187,6 +1236,77 @@ mod tests {
         assert!(native_reference_released.load(std::sync::atomic::Ordering::SeqCst));
         assert!(quarantine.ownership.lock().unwrap()[0]._worker.is_some());
         assert!(super::native_settlement_disposition(&quarantine).is_err());
+    }
+
+    #[test]
+    fn unsettled_native_failure_sets_quarantine_leases_and_preserve_all_metadata() {
+        for (index, failures) in settlement_failure_sets().into_iter().enumerate() {
+            let quarantine = super::NativeSettlementQuarantine::default();
+            let identity = format!("wpd-settlement-failure-set-{index}");
+            let first_generation = test_generation(&format!("lease-failure-set-a-{index}"));
+            let second_generation = test_generation(&format!("lease-failure-set-b-{index}"));
+            let mut lease = DeviceLease::try_acquire(&identity, first_generation).unwrap();
+            lease.mark_native_activity();
+            let mut native = super::wpd::InspectionOutcome {
+                result: Err(DeviceAdapterError::DiscoveryFailed),
+                failures: failures.iter().collect(),
+                native_settled: false,
+                quarantined_worker: None,
+            };
+            let mut diagnostics = Vec::new();
+
+            let error = super::settle_native_inspection(
+                &mut native,
+                &mut lease,
+                &mut diagnostics,
+                &quarantine,
+            )
+            .unwrap_err();
+
+            assert_eq!(error.native_settlement_failures(), failures);
+            assert_eq!(quarantine.failures(), failures);
+            assert_eq!(
+                diagnostics,
+                failures
+                    .iter()
+                    .map(|failure| format!("native_settlement={}", failure.code()))
+                    .collect::<Vec<_>>()
+            );
+            drop(lease);
+            assert!(DeviceLease::try_acquire(&identity, second_generation).is_err());
+        }
+    }
+
+    #[test]
+    fn process_quarantine_survives_adapter_recreation() {
+        const CHILD: &str = "NSCB_SETTLEMENT_QUARANTINE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("process_quarantine_survives_adapter_recreation")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "isolated quarantine test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let failures = DeviceNativeSettlementFailures::one(DeviceNativeSettlementFailure::WpdClose)
+            .with(DeviceNativeSettlementFailure::ComInterfaceRevocation);
+        let worker = thread::spawn(|| {});
+        let quarantine = super::native_settlement_quarantine();
+        quarantine.retain(Some(worker), failures);
+
+        for _ in 0..2 {
+            let adapter = WindowsMtpAdapter::new();
+            assert_eq!(adapter.outstanding_native_settlement_failures(), failures);
+            assert_eq!(adapter.teardown(), Err(DeviceAdapterError::DiscoveryFailed));
+        }
+        assert_eq!(quarantine.failures(), failures);
+        assert!(quarantine.ownership.lock().unwrap()[0]._worker.is_some());
     }
 
     #[test]

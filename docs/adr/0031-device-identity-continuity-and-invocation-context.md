@@ -39,6 +39,14 @@ NSCB models three separate identity facts:
    cannot be established. This cooperative contract does not require
    cryptographic authentication or promise detection of every restart.
 
+Windows profile resolution establishes normal ancestry termination
+independently: it obtains the configured root devnode with
+`CM_Locate_DevNodeW` using a null device-instance ID, then accepts
+`CR_NO_SUCH_DEVNODE` only when the current node is that root. A successful
+presence check on another node does not prove that traversal reached the root.
+Lookup failure or incomplete ancestry fails closed. This bounds profile
+admission and does not strengthen the selector's reconnect-stability claim.
+
 Every discovery call returns a fresh snapshot. Read-only discovery,
 inspection, selection, and capability negotiation remain available when
 continuity is unknown. The Engine downgrades otherwise-qualifying positive

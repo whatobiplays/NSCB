@@ -630,6 +630,11 @@ pub enum DeviceDiscoveryErrorCode {
 }
 
 /// A native cancellation or cleanup stage that returned a failure.
+///
+/// These sanitized codes report a stage outcome; none of them proves that
+/// native work settled. A `Cancelled` error can retain the dispatch code when
+/// cancellation otherwise settled, while uncertain worker, dispatcher, Close,
+/// or interface-revocation outcomes remain failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceNativeSettlementFailure {
     /// WPD cancellation dispatch returned an error.
@@ -668,6 +673,10 @@ impl DeviceNativeSettlementFailure {
 }
 
 /// A compact set of native settlement failures retained on an inspection error.
+///
+/// The set is independent of the public error category. The CLI serializes a
+/// nonempty set as the optional schema-v1 JSON error field
+/// `error.native_settlement_failures`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DeviceNativeSettlementFailures(u8);
 
@@ -762,7 +771,9 @@ impl DeviceDiscoveryError {
     /// Creates an error that retains native cancellation or cleanup failures.
     ///
     /// The error category and failure details are separate. Callers must not
-    /// treat a cancelled result as proof that native ownership settled.
+    /// treat a cancelled result as proof that native ownership settled. The
+    /// optional schema-v1 CLI field is additive and does not change the error
+    /// code or process exit class.
     pub fn with_native_settlement_failures(
         code: DeviceDiscoveryErrorCode,
         native_settlement_failures: DeviceNativeSettlementFailures,

@@ -1791,7 +1791,7 @@ mod device_cli_contract_tests {
 
     struct NativeSettlementFailureHost {
         cancellation: nscb::CancellationHandle,
-        failure: DeviceNativeSettlementFailure,
+        failures: DeviceNativeSettlementFailures,
         inspections: std::sync::atomic::AtomicUsize,
     }
 
@@ -1819,14 +1819,21 @@ mod device_cli_contract_tests {
             self.inspections
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.cancellation.cancel();
-            let failure_code = self.failure.code();
+            let failure_codes = self
+                .failures
+                .iter()
+                .map(DeviceNativeSettlementFailure::code)
+                .collect::<Vec<_>>();
             super::DeviceCommandInspection {
                 result: Err(DeviceDiscoveryError::with_native_settlement_failures(
                     DeviceDiscoveryErrorCode::DiscoveryFailed,
-                    DeviceNativeSettlementFailures::one(self.failure),
+                    self.failures,
                 )),
                 diagnostics: if include_diagnostics {
-                    vec![format!("native_settlement={failure_code}")]
+                    failure_codes
+                        .iter()
+                        .map(|code| format!("native_settlement={code}"))
+                        .collect()
                 } else {
                     Vec::new()
                 },
@@ -1851,6 +1858,28 @@ mod device_cli_contract_tests {
             )],
             ResponderInstanceIdentity::new("fixture-instance"),
         )]))
+    }
+
+    fn settlement_failure_sets() -> Vec<DeviceNativeSettlementFailures> {
+        let failures = [
+            DeviceNativeSettlementFailure::CancellationDispatch,
+            DeviceNativeSettlementFailure::WorkerSettlement,
+            DeviceNativeSettlementFailure::DispatcherSettlement,
+            DeviceNativeSettlementFailure::WpdClose,
+            DeviceNativeSettlementFailure::ComInterfaceRevocation,
+        ];
+        (1..(1u8 << failures.len()))
+            .map(|mask| {
+                failures
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1u8 << *bit) != 0)
+                    .fold(
+                        DeviceNativeSettlementFailures::empty(),
+                        |set, (_, failure)| set.with(*failure),
+                    )
+            })
+            .collect()
     }
 
     #[test]
@@ -2142,18 +2171,15 @@ mod device_cli_contract_tests {
 
     #[test]
     fn native_settlement_failure_survives_public_result_mapping_with_or_without_diagnostics() {
-        for (failure, expected_code, expected_exit) in [
-            (
-                DeviceNativeSettlementFailure::CancellationDispatch,
-                "cancelled",
-                EXIT_CANCELLED,
-            ),
-            (
-                DeviceNativeSettlementFailure::WpdClose,
-                "discovery_failed",
-                EXIT_PROVIDER_DEVICE,
-            ),
-        ] {
+        for failures in settlement_failure_sets() {
+            let (expected_code, expected_exit) = if failures
+                == DeviceNativeSettlementFailures::one(
+                    DeviceNativeSettlementFailure::CancellationDispatch,
+                ) {
+                ("cancelled", EXIT_CANCELLED)
+            } else {
+                ("discovery_failed", EXIT_PROVIDER_DEVICE)
+            };
             for diagnostics in [false, true] {
                 let mut stdout = Vec::new();
                 let mut stderr = Vec::new();
@@ -2179,7 +2205,7 @@ mod device_cli_contract_tests {
                 };
                 let host = NativeSettlementFailureHost {
                     cancellation: cancellation.clone(),
-                    failure,
+                    failures,
                     inspections: std::sync::atomic::AtomicUsize::new(0),
                 };
 
@@ -2199,15 +2225,18 @@ mod device_cli_contract_tests {
                 );
                 let document: Value = serde_json::from_slice(&stdout).unwrap();
                 assert_eq!(document["error"]["code"], expected_code);
-                let failure_code = failure.code();
+                let expected_failures = failures
+                    .iter()
+                    .map(|failure| Value::String(failure.code().to_owned()))
+                    .collect::<Vec<_>>();
                 assert_eq!(
-                    document["error"]["native_settlement_failures"][0],
-                    failure_code
+                    document["error"]["native_settlement_failures"],
+                    Value::Array(expected_failures)
                 );
-                assert_eq!(
-                    String::from_utf8(stderr).unwrap().contains(failure_code),
-                    diagnostics
-                );
+                let stderr = String::from_utf8(stderr).unwrap();
+                for failure in failures.iter() {
+                    assert_eq!(stderr.contains(failure.code()), diagnostics);
+                }
             }
         }
     }

@@ -25,6 +25,11 @@ properties. It does not enumerate device-root objects, recurse, read file
 contents, or modify device content. Storage metadata is positive `Observed`
 inventory evidence when present; an empty collection returns
 `ProbeUnavailable`. Storage metadata does not qualify transfer capabilities.
+The profile resolver obtains the configured root devnode independently with
+Configuration Manager before walking the resolved devnode ancestry. It accepts
+`CR_NO_SUCH_DEVNODE` as normal termination only at that independently
+identified root; a successful presence check on another node is insufficient.
+Root lookup and incomplete or ambiguous ancestry failures fail closed.
 
 The Windows adapter registers for USB-interface notifications when the adapter
 is created and retains that registration across successive discovery and
@@ -56,11 +61,29 @@ identity.
 
 For cancellation during a selected WPD inspection, a per-call dispatcher
 marshals the opened device interface through COM's Global Interface Table and
-uses the device-wide WPD cancellation call. The operation worker is joined,
-the WPD session is closed, COM interfaces are released, and only then is the
-device lease released. A native call can outlast the invocation deadline; the
-adapter retains the lease and resources until that call and cancellation have
-settled.
+calls the device-wide WPD cancellation method from the dispatcher thread.
+Microsoft's WPD guidance recommends a separate `IPortableDevice` instance for
+each thread that calls WPD, so the current cross-thread, same-session
+cancellation arrangement does not establish that the worker's native request
+was cancelled or settled. WPD manager refresh and enumeration are synchronous
+and expose no per-operation cancellation method. WPD asynchronous bulk-property
+cancellation is scoped to a queued request context and completes through its
+callback; it does not cover manager operations, Open, functional-object
+enumeration, or other synchronous calls. These documented limitations are
+provider feasibility gates, not guarantees supplied by NSCB's invocation
+deadline.
+
+The adapter joins the operation worker, closes the WPD session, revokes COM
+interfaces, and releases the device lease only after native settlement is
+established. If worker or dispatcher settlement, WPD Close, or COM interface
+revocation is uncertain, the public error retains the sanitized native
+failure codes and ownership remains quarantined across adapter recreation;
+teardown reports the outstanding settlement state. A settled cancellation
+with only a cancellation-dispatch failure keeps the ordinary `Cancelled`
+error disposition and also reports that failure. The schema-v1 JSON error may
+include `error.native_settlement_failures`; it is omitted when the failure set
+is empty. These codes report cancellation or cleanup outcomes and never prove
+that native work settled.
 
 The macOS adapter is limited to macOS arm64 and the tested DBI USB profile:
 VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP class tuple

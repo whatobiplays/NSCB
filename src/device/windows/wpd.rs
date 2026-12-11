@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVCAP_UNIQUEID, CM_DEVNODE_STATUS_FLAGS, CM_Get_DevNode_PropertyW, CM_Get_DevNode_Status,
-    CM_Get_Device_ID_Size, CM_Get_Device_IDW, CM_Get_Parent, CM_PROB, CR_BUFFER_SMALL,
-    CR_NO_SUCH_DEVNODE, CR_NO_SUCH_VALUE, CR_SUCCESS, DIGCF_ALLCLASSES, DN_DEVICE_DISCONNECTED,
-    HDEVINFO, SP_DEVICE_INTERFACE_DATA, SP_DEVINFO_DATA, SetupDiDestroyDeviceInfoList,
-    SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW, SetupDiOpenDeviceInfoW,
-    SetupDiOpenDeviceInterfaceW,
+    CM_Get_Device_ID_Size, CM_Get_Device_IDW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL,
+    CM_Locate_DevNodeW, CM_PROB, CR_BUFFER_SMALL, CR_NO_SUCH_DEVNODE, CR_NO_SUCH_VALUE, CR_SUCCESS,
+    DIGCF_ALLCLASSES, DN_DEVICE_DISCONNECTED, HDEVINFO, SP_DEVICE_INTERFACE_DATA, SP_DEVINFO_DATA,
+    SetupDiDestroyDeviceInfoList, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    SetupDiOpenDeviceInfoW, SetupDiOpenDeviceInterfaceW,
 };
 use windows::Win32::Devices::PortableDevices::{
     IPortableDevice, IPortableDeviceCapabilities, IPortableDeviceContent,
@@ -468,6 +468,7 @@ enum ParentLookup {
 }
 
 trait DeviceTreeAccess {
+    fn root_devnode(&self) -> Result<u32, DeviceAdapterError>;
     fn verify_present(&self, devinst: u32) -> Result<(), DeviceAdapterError>;
     fn instance_id(&self, devinst: u32) -> Result<String, DeviceAdapterError>;
     fn hardware_ids(&self, devinst: u32) -> Result<Option<Vec<String>>, DeviceAdapterError>;
@@ -479,6 +480,17 @@ trait DeviceTreeAccess {
 struct ConfigurationManagerDeviceTree;
 
 impl DeviceTreeAccess for ConfigurationManagerDeviceTree {
+    fn root_devnode(&self) -> Result<u32, DeviceAdapterError> {
+        let mut root = 0u32;
+        let status =
+            unsafe { CM_Locate_DevNodeW(&mut root, PCWSTR::null(), CM_LOCATE_DEVNODE_NORMAL) };
+        if status == CR_SUCCESS && root != 0 {
+            Ok(root)
+        } else {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+    }
+
     fn verify_present(&self, devinst: u32) -> Result<(), DeviceAdapterError> {
         let mut status = CM_DEVNODE_STATUS_FLAGS::default();
         let mut problem = CM_PROB::default();
@@ -526,6 +538,10 @@ fn resolve_supported_profile_with(
     tree: &impl DeviceTreeAccess,
     start: u32,
 ) -> Result<Option<SupportedProfile>, DeviceAdapterError> {
+    let root_devnode = tree.root_devnode()?;
+    if root_devnode == 0 {
+        return Err(DeviceAdapterError::DiscoveryFailed);
+    }
     let mut current = start;
     let mut visited = std::collections::HashSet::new();
     let mut evidence = ProfileEvidence::default();
@@ -571,10 +587,12 @@ fn resolve_supported_profile_with(
             ParentLookup::Parent(parent) if depth + 1 < MAX_DEVICE_ANCESTORS => current = parent,
             ParentLookup::Parent(_) => return Err(DeviceAdapterError::DiscoveryFailed),
             ParentLookup::NoSuchDevnode => {
-                // CM_Get_Parent reports CR_NO_SUCH_DEVNODE for both a root and
-                // a stale handle. A second successful status lookup is the
-                // independent evidence that this is normal tree termination.
-                tree.verify_present(current)?;
+                // Presence alone cannot distinguish a root from an incomplete
+                // or stale ancestry chain. Require the independently resolved
+                // Configuration Manager root devnode.
+                if current != root_devnode {
+                    return Err(DeviceAdapterError::DiscoveryFailed);
+                }
                 reached_root = true;
                 break;
             }
@@ -1890,9 +1908,17 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeDeviceTree(HashMap<u32, FakeDevnode>);
+    struct FakeDeviceTree(HashMap<u32, FakeDevnode>, u32);
 
     impl DeviceTreeAccess for FakeDeviceTree {
+        fn root_devnode(&self) -> Result<u32, DeviceAdapterError> {
+            if self.1 == 0 {
+                Err(DeviceAdapterError::DiscoveryFailed)
+            } else {
+                Ok(self.1)
+            }
+        }
+
         fn verify_present(&self, devinst: u32) -> Result<(), DeviceAdapterError> {
             if self.0.get(&devinst).is_some_and(|node| node.present) {
                 Ok(())
@@ -1938,6 +1964,7 @@ mod tests {
 
     fn supported_fake_tree() -> FakeDeviceTree {
         let mut tree = FakeDeviceTree::default();
+        tree.1 = 99;
         tree.0.insert(
             1,
             FakeDevnode {
@@ -1957,6 +1984,17 @@ mod tests {
                 hardware_ids: Some(vec!["USB\\VID_057E&PID_201D&REV_0100".to_owned()]),
                 compatible_ids: None,
                 capabilities: Some(super::CM_DEVCAP_UNIQUEID.0),
+                parent: ParentLookup::Parent(99),
+            },
+        );
+        tree.0.insert(
+            99,
+            FakeDevnode {
+                present: true,
+                instance_id: "HTREE\\ROOT\\0".to_owned(),
+                hardware_ids: None,
+                compatible_ids: None,
+                capabilities: None,
                 parent: ParentLookup::NoSuchDevnode,
             },
         );
@@ -2333,6 +2371,30 @@ mod tests {
     }
 
     #[test]
+    fn profile_resolver_requires_independently_resolved_root_devnode() {
+        let mut premature_termination = supported_fake_tree();
+        premature_termination.0.get_mut(&2).unwrap().parent = ParentLookup::NoSuchDevnode;
+        assert_eq!(
+            resolve_supported_profile_with(&premature_termination, 1),
+            Err(DeviceAdapterError::DiscoveryFailed)
+        );
+
+        let mut wrong_root = supported_fake_tree();
+        wrong_root.1 = 2;
+        assert_eq!(
+            resolve_supported_profile_with(&wrong_root, 1),
+            Err(DeviceAdapterError::DiscoveryFailed)
+        );
+
+        let mut unresolved_root = supported_fake_tree();
+        unresolved_root.1 = 0;
+        assert_eq!(
+            resolve_supported_profile_with(&unresolved_root, 1),
+            Err(DeviceAdapterError::DiscoveryFailed)
+        );
+    }
+
+    #[test]
     fn profile_resolver_rejects_stale_missing_unrelated_cyclic_ambiguous_and_exhausted_trees() {
         let mut stale = supported_fake_tree();
         stale.0.get_mut(&1).unwrap().present = false;
@@ -2349,6 +2411,7 @@ mod tests {
         );
 
         let mut unrelated = FakeDeviceTree::default();
+        unrelated.1 = 1;
         unrelated.0.insert(
             1,
             FakeDevnode {
@@ -2388,6 +2451,7 @@ mod tests {
         );
 
         let mut exhausted = FakeDeviceTree::default();
+        exhausted.1 = MAX_DEVICE_ANCESTORS as u32 + 1;
         for devinst in 1..=MAX_DEVICE_ANCESTORS as u32 {
             exhausted.0.insert(
                 devinst,
