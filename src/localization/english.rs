@@ -352,6 +352,8 @@ struct HistoryMessages {
     list_empty: String,
     list_row: String,
     show: String,
+    destination_row: String,
+    workspace_row: String,
     show_item: String,
     terminal_not_recorded: String,
     independent_batch_source: String,
@@ -500,7 +502,7 @@ pub(crate) fn jobs_list_row(job: &JobSummary) -> String {
     )
 }
 
-/// Formats the human header shared by every recorded Job.
+/// Formats a human Job-history header with publication rows when they exist.
 pub(crate) fn jobs_show(job: &JobDetail) -> String {
     let messages = history_messages();
     let state = history_state_label(&job.state);
@@ -508,23 +510,42 @@ pub(crate) fn jobs_show(job: &JobDetail) -> String {
         .terminal_at
         .as_deref()
         .unwrap_or(&messages.terminal_not_recorded);
-    interpolate(
-        &messages.show,
-        &[
-            ("job_id", &job.job_id),
-            ("state", state),
-            ("admitted_at", &job.admitted_at),
-            ("terminal_at", terminal),
-            (
-                "source",
-                job.source
-                    .as_deref()
-                    .unwrap_or(&messages.independent_batch_source),
-            ),
-            ("destination", &job.destination),
-            ("workspace", &job.workspace),
-        ],
-    )
+    let fields = vec![
+        ("job_id", job.job_id.as_str()),
+        ("state", state),
+        ("admitted_at", job.admitted_at.as_str()),
+        ("terminal_at", terminal),
+        (
+            "source",
+            job.source
+                .as_deref()
+                .unwrap_or(&messages.independent_batch_source),
+        ),
+    ];
+    let mut rows = vec![interpolate(&messages.show, &fields)];
+    rows.extend(publication_history_rows(
+        job.destination.as_deref(),
+        job.workspace.as_deref(),
+    ));
+    rows.join("\n")
+}
+
+fn publication_history_rows(destination: Option<&str>, workspace: Option<&str>) -> Vec<String> {
+    let messages = history_messages();
+    let mut rows = Vec::with_capacity(2);
+    if let Some(destination) = destination {
+        rows.push(interpolate(
+            &messages.destination_row,
+            &[("destination", destination)],
+        ));
+    }
+    if let Some(workspace) = workspace {
+        rows.push(interpolate(
+            &messages.workspace_row,
+            &[("workspace", workspace)],
+        ));
+    }
+    rows
 }
 
 /// Formats one human Job-history item without exposing its stored state token.
@@ -604,8 +625,16 @@ pub(crate) fn copy_internal_failure() -> &'static str {
 
 /// Explains a standalone history failure without changing the authoritative
 /// filesystem result or implying that a retry is automatically safe.
-pub(crate) fn copy_history_error(_code: &'static str) -> &'static str {
-    &copy_messages().history_error
+pub(crate) fn copy_history_error(code: &'static str) -> &'static str {
+    if code == "job_history_completion_failed" {
+        history_messages()
+            .errors
+            .get(code)
+            .map(String::as_str)
+            .unwrap_or(&copy_messages().history_error)
+    } else {
+        &copy_messages().history_error
+    }
 }
 
 /// Formats a human copy result and, when cleanup evidence is retained, lists
@@ -1638,5 +1667,22 @@ mod tests {
         assert!(usage.contains("nscb device list"));
         assert!(usage.contains("nscb device inspect --device <selector>"));
         assert!(usage.contains("--diagnostics"));
+    }
+
+    #[test]
+    fn publication_history_rows_include_only_present_fields() {
+        assert!(super::publication_history_rows(None, None).is_empty());
+        assert_eq!(
+            super::publication_history_rows(Some("/destination"), None),
+            ["Destination: /destination"]
+        );
+        assert_eq!(
+            super::publication_history_rows(None, Some("/workspace")),
+            ["Workspace: /workspace"]
+        );
+        assert_eq!(
+            super::publication_history_rows(Some("/destination"), Some("/workspace")),
+            ["Destination: /destination", "Workspace: /workspace"]
+        );
     }
 }

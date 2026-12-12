@@ -129,6 +129,23 @@ impl ConflictPolicyRecord {
             Self::Skip => "skip",
         }
     }
+
+    pub(crate) const fn matches_provenance(self, provenance: ConflictPolicyProvenance) -> bool {
+        matches!(
+            (self, provenance),
+            (
+                Self::Fail,
+                ConflictPolicyProvenance::Default | ConflictPolicyProvenance::RetryDefault
+            ) | (
+                Self::Replace,
+                ConflictPolicyProvenance::CliReplace
+                    | ConflictPolicyProvenance::RetryExplicitReplace
+            ) | (
+                Self::Skip,
+                ConflictPolicyProvenance::CliSkip | ConflictPolicyProvenance::RetryExplicitSkip
+            )
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -413,12 +430,12 @@ pub(crate) struct JobDetail {
     pub(crate) invocation_cwd: Option<String>,
     pub(crate) source: Option<String>,
     pub(crate) batch_source_intent: Option<BatchSourceIntent>,
-    pub(crate) destination: String,
-    pub(crate) destination_selection: String,
-    pub(crate) workspace: String,
-    pub(crate) workspace_selection: String,
-    pub(crate) conflict_policy: String,
-    pub(crate) conflict_policy_provenance: String,
+    pub(crate) destination: Option<String>,
+    pub(crate) destination_selection: Option<String>,
+    pub(crate) workspace: Option<String>,
+    pub(crate) workspace_selection: Option<String>,
+    pub(crate) conflict_policy: Option<String>,
+    pub(crate) conflict_policy_provenance: Option<String>,
     pub(crate) parent_conflict_policy: Option<String>,
     pub(crate) parent_conflict_policy_provenance: Option<String>,
     pub(crate) retry_scope: String,

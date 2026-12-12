@@ -73,7 +73,10 @@ fn missing_destination_parent_is_planned_and_created_only_when_the_plan_executes
         .expect("plan a missing destination parent without creating it");
 
     assert_eq!(
-        plan.snapshot().destination(),
+        plan.snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .destination(),
         root.path()
             .canonicalize()
             .unwrap()
@@ -243,11 +246,19 @@ fn host_default_workspace_is_ephemeral_and_request_override_is_explicit() {
         ))
         .expect("plan with host-provided default workspace");
     assert_eq!(
-        default_plan.snapshot().workspace(),
+        default_plan
+            .snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .workspace(),
         default_workspace.canonicalize().unwrap()
     );
     assert_eq!(
-        default_plan.snapshot().staging_strategy(),
+        default_plan
+            .snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .staging_strategy(),
         StagingStrategy::HostWorkspace
     );
     let default_snapshot =
@@ -266,11 +277,19 @@ fn host_default_workspace_is_ephemeral_and_request_override_is_explicit() {
         )
         .expect("plan with per-request workspace override");
     assert_eq!(
-        override_plan.snapshot().workspace(),
+        override_plan
+            .snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .workspace(),
         override_workspace.canonicalize().unwrap()
     );
     assert_eq!(
-        override_plan.snapshot().staging_strategy(),
+        override_plan
+            .snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .staging_strategy(),
         StagingStrategy::ExplicitWorkspace
     );
     assert_eq!(std::mem::size_of::<Engine>(), 0);
@@ -289,6 +308,23 @@ fn public_plan_is_inspectable_and_copy_through_preserves_the_source() {
         .plan_copy_through(CopyThroughRequest::new(&source, &destination, &workspace))
         .expect("plan a regular-file copy-through");
     let snapshot = plan.snapshot();
+    let publication = snapshot.publication().expect("copy-through publishes");
+    let serialized = serde_json::to_value(snapshot).expect("serialize publishing snapshot");
+    assert_eq!(
+        serialized["destination"],
+        publication.destination().display().to_string()
+    );
+    assert_eq!(
+        serialized["workspace"],
+        publication.workspace().display().to_string()
+    );
+    assert_eq!(
+        serialized["destination_lock_path"],
+        publication.destination_lock_path().display().to_string()
+    );
+    assert!(serialized["conflict_policy"].is_string());
+    assert!(serialized["planned_artifacts"].is_array());
+    assert!(serialized.get("output_paths").is_none());
     assert_eq!(snapshot.source().path(), source.canonicalize().unwrap());
     assert_eq!(snapshot.source().size(), source_bytes.len() as u64);
     assert!(!snapshot.source().identity().to_hex().is_empty());
@@ -304,19 +340,19 @@ fn public_plan_is_inspectable_and_copy_through_preserves_the_source() {
             PlannedEffect::CreateDestination,
         ]
     );
-    let planned_paths = snapshot
+    let planned_paths = publication
         .planned_artifacts()
         .iter()
         .map(|artifact| artifact.path().to_path_buf())
         .collect::<Vec<_>>();
-    let planned_directory = snapshot
+    let planned_directory = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::PrivateStagingDirectory)
         .expect("plan the private staging directory")
         .path()
         .to_path_buf();
-    let planned_stage = snapshot
+    let planned_stage = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::StagedOutput)
@@ -408,6 +444,8 @@ fn explicitly_requested_missing_workspace_is_created_during_execution() {
     );
     let planned_paths = plan
         .snapshot()
+        .publication()
+        .expect("copy-through publishes")
         .planned_artifacts()
         .iter()
         .map(|artifact| artifact.path().to_path_buf())
@@ -674,6 +712,10 @@ fn default_conflict_fails_and_explicit_replace_commits_atomically() {
                 .with_conflict_policy(ConflictPolicy::Replace),
         )
         .expect("plan an explicitly authorized replacement");
+    let publication = replace_plan
+        .snapshot()
+        .publication()
+        .expect("copy-through publishes");
     assert_eq!(
         replace_plan.snapshot().effects(),
         &[
@@ -686,30 +728,26 @@ fn default_conflict_fails_and_explicit_replace_commits_atomically() {
         ]
     );
 
-    let planned_paths = replace_plan
-        .snapshot()
+    let planned_paths = publication
         .planned_artifacts()
         .iter()
         .map(|artifact| artifact.path().to_path_buf())
         .collect::<Vec<_>>();
-    let planned_stage_directory = replace_plan
-        .snapshot()
+    let planned_stage_directory = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::PrivateStagingDirectory)
         .expect("plan private staging directory")
         .path()
         .to_path_buf();
-    let planned_backup = replace_plan
-        .snapshot()
+    let planned_backup = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::DestinationBackup)
         .expect("plan destination recovery artifact")
         .path()
         .to_path_buf();
-    let planned_stage_output = replace_plan
-        .snapshot()
+    let planned_stage_output = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::StagedOutput)
@@ -826,7 +864,12 @@ fn unopenable_destination_lock_maps_to_destination_unavailable_through_execution
     let plan = Engine::new()
         .plan_copy_through(CopyThroughRequest::new(&source, &destination, &workspace))
         .expect("plan copy-through");
-    let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+    let lock_path = plan
+        .snapshot()
+        .publication()
+        .expect("copy-through plan publishes")
+        .destination_lock_path()
+        .to_path_buf();
 
     fs::create_dir(&lock_path).expect("make destination lock entry unopenable as a file");
     let result = Engine::new().execute_operation(plan, &OperationSession::new());
@@ -923,11 +966,17 @@ fn cross_volume_host_workspace_falls_back_with_one_missing_output_directory() {
         .expect("plan destination-local fallback beside one missing output directory");
 
     assert_eq!(
-        plan.snapshot().staging_strategy(),
+        plan.snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .staging_strategy(),
         StagingStrategy::DestinationLocalFallback
     );
     assert_eq!(
-        plan.snapshot().workspace(),
+        plan.snapshot()
+            .publication()
+            .expect("copy-through plan publishes")
+            .workspace(),
         root.path().canonicalize().unwrap()
     );
     assert!(

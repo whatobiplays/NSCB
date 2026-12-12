@@ -103,6 +103,92 @@ fn admission() -> AdmissionInput {
     }
 }
 
+#[test]
+fn batch_admission_redacts_private_hashes_from_persisted_intents_and_provenance() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let private_hash = format!("{:064x}", 7);
+    let manifest_hash = format!("{:064x}", 8);
+    let provenance = serde_json::json!({
+        "schema_version": 1,
+        "kind": "nscb.copy_batch_item_provenance",
+        "split_qualification": {
+            "kind": "local_split_receipt",
+            "manifest_schema_version": 1,
+            "original_size_bytes": 512,
+            "original_sha256": private_hash,
+            "manifest_sha256": manifest_hash,
+        }
+    });
+    let mut input = admission();
+    input.submission_kind = SubmissionKind::IndependentBatch;
+    input.source = AdmissionSource::IndependentBatch;
+    input.batch_intent = Some(serde_json::json!({
+        "schema_version": 1,
+        "kind": "nscb.copy_batch_intent",
+        "selections": [provenance],
+        "unrelated_hashes": {
+            "sha256": format!("{:064x}", 9),
+            "recorded_sha256": format!("{:064x}", 10),
+        }
+    }));
+    input.items[0].provenance = Some(provenance);
+
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(input)
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    pending.commit().unwrap();
+
+    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let item_provenance = connection
+        .query_row(
+            "SELECT provenance_json FROM job_items WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    let batch_intent = connection
+        .query_row(
+            "SELECT intent_json FROM batch_intents WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    let batch_source_intent = connection
+        .query_row(
+            "SELECT intent_json FROM batch_source_intents WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+
+    let item_provenance: serde_json::Value = serde_json::from_str(&item_provenance).unwrap();
+    let batch_intent: serde_json::Value = serde_json::from_str(&batch_intent).unwrap();
+    let batch_source_intent: serde_json::Value =
+        serde_json::from_str(&batch_source_intent).unwrap();
+    for evidence in [&item_provenance, &batch_intent, &batch_source_intent] {
+        assert_private_hash_fields_absent(evidence);
+    }
+    assert_eq!(
+        item_provenance["split_qualification"]["manifest_sha256"],
+        manifest_hash
+    );
+    assert_eq!(
+        batch_source_intent["items"][0]["provenance"]["split_qualification"]["manifest_sha256"],
+        manifest_hash
+    );
+    assert_eq!(
+        batch_intent["unrelated_hashes"]["sha256"],
+        format!("{:064x}", 9)
+    );
+    assert_eq!(
+        batch_intent["unrelated_hashes"]["recorded_sha256"],
+        format!("{:064x}", 10)
+    );
+}
+
 fn claim_coordinates(path: &Path, job_id: &str) -> (String, String, String) {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     connection
@@ -129,6 +215,89 @@ fn query_rows_for_test(connection: &Connection, query: &str) -> Vec<Vec<Value>> 
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
+}
+
+fn no_publication_test_plan(root: &Path) -> super::store::NoPublicationTestPlan {
+    super::store::NoPublicationTestPlan {
+        invocation_cwd: root.to_path_buf(),
+        source: root.join("no-publication-source.bin"),
+    }
+}
+
+fn database_schema_snapshot_for_test(connection: &Connection) -> Vec<Vec<Value>> {
+    query_rows_for_test(
+        connection,
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    )
+}
+
+fn database_data_snapshot_for_test(connection: &Connection) -> Vec<(String, Vec<Vec<Value>>)> {
+    let table_names = {
+        let mut statement = connection
+            .prepare(
+                "SELECT name FROM sqlite_schema
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    table_names
+        .into_iter()
+        .map(|name| {
+            let quoted_name = name.replace('"', "\"\"");
+            let rows = query_rows_for_test(
+                connection,
+                &format!("SELECT * FROM \"{quoted_name}\" ORDER BY rowid"),
+            );
+            (name, rows)
+        })
+        .collect()
+}
+
+fn assert_private_hash_fields_absent(value: &serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                assert_private_hash_fields_absent(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            let is_operation_artifact = object.contains_key("artifact_id")
+                && object.contains_key("role")
+                && object.contains_key("path")
+                && object.contains_key("retained");
+            if is_operation_artifact {
+                assert!(
+                    !object.contains_key("sha256"),
+                    "private operation-artifact content hash persisted"
+                );
+                assert!(
+                    !object.contains_key("recorded_sha256"),
+                    "private operation-artifact recorded hash persisted"
+                );
+            }
+            let is_local_split_qualification =
+                object.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("local_split_receipt")
+                    && object.contains_key("manifest_schema_version")
+                    && object.contains_key("original_size_bytes");
+            if is_local_split_qualification {
+                assert!(
+                    !object.contains_key("original_sha256"),
+                    "private Split source hash persisted"
+                );
+            }
+            for value in object.values() {
+                assert_private_hash_fields_absent(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn create_v1_database(path: &Path) -> Connection {
@@ -210,6 +379,386 @@ fn canonical_current_schema_is_valid_after_reopen() {
 }
 
 #[test]
+fn v6_publication_contract_accepts_all_states_and_rejects_partial_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let admitted = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    let publication_states = [
+        "not_started",
+        "unknown",
+        "uncertain",
+        "published_unresolved",
+        "completed",
+        "not_completed",
+    ];
+    let fields = [
+        "destination",
+        "destination_selection",
+        "workspace",
+        "workspace_selection",
+        "conflict_policy",
+        "conflict_policy_provenance",
+    ];
+    for publication_state in publication_states {
+        store
+            .connection
+            .execute(
+                "UPDATE jobs SET publication_state = ?2,
+                    destination = 'legacy-destination',
+                    destination_selection = 'legacy-selection',
+                    workspace = 'legacy-workspace',
+                    workspace_selection = 'legacy-workspace-selection',
+                    conflict_policy = 'legacy-policy',
+                    conflict_policy_provenance = 'legacy-provenance'
+                 WHERE job_id = ?1",
+                params![admitted.job_id, publication_state],
+            )
+            .unwrap();
+        for field in fields {
+            let error = store
+                .connection
+                .execute(
+                    &format!("UPDATE jobs SET {field} = NULL WHERE job_id = ?1"),
+                    [&admitted.job_id],
+                )
+                .unwrap_err();
+            assert!(error.to_string().contains("CHECK constraint failed"));
+        }
+    }
+    store
+        .connection
+        .execute(
+            "UPDATE jobs SET state = 'failed', terminal_at = '2026-01-01T00:00:01Z',
+                    failure_code = 'fixture', publication_state = 'completed'
+             WHERE job_id = ?1",
+            [&admitted.job_id],
+        )
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE job_lease_claims SET state = 'released',
+                    resolved_at = '2026-01-01T00:00:01Z' WHERE job_id = ?1",
+            [&admitted.job_id],
+        )
+        .unwrap();
+    let historical = store.load(&admitted.job_id).unwrap();
+    assert_eq!(
+        historical.destination_selection.as_deref(),
+        Some("legacy-selection")
+    );
+    assert_eq!(historical.conflict_policy.as_deref(), Some("legacy-policy"));
+    assert_eq!(
+        store.retry_intent(&admitted.job_id),
+        Err(HistoryError::IneligibleJob),
+        "unknown historical values remain inspectable but cannot authorize retry"
+    );
+
+    store
+        .connection
+        .execute(
+            "UPDATE jobs SET publication_state = 'not_applicable',
+                    destination = NULL, destination_selection = NULL,
+                    workspace = NULL, workspace_selection = NULL,
+                    conflict_policy = NULL, conflict_policy_provenance = NULL
+             WHERE job_id = ?1",
+            [&admitted.job_id],
+        )
+        .unwrap();
+    for field in fields {
+        let error = store
+            .connection
+            .execute(
+                &format!("UPDATE jobs SET {field} = 'contradiction' WHERE job_id = ?1"),
+                [&admitted.job_id],
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("CHECK constraint failed"));
+    }
+    let error = store
+        .connection
+        .execute(
+            "UPDATE jobs SET publication_state = 'future_state' WHERE job_id = ?1",
+            [&admitted.job_id],
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("CHECK constraint failed"));
+    assert_eq!(
+        super::storage::verify_database_health_for_open(&store.connection),
+        Ok(())
+    );
+}
+
+#[test]
+fn typed_admission_rejects_conflict_policy_provenance_mismatches() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut bad_publication = admission();
+    bad_publication.conflict_policy = ConflictPolicyRecord::Replace;
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(bad_publication),
+        Err(HistoryError::AdmissionFailed)
+    ));
+
+    let mut bad_parent = admission();
+    bad_parent.parent_job_id = Some("parent-job".to_owned());
+    bad_parent.parent_conflict_policy = Some(ConflictPolicyRecord::Replace);
+    bad_parent.parent_conflict_policy_provenance = Some(ConflictPolicyProvenance::Default);
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(bad_parent),
+        Err(HistoryError::AdmissionFailed)
+    ));
+    assert!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn no_publication_terminal_records_keep_null_metadata_and_reject_retry() {
+    for completion in [
+        super::store::NoPublicationTestCompletion::Succeeded,
+        super::store::NoPublicationTestCompletion::Failed,
+        super::store::NoPublicationTestCompletion::Cancelled,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        let admitted = pending.commit().unwrap();
+        let mut store = HistoryStore::open_at(&path).unwrap();
+        store.begin_running(&job_id).unwrap();
+        store
+            .complete_no_publication_for_test(&job_id, completion)
+            .unwrap();
+
+        let detail = store.load(&job_id).unwrap();
+        let human = crate::localization::english::jobs_show(&detail);
+        assert!(!human.contains("Destination:"));
+        assert!(!human.contains("Workspace:"));
+        assert_eq!(detail.publication_state, "not_applicable");
+        assert_eq!(detail.outcome, None);
+        assert_eq!(detail.destination, None);
+        assert_eq!(detail.destination_selection, None);
+        assert_eq!(detail.workspace, None);
+        assert_eq!(detail.workspace_selection, None);
+        assert_eq!(detail.conflict_policy, None);
+        assert_eq!(detail.conflict_policy_provenance, None);
+        assert_eq!(detail.items.len(), 1);
+        assert_eq!(detail.items[0].destination, None);
+        assert_private_hash_fields_absent(detail.result.as_ref().unwrap());
+        assert_private_hash_fields_absent(detail.snapshot.as_ref().unwrap());
+        assert_private_hash_fields_absent(detail.items[0].evidence.as_ref().unwrap());
+        let (claim_state, pruneable): (String, i64) = store
+            .connection
+            .query_row(
+                "SELECT c.state, j.pruneable FROM job_lease_claims c
+                 JOIN jobs j ON j.job_id = c.job_id WHERE c.job_id = ?1",
+                [&job_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(claim_state, "released");
+        assert_eq!(pruneable, 1);
+        assert_eq!(
+            store.retry_intent(&job_id),
+            Err(HistoryError::IneligibleJob)
+        );
+        assert_eq!(
+            store.failed_items_retry_intent(&job_id),
+            Err(HistoryError::UnsupportedFailedItems)
+        );
+        drop(admitted);
+    }
+}
+
+#[test]
+fn publishing_job_human_details_keep_destination_and_workspace_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let admitted = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let detail = HistoryStore::open_at(&path)
+        .unwrap()
+        .load(&admitted.job_id)
+        .unwrap();
+
+    let human = crate::localization::english::jobs_show(&detail);
+
+    assert!(human.contains("Destination: /fixture/output.bin"));
+    assert!(human.contains("Workspace: /fixture/workspace"));
+}
+
+#[test]
+fn no_publication_completion_rejects_existing_artifacts_without_partial_transition() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let admitted = pending.commit().unwrap();
+    let mut store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO job_artifacts
+             (job_id, item_key, ordinal, role, path, retained, identity_known,
+              content_known, evidence_json)
+             VALUES (?1, NULL, 0, 'workspace', '/fixture/artifact', 0, 0, 0, '{}')",
+            [&job_id],
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.complete_no_publication_for_test(
+            &job_id,
+            super::store::NoPublicationTestCompletion::Succeeded,
+        ),
+        Err(HistoryError::CompletionFailed)
+    );
+    let detail = store.load(&job_id).unwrap();
+    assert_eq!(detail.state, "running");
+    assert_eq!(detail.publication_state, "not_applicable");
+    let claim_state: String = store
+        .connection
+        .query_row(
+            "SELECT state FROM job_lease_claims WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(claim_state, "outstanding");
+    drop(admitted);
+}
+
+#[test]
+fn verified_no_publication_interruption_releases_claim_and_retains_history() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let admitted = pending.commit().unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    drop(admitted);
+
+    assert_eq!(store.reconcile_interrupted().unwrap(), 1);
+    let detail = store.load(&job_id).unwrap();
+    assert_eq!(detail.state, "interrupted");
+    assert_eq!(detail.publication_state, "not_applicable");
+    assert_eq!(detail.items.len(), 1);
+    assert_eq!(detail.items[0].state, "interrupted");
+    assert_eq!(detail.items[0].destination, None);
+    let (claim_state, resolved_at, pruneable): (String, Option<String>, i64) = store
+        .connection
+        .query_row(
+            "SELECT c.state, c.resolved_at, j.pruneable FROM job_lease_claims c
+             JOIN jobs j ON j.job_id = c.job_id WHERE c.job_id = ?1",
+            [&job_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(claim_state, "released");
+    assert!(resolved_at.is_some());
+    assert_eq!(pruneable, 0);
+    store.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+    store.prune_in_transaction().unwrap();
+    store.connection.execute_batch("COMMIT").unwrap();
+    assert_eq!(store.load(&job_id).unwrap().state, "interrupted");
+    assert_eq!(
+        store.retry_intent(&job_id),
+        Err(HistoryError::IneligibleJob)
+    );
+    assert_eq!(
+        store.failed_items_retry_intent(&job_id),
+        Err(HistoryError::UnsupportedFailedItems)
+    );
+}
+
+#[test]
+fn no_publication_reconciliation_fails_closed_without_exact_claim_ownership() {
+    for missing_claim in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        let admitted = pending.commit().unwrap();
+        let store = HistoryStore::open_at(&path).unwrap();
+        store.begin_running(&job_id).unwrap();
+        if missing_claim {
+            store
+                .connection
+                .execute("DELETE FROM job_lease_claims WHERE job_id = ?1", [&job_id])
+                .unwrap();
+        } else {
+            store
+                .connection
+                .execute(
+                    "UPDATE job_lease_claims SET claim_token = 'contradictory-token'
+                     WHERE job_id = ?1",
+                    [&job_id],
+                )
+                .unwrap();
+        }
+        let before_job = query_rows_for_test(
+            &store.connection,
+            &format!("SELECT * FROM jobs WHERE job_id = '{job_id}'"),
+        );
+        let before_claims = query_rows_for_test(
+            &store.connection,
+            &format!("SELECT * FROM job_lease_claims WHERE job_id = '{job_id}'"),
+        );
+        drop(admitted);
+
+        assert_eq!(store.reconcile_interrupted().unwrap(), 0);
+        assert_eq!(
+            query_rows_for_test(
+                &store.connection,
+                &format!("SELECT * FROM jobs WHERE job_id = '{job_id}'"),
+            ),
+            before_job
+        );
+        assert_eq!(
+            query_rows_for_test(
+                &store.connection,
+                &format!("SELECT * FROM job_lease_claims WHERE job_id = '{job_id}'"),
+            ),
+            before_claims
+        );
+        assert_eq!(store.load(&job_id).unwrap().state, "running");
+    }
+}
+
+#[test]
 fn fresh_pending_schema_finishes_slot_initialization_after_restart() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
@@ -274,7 +823,9 @@ fn pending_registry_rejects_partial_slot_identity_without_resolving_claim() {
 
     let connection = Connection::open(&path).unwrap();
     connection
-        .execute_batch("UPDATE history_registry SET ready = 0; PRAGMA user_version = 5;")
+        .execute_batch(&format!(
+            "UPDATE history_registry SET ready = 0; PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"
+        ))
         .unwrap();
     drop(connection);
     fs::write(&slot_path, partial_identity).unwrap();
@@ -292,7 +843,7 @@ fn pending_registry_rejects_partial_slot_identity_without_resolving_claim() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(ready, 0);
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 
     let (job_state, item_state): (String, String) = connection
         .query_row(
@@ -2340,11 +2891,13 @@ fn recovery_backup_comparison_covers_every_job_column() {
         backup_connection
             .execute_batch("PRAGMA foreign_keys = OFF;")
             .unwrap();
+        let replacement = if column == "publication_state" {
+            "unknown"
+        } else {
+            "different-value"
+        };
         backup_connection
-            .execute(
-                &format!("UPDATE jobs SET \"{column}\" = 'different-value'"),
-                [],
-            )
+            .execute(&format!("UPDATE jobs SET \"{column}\" = ?1"), [replacement])
             .unwrap();
         drop(backup_connection);
         assert_eq!(
@@ -2420,6 +2973,11 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
     let result = Engine::new().execute_operation(plan, &session);
     assert_eq!(result.state(), JobState::Succeeded);
     let completion = session.last_completion().unwrap().unwrap();
+    assert!(
+        completion.result().artifacts().iter().any(|artifact| {
+            artifact.sha256().is_some() || artifact.recorded_sha256().is_some()
+        })
+    );
     store.complete(&admitted.job_id, &completion).unwrap();
     drop(lease);
 
@@ -2432,6 +2990,23 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
     assert!(detail.items[0].evidence.is_some());
     assert!(detail.result.is_some());
     assert!(detail.snapshot.is_some());
+    assert_private_hash_fields_absent(detail.result.as_ref().unwrap());
+    assert_private_hash_fields_absent(detail.snapshot.as_ref().unwrap());
+    assert_private_hash_fields_absent(detail.items[0].evidence.as_ref().unwrap());
+    let mut artifact_evidence = store
+        .connection
+        .prepare("SELECT evidence_json FROM job_artifacts WHERE job_id = ?1")
+        .unwrap();
+    let artifact_evidence = artifact_evidence
+        .query_map([&admitted.job_id], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(!artifact_evidence.is_empty());
+    for evidence in artifact_evidence {
+        let evidence: serde_json::Value = serde_json::from_str(&evidence).unwrap();
+        assert_private_hash_fields_absent(&evidence);
+    }
     let artifacts: i64 = store
         .connection
         .query_row(
@@ -4085,6 +4660,27 @@ fn failed_items_retry_accepts_an_item_local_qualified_split_failure() {
         .unwrap();
 
     assert!(store.failed_items_retry_intent("batch").is_ok());
+
+    let mut redacted_intent = intent;
+    redacted_intent["selections"][0]["split_qualification"]
+        .as_object_mut()
+        .unwrap()
+        .remove("original_sha256");
+    let redacted_selection = redacted_intent["selections"][0].clone();
+    replace_batch_intent(&store, &redacted_intent);
+    replace_batch_source_intent(&store, &redacted_intent);
+    store
+        .connection
+        .execute(
+            "UPDATE job_items SET provenance_json = ?1
+             WHERE job_id = 'batch' AND item_key = 'failed-item'",
+            [redacted_selection.to_string()],
+        )
+        .unwrap();
+
+    let retry = store.failed_items_retry_intent("batch").unwrap();
+    assert!(retry.items[0].split_qualification.is_none());
+    assert!(retry.items[0].split_manifest_sha256.is_some());
 }
 
 #[test]
@@ -4275,6 +4871,8 @@ fn clear_removes_unresolved_interruption_evidence_without_touching_outputs_or_re
 
     let mut retry_input = admission();
     retry_input.parent_job_id = Some(parent_id.clone());
+    retry_input.parent_conflict_policy = Some(ConflictPolicyRecord::Fail);
+    retry_input.parent_conflict_policy_provenance = Some(ConflictPolicyProvenance::Default);
     let retry_pending = store.begin_admission(retry_input).unwrap();
     let retry_lease = retry_pending.acquire_lease().unwrap();
     let retry = retry_pending.commit().unwrap();
@@ -4463,7 +5061,32 @@ fn retention_cap_protects_interrupted_evidence_and_keeps_parent_ids() {
     let path = root.path().join("jobs.sqlite3");
     let retained_artifact = root.path().join("retained-artifact.bin");
     fs::write(&retained_artifact, b"retained evidence").unwrap();
+    let no_publication_pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .unwrap();
+    let no_publication_id = no_publication_pending.job_id().to_owned();
+    let no_publication_admitted = no_publication_pending.commit().unwrap();
+    let mut no_publication_store = HistoryStore::open_at(&path).unwrap();
+    no_publication_store
+        .begin_running(&no_publication_id)
+        .unwrap();
+    no_publication_store
+        .complete_no_publication_for_test(
+            &no_publication_id,
+            super::store::NoPublicationTestCompletion::Succeeded,
+        )
+        .unwrap();
+    drop(no_publication_admitted);
+    drop(no_publication_store);
     let store = HistoryStore::open_at(&path).unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE jobs SET terminal_at = '2000-01-01T00:00:00Z' WHERE job_id = ?1",
+            [&no_publication_id],
+        )
+        .unwrap();
     store.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
     for index in 0..(RETENTION_LIMIT + 2) {
         let parent = (index == RETENTION_LIMIT + 1).then_some("job-0001");
@@ -4556,6 +5179,7 @@ fn retention_cap_protects_interrupted_evidence_and_keeps_parent_ids() {
         .unwrap();
     assert_eq!(ordinary, RETENTION_LIMIT as i64);
     assert!(jobs.iter().any(|job| job.job_id == "job-0000"));
+    assert!(jobs.iter().all(|job| job.job_id != no_publication_id));
     assert!(jobs.iter().any(|job| job.job_id == "uncertain-artifact"));
     assert!(jobs.iter().any(|job| job.job_id == "published-unresolved"));
     assert!(jobs.iter().all(|job| job.job_id != "job-0001"));
@@ -5063,6 +5687,50 @@ fn v4_database_for_migration(path: &Path) -> Connection {
             .unwrap(),
         4
     );
+    connection
+}
+
+fn v5_database_for_v6_migration(path: &Path) -> Connection {
+    let mut connection = v4_database_for_migration(path);
+    super::storage::migrate_v4_to_v5(&mut connection, path).unwrap();
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE jobs
+             SET destination = '/legacy/output', destination_selection = 'legacy-selection',
+                 workspace = '/legacy/workspace', workspace_selection = 'legacy-workspace',
+                 conflict_policy = 'legacy-policy',
+                 conflict_policy_provenance = 'legacy-provenance',
+                 publication_state = 'published_unresolved',
+                 result_json = '{\"private\":{\"sha256\":\"legacy-result\"}}',
+                 snapshot_json = '{\"private\":{\"recorded_sha256\":\"legacy-snapshot\"}}'
+             WHERE job_id = 'migration-job'",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO job_items
+             (job_id, ordinal, item_key, kind, source, destination,
+              destination_assigned, state, outcome, evidence_json)
+             VALUES ('migration-job', 0, 'legacy-item', 'copy_through',
+                     '/legacy/source', '/legacy/item-output', 1, 'succeeded', 'copied',
+                     '{\"private\":{\"original_sha256\":\"legacy-item\"}}')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO job_artifacts
+             (job_id, item_key, ordinal, role, path, retained, identity_known,
+              content_known, evidence_json)
+             VALUES ('migration-job', NULL, 0, 'workspace', '/legacy/workspace',
+                     0, 0, 1, '{\"private\":{\"sha256\":\"legacy-artifact\"}}')",
+            [],
+        )
+        .unwrap();
     connection
 }
 
@@ -6072,6 +6740,142 @@ fn v4_to_v5_preserves_ready_and_pending_registry_states_in_recovery_backups() {
             );
         }
     }
+}
+
+#[test]
+fn v5_to_v6_rebuild_preserves_rows_and_restores_actual_inherited_triggers() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = v5_database_for_v6_migration(&path);
+    let before_schema = database_schema_snapshot_for_test(&connection);
+    let before_data = database_data_snapshot_for_test(&connection);
+    let before_triggers = query_rows_for_test(
+        &connection,
+        "SELECT name, tbl_name FROM sqlite_schema
+         WHERE type = 'trigger' ORDER BY name",
+    );
+    let inherited_child_triggers = query_rows_for_test(
+        &connection,
+        "SELECT name FROM sqlite_schema
+         WHERE type = 'trigger' AND name IN (
+             'batch_intent_owner_on_insert', 'batch_intent_owner_on_update',
+             'batch_source_intent_owner_on_insert', 'batch_source_intent_owner_on_update',
+             'batch_artifact_owner_on_insert', 'batch_artifact_owner_on_update',
+             'batch_item_checkpoint_owner_on_insert',
+             'batch_item_checkpoint_owner_on_update') ORDER BY name",
+    );
+    assert_eq!(inherited_child_triggers.len(), 8);
+
+    super::storage::migrate_v5_to_v6(&mut connection, &path).unwrap();
+
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    assert!(
+        connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
+    assert_eq!(database_data_snapshot_for_test(&connection), before_data);
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT name, tbl_name FROM sqlite_schema
+             WHERE type = 'trigger' ORDER BY name",
+        ),
+        before_triggers
+    );
+    assert_eq!(
+        super::storage::verify_database_health_for_open(&connection),
+        Ok(())
+    );
+    let batch_intent_error = connection
+        .execute(
+            "INSERT INTO batch_intents (job_id, schema_version, kind, intent_json)
+             VALUES ('migration-job', 1, 'nscb.copy_batch_intent', '{}')",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        batch_intent_error
+            .to_string()
+            .contains("batch intent owner")
+    );
+
+    let backup = Connection::open_with_flags(
+        path.with_extension("sqlite3.v5.bak"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        backup
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert_eq!(database_schema_snapshot_for_test(&backup), before_schema);
+    assert_eq!(database_data_snapshot_for_test(&backup), before_data);
+}
+
+#[test]
+fn v5_to_v6_injected_failure_rolls_back_schema_rows_and_foreign_key_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = v5_database_for_v6_migration(&path);
+    let before_schema = database_schema_snapshot_for_test(&connection);
+    let before_data = database_data_snapshot_for_test(&connection);
+    let before_triggers = query_rows_for_test(
+        &connection,
+        "SELECT name, tbl_name, sql FROM sqlite_schema
+         WHERE type = 'trigger' ORDER BY name",
+    );
+
+    assert_eq!(
+        super::storage::migrate_v5_to_v6_injecting_failure(&mut connection, &path),
+        Err(HistoryError::MigrationFailed)
+    );
+
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert!(
+        connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
+    assert_eq!(
+        database_schema_snapshot_for_test(&connection),
+        before_schema
+    );
+    assert_eq!(database_data_snapshot_for_test(&connection), before_data);
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT name, tbl_name, sql FROM sqlite_schema
+             WHERE type = 'trigger' ORDER BY name",
+        ),
+        before_triggers
+    );
+
+    let backup = Connection::open_with_flags(
+        path.with_extension("sqlite3.v5.bak"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        backup
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert_eq!(database_schema_snapshot_for_test(&backup), before_schema);
+    assert_eq!(database_data_snapshot_for_test(&backup), before_data);
 }
 
 #[test]

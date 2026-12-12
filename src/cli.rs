@@ -21,9 +21,9 @@ use nscb::{
     InspectionHost, InspectionPreflightStatus, InspectionRequest, InspectionResult, JobState,
     LocalSplitTrustStore, NcaContentId, NcaContentType, OperationEventConsumer, OperationEventKind,
     OperationFailureCode, OperationPlan, OperationResult, OperationSession,
-    OperationSessionSnapshot, ProgramId, SplitLayout, SplitQualificationKind, SplitRequest,
-    SplitTrustWriter, UnavailableDeviceDiscoveryHost, VerificationErrorCode, VerificationProfile,
-    VerificationRequest,
+    OperationSessionSnapshot, ProgramId, SplitLayout, SplitQualification, SplitQualificationKind,
+    SplitRequest, SplitTrustWriter, UnavailableDeviceDiscoveryHost, VerificationErrorCode,
+    VerificationProfile, VerificationRequest,
 };
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -3294,7 +3294,11 @@ fn run_multi_content_command(
         if writeln!(
             stdout,
             "{operation_label} {verb} {outcome}: {}",
-            snapshot.destination().display()
+            snapshot
+                .publication()
+                .expect("successful publishing operation has a publication plan")
+                .destination()
+                .display()
         )
         .is_err()
         {
@@ -5367,34 +5371,38 @@ fn execute_copy_batch_failed_items_retry(
     }
     let resolution_control =
         InputResolutionControl::new().with_cancellation(cancellation.handle().clone());
-    if let Err(error) = revalidate_failed_items_split_inputs(&intent, engine, &resolution_control) {
-        #[cfg(target_os = "macos")]
-        if let Some(reporting) = reporting {
-            reporting.pre_admission_complete();
-        }
-        let code = match error {
-            FailedItemsSplitRevalidationError::Changed => {
-                return emit_jobs_error(
-                    HistoryError::UnsupportedFailedItems,
-                    machine_requested,
-                    stdout,
+    let revalidated_split_qualifications =
+        match revalidate_failed_items_split_inputs(&intent, engine, &resolution_control) {
+            Ok(qualifications) => qualifications,
+            Err(error) => {
+                #[cfg(target_os = "macos")]
+                if let Some(reporting) = reporting {
+                    reporting.pre_admission_complete();
+                }
+                let code = match error {
+                    FailedItemsSplitRevalidationError::Changed => {
+                        return emit_jobs_error(
+                            HistoryError::UnsupportedFailedItems,
+                            machine_requested,
+                            stdout,
+                            stderr,
+                        );
+                    }
+                    FailedItemsSplitRevalidationError::Resolver(code) => code,
+                };
+                let exit = input_resolution_exit_code(code);
+                return if machine_requested {
+                    emit_error(stdout, code.as_str(), exit)
+                } else if write_copy_record(
                     stderr,
-                );
+                    crate::localization::english::input_resolution_error(code),
+                ) {
+                    exit
+                } else {
+                    EXIT_INTERNAL
+                };
             }
-            FailedItemsSplitRevalidationError::Resolver(code) => code,
         };
-        let exit = input_resolution_exit_code(code);
-        return if machine_requested {
-            emit_error(stdout, code.as_str(), exit)
-        } else if write_copy_record(
-            stderr,
-            crate::localization::english::input_resolution_error(code),
-        ) {
-            exit
-        } else {
-            EXIT_INTERNAL
-        };
-    }
     let (conflict_policy, conflict_policy_provenance) = if options.replace {
         (
             ConflictPolicy::Replace,
@@ -5431,7 +5439,11 @@ fn execute_copy_batch_failed_items_retry(
                 stderr,
             );
         };
-        request = if let Some(qualification) = item.split_qualification.clone() {
+        let qualification = revalidated_split_qualifications
+            .iter()
+            .find(|(item_key, _)| item_key == &item.item_key)
+            .map(|(_, qualification)| qualification.clone());
+        request = if let Some(qualification) = qualification {
             request.with_keyed_qualified_split_input_unsupported(
                 item.item_key.clone(),
                 item.source.clone(),
@@ -5528,7 +5540,7 @@ fn revalidate_failed_items_split_inputs(
     intent: &BatchFailedItemsRetryIntent,
     engine: &Engine,
     control: &InputResolutionControl,
-) -> Result<(), FailedItemsSplitRevalidationError> {
+) -> Result<Vec<(String, SplitQualification)>, FailedItemsSplitRevalidationError> {
     let trust_store = LocalSplitTrustStore::from_environment();
     let capabilities = InputResolutionCapabilities::new()
         .with_split_trust_store(&trust_store)
@@ -5540,18 +5552,16 @@ fn revalidate_failed_item_split_selections(
     items: &[AdmissionItem],
     engine: &Engine,
     capabilities: InputResolutionCapabilities<'_>,
-) -> Result<(), FailedItemsSplitRevalidationError> {
+) -> Result<Vec<(String, SplitQualification)>, FailedItemsSplitRevalidationError> {
     let mut request = nscb::InputResolutionBatchRequest::new();
     let mut expected = Vec::new();
     for item in items {
-        let Some(qualification) = item.split_qualification.as_ref() else {
-            if item.split_manifest_sha256.is_some() {
+        let qualification = item.split_qualification.as_ref();
+        let Some(expected_manifest_sha256) = item.split_manifest_sha256 else {
+            if qualification.is_some() {
                 return Err(FailedItemsSplitRevalidationError::Changed);
             }
             continue;
-        };
-        let Some(expected_manifest_sha256) = item.split_manifest_sha256 else {
-            return Err(FailedItemsSplitRevalidationError::Changed);
         };
         let Some(base_directory) = item
             .provenance
@@ -5581,10 +5591,15 @@ fn revalidate_failed_item_split_selections(
             )
         })?;
         request = request.with_path(base_directory, item.source.clone());
-        expected.push((expected_source, qualification, expected_manifest_sha256));
+        expected.push((
+            item.item_key.clone(),
+            expected_source,
+            qualification,
+            expected_manifest_sha256,
+        ));
     }
     if expected.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let resolved = engine
@@ -5593,7 +5608,8 @@ fn revalidate_failed_item_split_selections(
     if resolved.entries.len() != expected.len() {
         return Err(FailedItemsSplitRevalidationError::Changed);
     }
-    for ((expected_source, qualification, expected_manifest_sha256), entry) in
+    let mut revalidated = Vec::with_capacity(expected.len());
+    for ((item_key, expected_source, qualification, expected_manifest_sha256), entry) in
         expected.into_iter().zip(resolved.entries)
     {
         let current = match entry {
@@ -5609,14 +5625,19 @@ fn revalidate_failed_item_split_selections(
                     nscb::InputResolutionErrorCode::InputUnavailable,
                 )
             })?;
+        let Some(current_qualification) = current.qualification.as_ref() else {
+            return Err(FailedItemsSplitRevalidationError::Changed);
+        };
         if current_source != expected_source
-            || current.qualification.as_ref() != Some(qualification)
+            || qualification
+                .is_some_and(|expected| current.qualification.as_ref() != Some(expected))
             || current.split_manifest_sha256() != Some(&expected_manifest_sha256)
         {
             return Err(FailedItemsSplitRevalidationError::Changed);
         }
+        revalidated.push((item_key, current_qualification.clone()));
     }
-    Ok(())
+    Ok(revalidated)
 }
 
 #[derive(Clone, Debug)]
@@ -6711,18 +6732,20 @@ fn anchored_retry_path(invocation_cwd: &Path, path: &Path) -> PathBuf {
 
 fn copy_plan_paths_are_json_representable(plan: &OperationPlan) -> bool {
     let snapshot = plan.snapshot();
-    paths_are_json_representable(
-        std::iter::once(snapshot.source().path())
-            .chain(std::iter::once(snapshot.destination()))
-            .chain(std::iter::once(snapshot.workspace()))
-            .chain(std::iter::once(snapshot.destination_lock_path()))
-            .chain(
-                snapshot
-                    .planned_artifacts()
-                    .iter()
-                    .map(|artifact| artifact.path()),
-            ),
-    )
+    let publication = snapshot.publication();
+    paths_are_json_representable(std::iter::once(snapshot.source().path()).chain(
+        publication.into_iter().flat_map(|publication| {
+            std::iter::once(publication.destination())
+                .chain(std::iter::once(publication.workspace()))
+                .chain(std::iter::once(publication.destination_lock_path()))
+                .chain(
+                    publication
+                        .planned_artifacts()
+                        .iter()
+                        .map(|artifact| artifact.path()),
+                )
+        }),
+    ))
 }
 
 fn paths_are_json_representable<'a>(paths: impl IntoIterator<Item = &'a Path>) -> bool {
@@ -8118,6 +8141,8 @@ fn execute_copy_job(
 
     let output_failed = if mode.json {
         !write_last_job_completion(&session, stdout, job_id.as_deref(), history_error)
+    } else if history_error.is_some() {
+        false
     } else {
         !write_human_copy_result(&result, stdout, stderr)
     };
@@ -9697,7 +9722,10 @@ mod copy_cli_tests {
             .expect("host-default workspace falls back across volumes");
 
         assert_eq!(
-            plan.snapshot().staging_strategy(),
+            plan.snapshot()
+                .publication()
+                .expect("copy-through plan publishes")
+                .staging_strategy(),
             nscb::StagingStrategy::DestinationLocalFallback
         );
     }

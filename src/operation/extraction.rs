@@ -236,7 +236,8 @@ pub(super) fn plan(
 ) -> Result<OperationPlan, super::OperationError> {
     use super::{
         ConflictPolicy, DestinationBaseline, OperationArtifactRole, OperationKind,
-        OperationPlanSnapshot, PlannedArtifact, PlannedEffect, PlannedSource, StagingStrategy,
+        OperationPlanSnapshot, OperationPublicationSnapshot, PlannedArtifact, PlannedEffect,
+        PlannedSource, StagingStrategy,
     };
     use crate::extraction::resolve_extraction;
     use crate::provider::keys::{MAX_KEY_FILE_BYTES, read_header_key};
@@ -708,14 +709,36 @@ pub(super) fn plan(
         content_groups: Vec::new(),
         extraction_manifest: Some(manifest.clone()),
         extraction_container: manifest_container.clone(),
-        output_paths,
-        destination: destination.path.clone(),
-        workspace: workspace.path.clone(),
-        staging_strategy,
-        staging_parent_identity: destination_identity.fingerprint(),
-        destination_lock_path,
-        conflict_policy: ConflictPolicy::Fail,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths,
+            destination: destination.path.clone(),
+            workspace: workspace.path.clone(),
+            staging_strategy,
+            staging_parent_identity: destination_identity.fingerprint(),
+            destination_lock_path: destination_lock_path.clone(),
+            conflict_policy: ConflictPolicy::Fail,
+            destination_baseline: destination_state,
+            planned_artifacts: vec![
+                PlannedArtifact {
+                    role: OperationArtifactRole::PrivateStagingDirectory,
+                    path: stage_path.clone(),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+                PlannedArtifact {
+                    role: OperationArtifactRole::StagedOutput,
+                    path: stage_path.join(destination_name),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+                PlannedArtifact {
+                    role: OperationArtifactRole::PublishedDestination,
+                    path: destination.path.clone(),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+            ],
+        }),
         required_providers: Vec::new(),
         required_keys: if matches!(&profile, ExtractionProfile::NspProgram(_)) {
             vec![
@@ -731,26 +754,6 @@ pub(super) fn plan(
             PlannedEffect::CreatePrivateStagingDirectory,
             PlannedEffect::CreateStagingFile,
             PlannedEffect::CreateDestination,
-        ],
-        planned_artifacts: vec![
-            PlannedArtifact {
-                role: OperationArtifactRole::PrivateStagingDirectory,
-                path: stage_path.clone(),
-                expected_length: None,
-                expected_sha256: None,
-            },
-            PlannedArtifact {
-                role: OperationArtifactRole::StagedOutput,
-                path: stage_path.join(destination_name),
-                expected_length: None,
-                expected_sha256: None,
-            },
-            PlannedArtifact {
-                role: OperationArtifactRole::PublishedDestination,
-                path: destination.path.clone(),
-                expected_length: None,
-                expected_sha256: None,
-            },
         ],
     };
 
@@ -809,6 +812,7 @@ pub(super) fn plan(
         workspace,
         destination,
         destination_baseline: None,
+        destination_lock_path,
         already_up_to_date: false,
         skipped: false,
         stage_directory_name: Some(stage_directory_name),
@@ -1442,7 +1446,6 @@ pub(super) fn execute_unix(
     ensure_destination_absent(&destination_directory, &plan.destination.name)?;
 
     let lock_name = plan
-        .snapshot
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?

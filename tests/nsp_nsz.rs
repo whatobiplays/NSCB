@@ -275,8 +275,9 @@ fn compresses_and_reconstructs_the_exact_nsp_with_content_selected_program() {
     let files = write_files(directory.path(), &fixture, "roundtrip");
     let plan = compress_plan(&files, ConflictPolicy::Fail);
     let snapshot = plan.snapshot();
+    let publication = snapshot.publication().expect("compression publishes");
     assert_eq!(snapshot.operation_kind(), OperationKind::NspToNsz);
-    let staged_output = snapshot
+    let staged_output = publication
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::StagedOutput)
@@ -398,6 +399,8 @@ fn compresses_and_reconstructs_the_exact_nsp_with_content_selected_program() {
     );
     let staged_output = plan
         .snapshot()
+        .publication()
+        .expect("decompression publishes")
         .planned_artifacts()
         .iter()
         .find(|artifact| artifact.role() == OperationArtifactRole::StagedOutput)
