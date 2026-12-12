@@ -1,7 +1,9 @@
 {
   "list_empty": "No historical Jobs.",
   "list_row": "{job_id}  {state}  {admitted_at}  {failure}",
-  "show": "Job: {job_id}\nState: {state}\nAdmitted: {admitted_at}\nTerminal: {terminal_at}\nSource: {source}\nDestination: {destination}\nWorkspace: {workspace}",
+  "show": "Job: {job_id}\nState: {state}\nAdmitted: {admitted_at}\nTerminal: {terminal_at}\nSource: {source}",
+  "destination_row": "Destination: {destination}",
+  "workspace_row": "Workspace: {workspace}",
   "show_item": "Item: {item_key} {state} {source} -> {destination}",
   "terminal_not_recorded": "Not yet terminal",
   "independent_batch_source": "Independent batch (item sources below)",

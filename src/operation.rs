@@ -1729,6 +1729,7 @@ pub enum PlannedEffect {
 
 /// A public, read-only view of the decisions captured by an operation plan.
 ///
+/// Publication details appear only when the plan can create output.
 /// This snapshot is serializable for inspection, but it cannot be deserialized
 /// into an executable plan. Execution accepts only the in-memory plan returned
 /// by an `Engine` planning method.
@@ -1751,6 +1752,19 @@ pub struct OperationPlanSnapshot {
     /// Verified identity of the package containing an extracted NSP Program.
     #[serde(skip_serializing_if = "Option::is_none")]
     extraction_container: Option<crate::extraction::ExtractionManifestContainer>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    publication: Option<OperationPublicationSnapshot>,
+    required_providers: Vec<String>,
+    required_keys: Vec<String>,
+    effects: Vec<PlannedEffect>,
+}
+
+/// The read-only publication details captured by a publishing plan.
+///
+/// The Engine keeps execution authority separately. This type contains no
+/// standalone-history selection or provenance data.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct OperationPublicationSnapshot {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     output_paths: Vec<PathBuf>,
     destination: PathBuf,
@@ -1760,9 +1774,6 @@ pub struct OperationPlanSnapshot {
     destination_lock_path: PathBuf,
     conflict_policy: ConflictPolicy,
     destination_baseline: DestinationBaseline,
-    required_providers: Vec<String>,
-    required_keys: Vec<String>,
-    effects: Vec<PlannedEffect>,
     planned_artifacts: Vec<PlannedArtifact>,
 }
 
@@ -1811,7 +1822,29 @@ impl OperationPlanSnapshot {
         self.extraction_manifest.as_ref()
     }
 
-    /// Returns the output package paths planned for the operation.
+    /// Returns publication details when the plan can create an output.
+    pub const fn publication(&self) -> Option<&OperationPublicationSnapshot> {
+        self.publication.as_ref()
+    }
+
+    /// Returns required managed providers; copy-through requires none.
+    pub fn required_providers(&self) -> &[String] {
+        &self.required_providers
+    }
+
+    /// Returns required key resources; copy-through requires none.
+    pub fn required_keys(&self) -> &[String] {
+        &self.required_keys
+    }
+
+    /// Returns the filesystem effects execution may perform.
+    pub fn effects(&self) -> &[PlannedEffect] {
+        &self.effects
+    }
+}
+
+impl OperationPublicationSnapshot {
+    /// Returns the output package paths planned for publication.
     pub fn output_paths(&self) -> &[PathBuf] {
         &self.output_paths
     }
@@ -1851,21 +1884,6 @@ impl OperationPlanSnapshot {
         &self.destination_baseline
     }
 
-    /// Returns required managed providers; copy-through requires none.
-    pub fn required_providers(&self) -> &[String] {
-        &self.required_providers
-    }
-
-    /// Returns required key resources; copy-through requires none.
-    pub fn required_keys(&self) -> &[String] {
-        &self.required_keys
-    }
-
-    /// Returns the filesystem effects execution may perform.
-    pub fn effects(&self) -> &[PlannedEffect] {
-        &self.effects
-    }
-
     /// Returns every staging, recovery, or workspace path execution may create.
     pub fn planned_artifacts(&self) -> &[PlannedArtifact] {
         &self.planned_artifacts
@@ -1888,6 +1906,8 @@ pub struct OperationPlan {
     destination: ResolvedFile,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     destination_baseline: Option<FileEvidence>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    destination_lock_path: PathBuf,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     already_up_to_date: bool,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1920,6 +1940,190 @@ impl OperationPlan {
     /// Returns the inspection-only view associated with this plan.
     pub const fn snapshot(&self) -> &OperationPlanSnapshot {
         &self.snapshot
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publication_snapshot(&self) -> &OperationPublicationSnapshot {
+        self.snapshot
+            .publication()
+            .expect("publishing plan has publication details")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publication_snapshot_mut(&mut self) -> &mut OperationPublicationSnapshot {
+        self.snapshot
+            .publication
+            .as_mut()
+            .expect("publishing plan has publication details")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn push_planned_publication_artifact(&mut self, artifact: PlannedArtifact) {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .push(artifact);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn try_reserve_planned_publication_artifacts(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .try_reserve(additional)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn planned_publication_artifacts_mut(&mut self) -> &mut [PlannedArtifact] {
+        &mut self.publication_snapshot_mut().planned_artifacts
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_planned_publication_artifacts(
+        &mut self,
+        artifacts: impl IntoIterator<Item = PlannedArtifact>,
+    ) {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .extend(artifacts);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_publication_output_paths(&mut self, paths: Vec<PathBuf>) {
+        self.publication_snapshot_mut().output_paths = paths;
+    }
+}
+
+#[cfg(test)]
+mod no_publication_plan_tests {
+    use super::*;
+
+    struct NoPublicationPlanFixture {
+        snapshot: OperationPlanSnapshot,
+    }
+
+    fn plan_no_publication_fixture() -> NoPublicationPlanFixture {
+        let digest = Sha256Digest::from_bytes([0; 32]);
+        NoPublicationPlanFixture {
+            snapshot: OperationPlanSnapshot {
+                kind: "operation_plan",
+                operation_kind: OperationKind::CopyThrough,
+                nscb_version: env!("CARGO_PKG_VERSION"),
+                source: PlannedSource {
+                    path: PathBuf::from("fixture-source.nsp"),
+                    identity: digest,
+                    size: 0,
+                    sha256: digest,
+                },
+                sources: Vec::new(),
+                qualification_key: None,
+                content_groups: Vec::new(),
+                extraction_manifest: None,
+                extraction_container: None,
+                publication: None,
+                required_providers: Vec::new(),
+                required_keys: Vec::new(),
+                effects: vec![PlannedEffect::ReadSource],
+            },
+        }
+    }
+
+    fn execute_no_publication_fixture(
+        plan: NoPublicationPlanFixture,
+        session: &OperationSession,
+        cancellation: Option<&CancellationHandle>,
+    ) -> OperationResult {
+        if plan.snapshot.publication().is_some() {
+            return failed_result(
+                vec![OperationMilestone::Planned],
+                OperationFailureCode::StalePlan,
+                false,
+            );
+        }
+
+        let mut admission = match session.admit_with_cancellation(cancellation, None) {
+            Ok(admission) => admission,
+            Err(code) => {
+                return failed_result(vec![OperationMilestone::Planned], code, false);
+            }
+        };
+        let mut milestones = vec![OperationMilestone::Planned, OperationMilestone::Executing];
+        session.record_milestone(OperationMilestone::Executing);
+        let result = match session.cancellation_requested() {
+            Ok(true) => failed_result(milestones, OperationFailureCode::Cancelled, false),
+            Ok(false) => OperationResult {
+                state: JobState::Succeeded,
+                outcome: None,
+                failure: None,
+                cleanup_warning: None,
+                milestones: std::mem::take(&mut milestones),
+                cleanup_artifact_retained: false,
+                retained_storage_unknown: false,
+                retained_storage_bytes: None,
+                artifacts: Vec::new(),
+                split_output: None,
+                split_receipt_commit: None,
+                split_publication_state: None,
+                split_receipt_attribution: None,
+                split_archive_attribute_status: None,
+            }
+            .with_retained_storage_summary(),
+            Err(code) => failed_result(milestones, code, false),
+        };
+        admission.finish(&result);
+        result
+    }
+
+    #[test]
+    fn no_publication_fixture_completes_session_without_publication_outcome() {
+        let plan = plan_no_publication_fixture();
+        assert!(plan.snapshot.publication().is_none());
+        let snapshot = serde_json::to_value(&plan.snapshot).unwrap();
+        for field in [
+            "destination",
+            "destination_selection",
+            "workspace",
+            "workspace_selection",
+            "conflict_policy",
+            "conflict_policy_provenance",
+            "destination_lock_path",
+            "planned_artifacts",
+        ] {
+            assert!(
+                snapshot.get(field).is_none(),
+                "unexpected {field}: {snapshot}"
+            );
+        }
+        let session = OperationSession::new();
+        let result = execute_no_publication_fixture(plan, &session, None);
+
+        assert_eq!(result.state(), JobState::Succeeded);
+        assert_eq!(result.outcome(), None);
+        assert!(result.artifacts().is_empty());
+        assert!(!session.is_busy());
+        assert_eq!(session.last_result().unwrap(), Some(result.clone()));
+        let completion = session.last_completion().unwrap().unwrap();
+        assert_eq!(completion.result, result);
+        assert_eq!(completion.result.outcome(), None);
+    }
+
+    #[test]
+    fn no_publication_fixture_honors_cancellation_without_publication_outcome() {
+        let plan = plan_no_publication_fixture();
+        let session = OperationSession::new();
+        let cancellation = CancellationHandle::new();
+        cancellation.cancel();
+        let result = execute_no_publication_fixture(plan, &session, Some(&cancellation));
+
+        assert_eq!(result.state(), JobState::Cancelled);
+        assert_eq!(result.outcome(), None);
+        assert_eq!(
+            result.failure().map(OperationFailure::code),
+            Some(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(session.last_result().unwrap(), Some(result.clone()));
+        assert_eq!(session.last_completion().unwrap().unwrap().result, result);
     }
 }
 
@@ -3269,7 +3473,7 @@ fn plan_nsp_nsz_unix(
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, known_output_length)?;
     if plan.source_baseline != source_baseline
         || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.destination_lock_path == key_file.path
         || plan
             .destination_baseline
             .as_ref()
@@ -3292,7 +3496,7 @@ fn plan_nsp_nsz_unix(
         crate::nsp_nsz::NspNszDirection::NszToNsp => &["program-nca.spool"],
     };
     for name in spool_names {
-        plan.snapshot.planned_artifacts.push(PlannedArtifact {
+        plan.push_planned_publication_artifact(PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
             path: stage_directory_path.join(name),
             expected_length: None,
@@ -3548,7 +3752,7 @@ fn plan_xci_to_xcz_unix(
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, None)?;
     if plan.source_baseline != source_baseline
         || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.destination_lock_path == key_file.path
         || plan
             .destination_baseline
             .as_ref()
@@ -3561,7 +3765,7 @@ fn plan_xci_to_xcz_unix(
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
     let stage_directory_path = plan.workspace.path.join(stage_directory_name);
-    plan.snapshot.planned_artifacts.extend([
+    plan.extend_planned_publication_artifacts([
         PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
             path: stage_directory_path.join("program-ncz.spool"),
@@ -3816,7 +4020,7 @@ fn plan_xcz_to_xci_unix(
         plan_copy_through_unix_for_output(copy_request, Some((output.length, output.sha256)))?;
     if plan.source_baseline != source_baseline
         || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.destination_lock_path == key_file.path
         || plan
             .destination_baseline
             .as_ref()
@@ -3846,7 +4050,7 @@ fn plan_xcz_to_xci_unix(
         .path
         .join(stage_directory_name)
         .join("program-nca.spool");
-    plan.snapshot.planned_artifacts.push(PlannedArtifact {
+    plan.push_planned_publication_artifact(PlannedArtifact {
         role: OperationArtifactRole::PrivateMemberSpool,
         path: spool_path,
         expected_length: Some(package.program_nca_size),
@@ -3976,7 +4180,7 @@ fn plan_xci_to_nsp_unix(
         return Err(OperationError::new(OperationFailureCode::SourceChanged));
     }
     if plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.destination_lock_path == key_file.path
         || plan
             .destination_baseline
             .as_ref()
@@ -5430,18 +5634,20 @@ fn plan_multi_content_build_unix(
         content_groups: snapshot_content_groups(&source),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths: vec![destination.path.clone()],
-        destination: destination.path.clone(),
-        workspace: environment.workspace.path.clone(),
-        staging_strategy: environment.staging_strategy,
-        staging_parent_identity: environment.workspace_identity.fingerprint(),
-        destination_lock_path: environment.destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths: vec![destination.path.clone()],
+            destination: destination.path.clone(),
+            workspace: environment.workspace.path.clone(),
+            staging_strategy: environment.staging_strategy,
+            staging_parent_identity: environment.workspace_identity.fingerprint(),
+            destination_lock_path: environment.destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
     Ok(OperationPlan {
         snapshot,
@@ -5450,6 +5656,7 @@ fn plan_multi_content_build_unix(
         workspace: environment.workspace,
         destination,
         destination_baseline,
+        destination_lock_path: environment.destination_lock_path,
         already_up_to_date,
         skipped,
         stage_directory_name,
@@ -5661,18 +5868,20 @@ fn plan_multi_content_split_unix(
         content_groups: snapshot_content_groups(&source),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths,
-        destination: destination.path.clone(),
-        workspace: environment.workspace.path.clone(),
-        staging_strategy: environment.staging_strategy,
-        staging_parent_identity: environment.workspace_identity.fingerprint(),
-        destination_lock_path: environment.destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths,
+            destination: destination.path.clone(),
+            workspace: environment.workspace.path.clone(),
+            staging_strategy: environment.staging_strategy,
+            staging_parent_identity: environment.workspace_identity.fingerprint(),
+            destination_lock_path: environment.destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
     Ok(OperationPlan {
         snapshot,
@@ -5681,6 +5890,7 @@ fn plan_multi_content_split_unix(
         workspace: environment.workspace,
         destination,
         destination_baseline: None,
+        destination_lock_path: environment.destination_lock_path,
         already_up_to_date,
         skipped,
         stage_directory_name,
@@ -6016,18 +6226,20 @@ fn plan_copy_through_unix_for_output_inner(
         content_groups: Vec::new(),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths: Vec::new(),
-        destination: destination.path.clone(),
-        workspace: workspace.path.clone(),
-        staging_strategy,
-        staging_parent_identity: workspace_identity.fingerprint(),
-        destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths: Vec::new(),
+            destination: destination.path.clone(),
+            workspace: workspace.path.clone(),
+            staging_strategy,
+            staging_parent_identity: workspace_identity.fingerprint(),
+            destination_lock_path: destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
 
     Ok(OperationPlan {
@@ -6037,6 +6249,7 @@ fn plan_copy_through_unix_for_output_inner(
         workspace,
         destination,
         destination_baseline,
+        destination_lock_path,
         already_up_to_date,
         skipped,
         stage_directory_name,
@@ -7413,7 +7626,8 @@ fn check_storage_capacity(
     workspace_directory: &File,
     plan: &OperationPlan,
 ) -> Result<(), OperationFailureCode> {
-    let backup_length = if plan.snapshot.conflict_policy == ConflictPolicy::Replace {
+    let backup_length = if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace
+    {
         plan.destination_baseline
             .as_ref()
             .map(|baseline| baseline.snapshot.len)
@@ -9400,7 +9614,7 @@ where
     require_directory_writable(&workspace_directory)?;
     let mut workspace_runtime_identity = plan.workspace.identity;
     let replacing_existing_destination = plan.destination_baseline.is_some()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Replace;
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
     let mut source_file = open_file_at(&source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceUnavailable)?;
     verify_file_evidence(&mut source_file, &plan.source_baseline)
@@ -9462,7 +9676,7 @@ where
     ensure_destination_baseline(plan, &destination_directory)?;
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Fail
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
         && plan.destination_baseline.is_some()
         && !plan.already_up_to_date
     {
@@ -9479,7 +9693,6 @@ where
         return Ok(OperationOutcome::Skipped);
     }
     let lock_name = plan
-        .snapshot
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
@@ -9515,7 +9728,7 @@ where
     verify_conversion_key_identity(plan)?;
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Fail
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
         && plan.destination_baseline.is_some()
         && !plan.already_up_to_date
     {
@@ -10057,7 +10270,7 @@ where
             }
             return Ok(OperationOutcome::AlreadyUpToDate);
         }
-        match plan.snapshot.conflict_policy {
+        match plan.publication_snapshot().conflict_policy() {
             ConflictPolicy::Fail => return Err(OperationFailureCode::DestinationConflict),
             ConflictPolicy::Skip => {
                 verify_destination_entry(
@@ -10305,7 +10518,6 @@ fn execute_multi_content_split_unix(
     ensure_multi_content_directory_baseline(plan, &destination_directory)?;
 
     let lock_name = plan
-        .snapshot
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
@@ -10350,7 +10562,7 @@ fn execute_multi_content_split_unix(
     })?;
     ensure_multi_content_directory_baseline(plan, &destination_directory)?;
 
-    if plan.snapshot.conflict_policy == ConflictPolicy::Fail
+    if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
         && destination_baseline.is_some()
         && !plan.already_up_to_date
     {
@@ -10577,8 +10789,8 @@ fn execute_multi_content_split_unix(
     {
         return Err(OperationFailureCode::Cancelled);
     }
-    let replacing =
-        destination_baseline.is_some() && plan.snapshot.conflict_policy == ConflictPolicy::Replace;
+    let replacing = destination_baseline.is_some()
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
     if replacing {
         qualify_rename_swap(&destination_directory)?;
     }
@@ -15227,7 +15439,7 @@ pub(crate) fn execute_copy_batch_with_checkpoint_and_cancellation(
             }
         };
         let source = operation.snapshot().source().path().to_path_buf();
-        let destination = operation.snapshot().destination().to_path_buf();
+        let destination = operation.publication_snapshot().destination().to_path_buf();
         let item_bytes = operation.snapshot().source().size();
         session.start_item(&item.item_key, item_bytes);
         let operation_session =
@@ -16558,7 +16770,10 @@ mod tests {
     fn assert_destination_lock_released_with_inherited_reference(retarget: bool) {
         let (root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let marker = plan.snapshot().destination_lock_path().to_path_buf();
+        let marker = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = root.path().join("displaced-destination-marker");
         let mut holder = None;
         let result = execute_with_producer_and_checkpoint(
@@ -17621,7 +17836,10 @@ mod tests {
     fn cancellation_while_waiting_for_destination_lock_is_reported() {
         let (_root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let held_lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -17671,7 +17889,10 @@ mod tests {
     fn replaced_lock_marker_is_rejected_after_lock_acquisition() {
         let (_root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = workspace.join("displaced-lock-marker");
         let mut replaced = false;
 
@@ -17713,7 +17934,10 @@ mod tests {
                 .with_conflict_policy(ConflictPolicy::Replace),
         )
         .expect("plan replacement");
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = workspace.join("displaced-final-lock-marker");
         let mut retargeted = false;
 
@@ -18072,7 +18296,10 @@ mod tests {
         let (root, source, destination, workspace) = fixture();
         let first_plan = plan(&source, &destination, &workspace);
         let second_plan = plan(&source, &destination, &workspace);
-        let marker_path = first_plan.snapshot().destination_lock_path().to_path_buf();
+        let marker_path = first_plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced_marker_path = root.path().join("displaced-lock-marker");
         let first_session = OperationSession::new();
         let second_session = OperationSession::new();
@@ -20821,8 +21048,8 @@ mod tests {
         )
         .expect("plan second alias operation");
         assert_eq!(
-            plan_a.snapshot().destination_lock_path(),
-            plan_b.snapshot().destination_lock_path(),
+            plan_a.publication_snapshot().destination_lock_path(),
+            plan_b.publication_snapshot().destination_lock_path(),
             "one filesystem parent must use one destination coordination lock"
         );
 
@@ -22320,7 +22547,7 @@ mod copy_batch_session_tests {
             .operation
             .as_ref()
             .unwrap()
-            .snapshot()
+            .publication_snapshot()
             .destination_lock_path()
             .to_path_buf();
         let held_lock = fs::OpenOptions::new()

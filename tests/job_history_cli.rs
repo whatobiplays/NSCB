@@ -144,6 +144,38 @@ fn history_database(root: &TempDir) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
+fn assert_private_image_hashes_redacted(value: &Value) {
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                assert_private_image_hashes_redacted(value);
+            }
+        }
+        Value::Object(object) => {
+            let is_operation_artifact = object.contains_key("artifact_id")
+                && object.contains_key("role")
+                && object.contains_key("path")
+                && object.contains_key("retained");
+            if is_operation_artifact {
+                assert!(!object.contains_key("sha256"), "{value}");
+                assert!(!object.contains_key("recorded_sha256"), "{value}");
+            }
+            let is_local_split_qualification = object.get("kind").and_then(Value::as_str)
+                == Some("local_split_receipt")
+                && object.contains_key("manifest_schema_version")
+                && object.contains_key("original_size_bytes");
+            if is_local_split_qualification {
+                assert!(!object.contains_key("original_sha256"), "{value}");
+            }
+            for value in object.values() {
+                assert_private_image_hashes_redacted(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn copy_json(root: &TempDir, source: &Path, destination: &Path, workspace: &Path) -> Value {
     let output = command(root)
         .arg("copy")
@@ -184,6 +216,7 @@ fn copy_batch_executes_independent_items_in_order_with_one_authoritative_result(
 
     assert_eq!(completed.status.code(), Some(0), "{completed:?}");
     let document: Value = serde_json::from_slice(&completed.stdout).unwrap();
+    let job_id = document["job_id"].as_str().unwrap();
     assert_eq!(document["kind"], "job.result");
     assert_eq!(document["result"]["state"], "succeeded");
     assert_eq!(document["result"]["items"].as_array().unwrap().len(), 2);
@@ -197,6 +230,47 @@ fn copy_batch_executes_independent_items_in_order_with_one_authoritative_result(
     );
     assert_eq!(document["result"]["items"][0]["state"], "succeeded");
     assert_eq!(document["result"]["items"][1]["state"], "succeeded");
+
+    let connection = Connection::open(history_database(&root)).unwrap();
+    for (label, query) in [
+        (
+            "job item evidence",
+            "SELECT evidence_json FROM job_items WHERE job_id = ?1",
+        ),
+        (
+            "job item provenance",
+            "SELECT provenance_json FROM job_items WHERE job_id = ?1",
+        ),
+        (
+            "batch checkpoints",
+            "SELECT evidence_json FROM batch_item_checkpoints WHERE job_id = ?1",
+        ),
+        (
+            "artifacts",
+            "SELECT evidence_json FROM job_artifacts WHERE job_id = ?1",
+        ),
+        (
+            "batch intent",
+            "SELECT intent_json FROM batch_intents WHERE job_id = ?1",
+        ),
+        (
+            "batch source intent",
+            "SELECT intent_json FROM batch_source_intents WHERE job_id = ?1",
+        ),
+    ] {
+        let mut statement = connection.prepare(query).unwrap();
+        let rows = statement
+            .query_map([job_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!rows.is_empty(), "missing {label}");
+        for row in rows {
+            let value: Value = serde_json::from_str(&row).unwrap();
+            assert_private_image_hashes_redacted(&value);
+        }
+    }
+
     assert_eq!(
         fs::read(output.join("first.bin")).unwrap(),
         fs::read(&first).unwrap()
@@ -965,18 +1039,8 @@ fn running_transition_failure_prevents_filesystem_mutation() {
         .unwrap();
     assert_eq!(initialized.status.code(), Some(0), "{initialized:?}");
 
-    let connection = Connection::open(history_database(&root)).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_running_transition
-             BEFORE UPDATE OF state ON jobs
-             WHEN OLD.state = 'admitted' AND NEW.state = 'running'
-             BEGIN SELECT RAISE(ABORT, 'injected running transition failure'); END;",
-        )
-        .unwrap();
-    drop(connection);
-
     let output = command(&root)
+        .env("NSCB_TEST_HISTORY_FAILURE", "running_transition")
         .arg("copy")
         .arg(&source)
         .arg(&destination)
@@ -1013,18 +1077,8 @@ fn completion_write_failure_is_reported_and_remains_recoverable() {
         .unwrap();
     assert_eq!(initialized.status.code(), Some(0), "{initialized:?}");
 
-    let connection = Connection::open(history_database(&root)).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_terminal_completion
-             BEFORE UPDATE OF state ON jobs
-             WHEN NEW.state IN ('succeeded', 'failed', 'cancelled')
-             BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
-        )
-        .unwrap();
-    drop(connection);
-
     let output = command(&root)
+        .env("NSCB_TEST_HISTORY_FAILURE", "terminal_completion")
         .arg("copy")
         .arg(&source)
         .arg(&destination)
@@ -1055,6 +1109,57 @@ fn completion_write_failure_is_reported_and_remains_recoverable() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn human_copy_completion_failure_suppresses_success_and_reconciles_interruption() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, destination, workspace) = write_source(&root);
+    let initialized = command(&root)
+        .args(["jobs", "list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(initialized.status.code(), Some(0), "{initialized:?}");
+
+    let output = command(&root)
+        .env("NSCB_TEST_HISTORY_FAILURE", "terminal_completion")
+        .arg("copy")
+        .arg(&source)
+        .arg(&destination)
+        .arg("--workspace")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "NSCB could not record the final Job result. Inspect the operation output before retrying.\n"
+    );
+    assert_eq!(fs::read(&destination).unwrap(), fs::read(&source).unwrap());
+
+    let listed = command(&root)
+        .args(["jobs", "list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let job_id = listed["result"]["jobs"][0]["job_id"]
+        .as_str()
+        .expect("interrupted Job remains inspectable");
+
+    let shown = command(&root)
+        .args(["jobs", "show", job_id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(shown.status.code(), Some(0), "{shown:?}");
+    let shown: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let job = &shown["result"]["job"];
+    assert_eq!(job["state"], "interrupted");
+    assert_eq!(job["publication_state"], "unknown");
+    assert_eq!(fs::read(&destination).unwrap(), fs::read(&source).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn human_batch_completion_failure_does_not_report_success() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("batch-source.bin");
@@ -1068,18 +1173,8 @@ fn human_batch_completion_failure_does_not_report_success() {
         .output()
         .unwrap();
     assert_eq!(initialized.status.code(), Some(0), "{initialized:?}");
-    let connection = Connection::open(history_database(&root)).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_terminal_completion
-             BEFORE UPDATE OF state ON jobs
-             WHEN NEW.state IN ('succeeded', 'failed', 'cancelled')
-             BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
-        )
-        .unwrap();
-    drop(connection);
-
     let completed = command(&root)
+        .env("NSCB_TEST_HISTORY_FAILURE", "terminal_completion")
         .args(["copy-batch", "--output-dir"])
         .arg(&output)
         .arg("--workspace")
@@ -1111,18 +1206,8 @@ fn jsonl_completion_write_failure_has_one_terminal_record_and_uncertain_history(
         .unwrap();
     assert_eq!(initialized.status.code(), Some(0), "{initialized:?}");
 
-    let connection = Connection::open(history_database(&root)).unwrap();
-    connection
-        .execute_batch(
-            "CREATE TRIGGER reject_terminal_completion
-             BEFORE UPDATE OF state ON jobs
-             WHEN NEW.state IN ('succeeded', 'failed', 'cancelled')
-             BEGIN SELECT RAISE(ABORT, 'injected completion failure'); END;",
-        )
-        .unwrap();
-    drop(connection);
-
     let output = command(&root)
+        .env("NSCB_TEST_HISTORY_FAILURE", "terminal_completion")
         .arg("copy")
         .arg(&source)
         .arg(&destination)

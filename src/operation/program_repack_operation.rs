@@ -315,24 +315,22 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
     {
         return Err(super::OperationError::new(OperationFailureCode::UnsafePath));
     }
-    let lock_name = plan
-        .snapshot
-        .destination_lock_path
+    let destination_lock_path = plan.destination_lock_path.clone();
+    let lock_name = destination_lock_path
         .file_name()
         .ok_or_else(|| super::OperationError::new(OperationFailureCode::UnsafePath))?;
     let payload_lock_conflict = repack.payloads.iter().any(|payload| {
         let Some((parent, name)) = payload.bundle_relative_path.rsplit_once('/') else {
             return false;
         };
-        repack.bundle.path.join(&payload.bundle_relative_path)
-            == plan.snapshot.destination_lock_path
+        repack.bundle.path.join(&payload.bundle_relative_path) == destination_lock_path
             || (repack.bundle.path.join(parent) == plan.destination.parent
                 && OsStr::new(name) == lock_name)
     });
     if std::iter::once(&repack.manifest_file)
         .chain(std::iter::once(&repack.key_file))
         .any(|file| {
-            file.path == plan.snapshot.destination_lock_path
+            file.path == destination_lock_path
                 || (file.parent == plan.destination.parent && file.name == lock_name)
         })
         || payload_lock_conflict
@@ -342,11 +340,9 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
     if let Some(staging_name) = plan.stage_directory_name.as_ref() {
         let staging_directory_path = plan.workspace.path.join(staging_name);
         let spool_path = staging_directory_path.join(INTERMEDIATE_NCA_NAME);
-        plan.snapshot
-            .planned_artifacts
-            .try_reserve(1)
+        plan.try_reserve_planned_publication_artifacts(1)
             .map_err(|_| super::OperationError::new(OperationFailureCode::ResourceLimitExceeded))?;
-        plan.snapshot.planned_artifacts.push(PlannedArtifact {
+        plan.push_planned_publication_artifact(PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
             path: spool_path,
             expected_length: Some(nca_length),
@@ -355,15 +351,14 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
         repack.staging_directory_path = Some(staging_directory_path);
     }
     plan.snapshot.operation_kind = OperationKind::Repack;
-    plan.snapshot.output_paths = vec![plan.destination.path.clone()];
+    plan.set_publication_output_paths(vec![plan.destination.path.clone()]);
     plan.snapshot.qualification_key = Some(PlannedQualificationKey {
         path: repack.key_file.path.clone(),
         identity: repack.key_baseline.identity.fingerprint(),
         size: repack.key_baseline.snapshot.len,
     });
     if let Some(artifact) = plan
-        .snapshot
-        .planned_artifacts
+        .planned_publication_artifacts_mut()
         .iter_mut()
         .find(|artifact| artifact.role == super::OperationArtifactRole::StagedOutput)
     {
@@ -1274,7 +1269,7 @@ mod acceptance_tests {
         plan: &OperationPlan,
         role: OperationArtifactRole,
     ) -> std::path::PathBuf {
-        plan.snapshot()
+        plan.publication_snapshot()
             .planned_artifacts()
             .iter()
             .find(|artifact| artifact.role() == role)
@@ -1341,7 +1336,7 @@ mod acceptance_tests {
         let fixture = SyntheticExtractionFixture::populated();
         let bundle = extracted_bundle(&fixture, "final-corruption-bundle");
         let plan = repack_plan(&fixture, &bundle, "final-corruption.pfs0");
-        let destination = plan.snapshot().destination().to_path_buf();
+        let destination = plan.publication_snapshot().destination().to_path_buf();
         let staged_output = planned_artifact_path(&plan, OperationArtifactRole::StagedOutput);
         let session = OperationSession::new();
         let mut corrupted_before_promotion = false;
@@ -1390,7 +1385,7 @@ mod acceptance_tests {
         let fixture = SyntheticExtractionFixture::populated();
         let bundle = extracted_bundle(&fixture, "cancelled-repack-bundle");
         let plan = repack_plan(&fixture, &bundle, "cancelled-repack.pfs0");
-        let destination = plan.snapshot().destination().to_path_buf();
+        let destination = plan.publication_snapshot().destination().to_path_buf();
         let session = OperationSession::new();
         let mut accepted = false;
         let result = crate::operation::execute_with_producer_and_checkpoint(
@@ -1418,7 +1413,7 @@ mod acceptance_tests {
         let fixture = SyntheticExtractionFixture::populated();
         let bundle = extracted_bundle(&fixture, "promotion-cutoff-repack-bundle");
         let plan = repack_plan(&fixture, &bundle, "promotion-cutoff-repack.pfs0");
-        let destination = plan.snapshot().destination().to_path_buf();
+        let destination = plan.publication_snapshot().destination().to_path_buf();
         let session = OperationSession::new();
         let mut refused = false;
         let result = crate::operation::execute_with_producer_and_checkpoint(
@@ -1447,7 +1442,7 @@ mod acceptance_tests {
         let fixture = SyntheticExtractionFixture::populated();
         let bundle = extracted_bundle(&fixture, "uncertain-repack-bundle");
         let plan = repack_plan(&fixture, &bundle, "uncertain-repack.pfs0");
-        let destination = plan.snapshot().destination().to_path_buf();
+        let destination = plan.publication_snapshot().destination().to_path_buf();
         let session = OperationSession::new();
         let mut changed_after_promotion = false;
         let result = crate::operation::execute_with_producer_and_checkpoint(
@@ -1497,7 +1492,7 @@ mod acceptance_tests {
         let fixture = SyntheticExtractionFixture::populated();
         let bundle = extracted_bundle(&fixture, "cleanup-warning-repack-bundle");
         let plan = repack_plan(&fixture, &bundle, "cleanup-warning-repack.pfs0");
-        let destination = plan.snapshot().destination().to_path_buf();
+        let destination = plan.publication_snapshot().destination().to_path_buf();
         let stage_directory =
             planned_artifact_path(&plan, OperationArtifactRole::PrivateStagingDirectory);
         let session = OperationSession::new();
@@ -1546,7 +1541,7 @@ mod acceptance_tests {
             planned_artifact_path(&plan, OperationArtifactRole::PrivateStagingDirectory);
         let spool_path = stage_directory.join(INTERMEDIATE_NCA_NAME);
         let planned_spool = plan
-            .snapshot()
+            .publication_snapshot()
             .planned_artifacts()
             .iter()
             .find(|artifact| artifact.role() == OperationArtifactRole::PrivateMemberSpool)

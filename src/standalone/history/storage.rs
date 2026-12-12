@@ -22,6 +22,35 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+const V5_SCHEMA_VERSION: i64 = 5;
+
+const V6_PUBLICATION_CONTRACT: &str = r#"
+publication_state IN (
+    'not_started', 'unknown', 'uncertain', 'published_unresolved',
+    'completed', 'not_completed', 'not_applicable'
+)
+AND (
+    (publication_state = 'not_applicable'
+     AND destination IS NULL
+     AND destination_selection IS NULL
+     AND workspace IS NULL
+     AND workspace_selection IS NULL
+     AND conflict_policy IS NULL
+     AND conflict_policy_provenance IS NULL)
+    OR
+    (publication_state IN (
+         'not_started', 'unknown', 'uncertain', 'published_unresolved',
+         'completed', 'not_completed'
+     )
+     AND destination IS NOT NULL
+     AND destination_selection IS NOT NULL
+     AND workspace IS NOT NULL
+     AND workspace_selection IS NOT NULL
+     AND conflict_policy IS NOT NULL
+     AND conflict_policy_provenance IS NOT NULL)
+)
+"#;
+
 const V5_CHECKPOINT_OWNER_ON_INSERT: &str = r#"CREATE TRIGGER batch_item_checkpoint_owner_on_insert
 BEFORE INSERT ON batch_item_checkpoints
 WHEN NOT EXISTS (
@@ -88,12 +117,12 @@ CREATE TABLE jobs (
     source TEXT,
     invocation_cwd TEXT NOT NULL,
     source_provenance TEXT NOT NULL,
-    destination TEXT NOT NULL,
-    destination_selection TEXT NOT NULL,
-    workspace TEXT NOT NULL,
-    workspace_selection TEXT NOT NULL,
-    conflict_policy TEXT NOT NULL,
-    conflict_policy_provenance TEXT NOT NULL,
+    destination TEXT,
+    destination_selection TEXT,
+    workspace TEXT,
+    workspace_selection TEXT,
+    conflict_policy TEXT,
+    conflict_policy_provenance TEXT,
     parent_conflict_policy TEXT,
     parent_conflict_policy_provenance TEXT,
     retry_scope TEXT NOT NULL,
@@ -113,7 +142,8 @@ CREATE TABLE jobs (
     CONSTRAINT jobs_source_submission_contract CHECK (
         (submission_kind = 'single' AND source IS NOT NULL)
         OR (submission_kind = 'independent_batch' AND source IS NULL)
-    )
+    ),
+    CONSTRAINT jobs_publication_contract CHECK ({V6_PUBLICATION_CONTRACT})
 );
 CREATE TABLE job_items (
     job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
@@ -909,7 +939,7 @@ pub(super) fn migrate_v4_to_v5_with_parent_sync(
             .map_err(|_| HistoryError::MigrationFailed)?;
     }
     transaction
-        .execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
+        .execute_batch(&format!("PRAGMA user_version = {V5_SCHEMA_VERSION};"))
         .map_err(|_| HistoryError::MigrationFailed)?;
     validate_v5_schema(&transaction, registry_ready == 1)?;
 
@@ -925,6 +955,457 @@ pub(super) fn migrate_v4_to_v5_with_parent_sync(
     transaction
         .commit()
         .map_err(|_| HistoryError::MigrationFailed)
+}
+
+/// Migrates a validated v5 database to the nullable-publication v6 schema.
+///
+/// Foreign-key enforcement is disabled before the transaction so `jobs` can
+/// be replaced without firing child cascades, then restored after commit or
+/// rollback. Cross-table triggers are removed and recreated from the
+/// version-controlled v4/v5 definitions inside the transaction.
+pub(crate) fn migrate_v5_to_v6(
+    connection: &mut Connection,
+    path: &Path,
+) -> Result<(), HistoryError> {
+    migrate_v5_to_v6_with_parent_sync(connection, path, sync_parent_directory_durably)
+}
+
+pub(super) fn migrate_v5_to_v6_with_parent_sync(
+    connection: &mut Connection,
+    path: &Path,
+    sync_parent: impl Fn(&Path) -> io::Result<ParentDirectorySyncOutcome>,
+) -> Result<(), HistoryError> {
+    migrate_v5_to_v6_with_options(connection, path, sync_parent, false)
+}
+
+#[cfg(test)]
+pub(super) fn migrate_v5_to_v6_injecting_failure(
+    connection: &mut Connection,
+    path: &Path,
+) -> Result<(), HistoryError> {
+    migrate_v5_to_v6_with_options(connection, path, sync_parent_directory_durably, true)
+}
+
+fn migrate_v5_to_v6_with_options(
+    connection: &mut Connection,
+    path: &Path,
+    sync_parent: impl Fn(&Path) -> io::Result<ParentDirectorySyncOutcome>,
+    inject_failure_after_rebuild: bool,
+) -> Result<(), HistoryError> {
+    let foreign_keys_enabled = connection
+        .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+        .map_err(|_| HistoryError::MigrationFailed)?;
+    if foreign_keys_enabled {
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .map_err(|_| HistoryError::MigrationFailed)?;
+        let disabled =
+            connection.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0));
+        match disabled {
+            Ok(false) => {}
+            _ => {
+                let _ = connection.execute_batch("PRAGMA foreign_keys = ON");
+                return Err(HistoryError::MigrationFailed);
+            }
+        }
+    }
+
+    let migration = (|| {
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| HistoryError::MigrationFailed)?;
+        let source_marker = transaction
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .map_err(|_| HistoryError::MigrationFailed)?;
+        if source_marker != V5_SCHEMA_VERSION {
+            return Err(HistoryError::MigrationFailed);
+        }
+        let registry_ready = validate_registry_row(&transaction)?;
+        validate_v5_schema(&transaction, registry_ready == 1)?;
+        let inherited_schema = MigrationSchemaSnapshot::capture(&transaction)?;
+        create_recovery_backup_with_parent_sync_for_marker(
+            &transaction,
+            path,
+            V5_SCHEMA_VERSION,
+            V5_SCHEMA_VERSION,
+            &sync_parent,
+        )?;
+        for name in V6_CROSS_TABLE_TRIGGERS_TO_RECREATE {
+            transaction
+                .execute_batch(&format!("DROP TRIGGER \"{name}\";"))
+                .map_err(|_| HistoryError::MigrationFailed)?;
+        }
+        transaction
+            .execute_batch(&format!(
+                r#"CREATE TABLE jobs_v6 (
+                    job_id TEXT PRIMARY KEY,
+                    parent_job_id TEXT,
+                    kind TEXT NOT NULL,
+                    submission_kind TEXT NOT NULL,
+                    source TEXT,
+                    invocation_cwd TEXT,
+                    source_provenance TEXT NOT NULL,
+                    destination TEXT,
+                    destination_selection TEXT,
+                    workspace TEXT,
+                    workspace_selection TEXT,
+                    conflict_policy TEXT,
+                    conflict_policy_provenance TEXT,
+                    parent_conflict_policy TEXT,
+                    parent_conflict_policy_provenance TEXT,
+                    retry_scope TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    admitted_at TEXT NOT NULL,
+                    started_at TEXT,
+                    terminal_at TEXT,
+                    outcome TEXT,
+                    failure_code TEXT,
+                    cleanup_warning_code TEXT,
+                    publication_state TEXT NOT NULL,
+                    pruneable INTEGER NOT NULL DEFAULT 0,
+                    required_providers_json TEXT NOT NULL DEFAULT '[]',
+                    required_keys_json TEXT NOT NULL DEFAULT '[]',
+                    result_json TEXT,
+                    snapshot_json TEXT,
+                    lease_slot_id TEXT REFERENCES lease_slots(slot_id),
+                    CONSTRAINT jobs_source_submission_contract CHECK (
+                        (submission_kind = 'single' AND source IS NOT NULL)
+                        OR (submission_kind = 'independent_batch' AND source IS NULL)
+                    ),
+                    CONSTRAINT jobs_publication_contract
+                        CHECK ({V6_PUBLICATION_CONTRACT})
+                );
+                INSERT INTO jobs_v6 (
+                    job_id, parent_job_id, kind, submission_kind, source,
+                    invocation_cwd, source_provenance, destination,
+                    destination_selection, workspace, workspace_selection,
+                    conflict_policy, conflict_policy_provenance,
+                    parent_conflict_policy, parent_conflict_policy_provenance,
+                    retry_scope, state, admitted_at, started_at, terminal_at,
+                    outcome, failure_code, cleanup_warning_code, publication_state,
+                    pruneable, required_providers_json, required_keys_json,
+                    result_json, snapshot_json, lease_slot_id
+                )
+                SELECT
+                    job_id, parent_job_id, kind, submission_kind, source,
+                    invocation_cwd, source_provenance, destination,
+                    destination_selection, workspace, workspace_selection,
+                    conflict_policy, conflict_policy_provenance,
+                    parent_conflict_policy, parent_conflict_policy_provenance,
+                    retry_scope, state, admitted_at, started_at, terminal_at,
+                    outcome, failure_code, cleanup_warning_code, publication_state,
+                    pruneable, required_providers_json, required_keys_json,
+                    result_json, snapshot_json, lease_slot_id
+                FROM jobs;
+                DROP TABLE jobs;
+                ALTER TABLE jobs_v6 RENAME TO jobs;"#
+            ))
+            .map_err(|_| HistoryError::MigrationFailed)?;
+        for (name, definition) in V4_REQUIRED_INDEXES {
+            if matches!(
+                *name,
+                "jobs_history_order" | "jobs_parent" | "jobs_lease_slot"
+            ) {
+                transaction
+                    .execute_batch(definition)
+                    .map_err(|_| HistoryError::MigrationFailed)?;
+            }
+        }
+        for (_, definition) in V4_REQUIRED_TRIGGERS.iter().chain(V5_REQUIRED_TRIGGERS) {
+            transaction
+                .execute_batch(definition)
+                .map_err(|_| HistoryError::MigrationFailed)?;
+        }
+        transaction
+            .execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
+            .map_err(|_| HistoryError::MigrationFailed)?;
+
+        validate_v6_schema(&transaction, registry_ready == 1)?;
+        inherited_schema.validate_replacement(&transaction)?;
+        validate_foreign_key_integrity(&transaction)?;
+        if inject_failure_after_rebuild {
+            return Err(HistoryError::MigrationFailed);
+        }
+        transaction
+            .commit()
+            .map_err(|_| HistoryError::MigrationFailed)
+    })();
+
+    let restore = if foreign_keys_enabled {
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .and_then(|()| {
+                connection
+                    .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+                    .and_then(|enabled| {
+                        if enabled {
+                            Ok(())
+                        } else {
+                            Err(rusqlite::Error::InvalidQuery)
+                        }
+                    })
+            })
+            .map_err(|_| HistoryError::MigrationFailed)
+    } else {
+        Ok(())
+    };
+    match (migration, restore) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), _) => Err(error),
+        (_, Err(error)) => Err(error),
+    }
+}
+
+const V6_CROSS_TABLE_TRIGGERS_TO_RECREATE: &[&str] = &[
+    "batch_intent_owner_on_insert",
+    "batch_intent_owner_on_update",
+    "batch_source_intent_owner_on_insert",
+    "batch_source_intent_owner_on_update",
+    "batch_artifact_owner_on_insert",
+    "batch_artifact_owner_on_update",
+    "batch_item_checkpoint_owner_on_insert",
+    "batch_item_checkpoint_owner_on_update",
+];
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MigrationColumnSnapshot {
+    cid: i64,
+    name: String,
+    declared_type: String,
+    not_null: bool,
+    default_value: Option<String>,
+    primary_key_position: i64,
+}
+
+type MigrationIndexColumn = (i64, i64, Option<String>, bool, Option<String>, bool);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MigrationIndexSnapshot {
+    table: String,
+    name: String,
+    unique: bool,
+    origin: String,
+    partial: bool,
+    columns: Vec<MigrationIndexColumn>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MigrationForeignKeySnapshot {
+    table: String,
+    id: i64,
+    sequence: i64,
+    parent: String,
+    child_column: String,
+    parent_column: Option<String>,
+    on_update: String,
+    on_delete: String,
+    match_name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct MigrationSchemaSnapshot {
+    inherited_objects: Vec<(String, String, String, Vec<SqlToken>)>,
+    job_columns: Vec<MigrationColumnSnapshot>,
+    indexes: Vec<MigrationIndexSnapshot>,
+    foreign_keys: Vec<MigrationForeignKeySnapshot>,
+    job_checks: Vec<Vec<SqlToken>>,
+}
+
+impl MigrationSchemaSnapshot {
+    fn capture(connection: &Connection) -> Result<Self, HistoryError> {
+        let mut object_statement = connection
+            .prepare(
+                "SELECT type, name, tbl_name, COALESCE(sql, '')
+                 FROM sqlite_schema
+                 WHERE name NOT LIKE 'sqlite_%'
+                   AND (type != 'table' OR name != 'jobs')
+                 ORDER BY type, name",
+            )
+            .map_err(|_| HistoryError::Corrupt)?;
+        let inherited_objects = object_statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|_| HistoryError::Corrupt)?
+            .map(|row| {
+                let (kind, name, table, sql) = row.map_err(|_| HistoryError::Corrupt)?;
+                let tokens = tokenize_sql_expression(&sql).ok_or(HistoryError::Corrupt)?;
+                Ok((kind, name, table, tokens))
+            })
+            .collect::<Result<Vec<_>, HistoryError>>()?;
+        drop(object_statement);
+
+        let tables = schema_table_names(connection)?;
+        let mut job_columns = Vec::new();
+        let mut indexes = Vec::new();
+        let mut foreign_keys = Vec::new();
+        for table in tables {
+            let quoted_table = table.replace('"', "\"\"");
+            let mut column_statement = connection
+                .prepare(&format!("PRAGMA table_info(\"{quoted_table}\")"))
+                .map_err(|_| HistoryError::Corrupt)?;
+            let columns = column_statement
+                .query_map([], |row| {
+                    Ok(MigrationColumnSnapshot {
+                        cid: row.get(0)?,
+                        name: row.get(1)?,
+                        declared_type: row.get(2)?,
+                        not_null: row.get::<_, i64>(3)? != 0,
+                        default_value: row.get(4)?,
+                        primary_key_position: row.get(5)?,
+                    })
+                })
+                .map_err(|_| HistoryError::Corrupt)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| HistoryError::Corrupt)?;
+            if table == "jobs" {
+                job_columns = columns
+                    .into_iter()
+                    .map(|mut column| {
+                        if V6_PUBLICATION_COLUMNS.contains(&column.name.as_str()) {
+                            column.not_null = false;
+                        }
+                        column
+                    })
+                    .collect();
+            }
+
+            let mut index_statement = connection
+                .prepare(&format!("PRAGMA index_list(\"{quoted_table}\")"))
+                .map_err(|_| HistoryError::Corrupt)?;
+            let table_indexes = index_statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, bool>(4)?,
+                    ))
+                })
+                .map_err(|_| HistoryError::Corrupt)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| HistoryError::Corrupt)?;
+            drop(index_statement);
+            for (name, unique, origin, partial) in table_indexes {
+                let quoted_name = name.replace('"', "\"\"");
+                let mut columns_statement = connection
+                    .prepare(&format!("PRAGMA index_xinfo(\"{quoted_name}\")"))
+                    .map_err(|_| HistoryError::Corrupt)?;
+                let columns = columns_statement
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, bool>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get::<_, bool>(5)?,
+                        ))
+                    })
+                    .map_err(|_| HistoryError::Corrupt)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| HistoryError::Corrupt)?;
+                indexes.push(MigrationIndexSnapshot {
+                    table: table.clone(),
+                    name,
+                    unique,
+                    origin,
+                    partial,
+                    columns,
+                });
+            }
+
+            let mut foreign_key_statement = connection
+                .prepare(&format!("PRAGMA foreign_key_list(\"{quoted_table}\")"))
+                .map_err(|_| HistoryError::Corrupt)?;
+            foreign_keys.extend(
+                foreign_key_statement
+                    .query_map([], |row| {
+                        Ok(MigrationForeignKeySnapshot {
+                            table: table.clone(),
+                            id: row.get(0)?,
+                            sequence: row.get(1)?,
+                            parent: row.get(2)?,
+                            child_column: row.get(3)?,
+                            parent_column: row.get(4)?,
+                            on_update: row.get(5)?,
+                            on_delete: row.get(6)?,
+                            match_name: row.get(7)?,
+                        })
+                    })
+                    .map_err(|_| HistoryError::Corrupt)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| HistoryError::Corrupt)?,
+            );
+        }
+        indexes.sort_by(|left, right| (&left.table, &left.name).cmp(&(&right.table, &right.name)));
+        foreign_keys.sort_by(|left, right| {
+            (&left.table, left.id, left.sequence).cmp(&(&right.table, right.id, right.sequence))
+        });
+
+        let jobs_sql = connection
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'jobs'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| HistoryError::Corrupt)?;
+        let job_checks = table_check_expressions(&jobs_sql).ok_or(HistoryError::Corrupt)?;
+
+        Ok(Self {
+            inherited_objects,
+            job_columns,
+            indexes,
+            foreign_keys,
+            job_checks,
+        })
+    }
+
+    fn validate_replacement(&self, connection: &Connection) -> Result<(), HistoryError> {
+        let mut actual = Self::capture(connection)?;
+        let added_check = tokenize_sql_expression(&format!("({V6_PUBLICATION_CONTRACT})"))
+            .ok_or(HistoryError::MigrationFailed)?;
+        let old_jobs_check_count = actual.job_checks.len().saturating_sub(1);
+        actual.job_checks.retain(|check| check != &added_check);
+        if actual.job_checks.len() != old_jobs_check_count
+            || actual.inherited_objects != self.inherited_objects
+            || actual.job_columns != self.job_columns
+            || actual.indexes != self.indexes
+            || actual.foreign_keys != self.foreign_keys
+            || actual.job_checks != self.job_checks
+        {
+            return Err(HistoryError::MigrationFailed);
+        }
+        Ok(())
+    }
+}
+
+const V6_PUBLICATION_COLUMNS: &[&str] = &[
+    "destination",
+    "destination_selection",
+    "workspace",
+    "workspace_selection",
+    "conflict_policy",
+    "conflict_policy_provenance",
+];
+
+fn schema_table_names(connection: &Connection) -> Result<Vec<String>, HistoryError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    statement
+        .query_map([], |row| row.get(0))
+        .map_err(|_| HistoryError::Corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| HistoryError::Corrupt)
 }
 
 fn acquire_legacy_active_job_locks(
@@ -1401,6 +1882,15 @@ fn verify_database_health_state(
             }
             validate_v5_schema(connection, true)
         }
+        6 => {
+            if application_id != APPLICATION_ID {
+                return Err(HistoryError::Corrupt);
+            }
+            if allow_pending_finalization && validate_registry_row(connection)? == 0 {
+                return validate_v6_schema(connection, false);
+            }
+            validate_v6_schema(connection, true)
+        }
         _ => Ok(()),
     }
 }
@@ -1691,6 +2181,12 @@ fn validate_v5_schema(connection: &Connection, require_ready: bool) -> Result<()
     validate_v5_integrity(connection)
 }
 
+fn validate_v6_schema(connection: &Connection, require_ready: bool) -> Result<(), HistoryError> {
+    validate_required_columns(connection, V4_REQUIRED_TABLES, V4_REQUIRED_COLUMNS)?;
+    validate_registry_ready(connection, require_ready)?;
+    validate_v6_integrity(connection)
+}
+
 fn validate_registry_ready(
     connection: &Connection,
     require_ready: bool,
@@ -1936,6 +2432,143 @@ fn validate_v5_integrity(connection: &Connection) -> Result<(), HistoryError> {
         V5_REQUIRED_TRIGGERS,
     )?;
     validate_checkpoint_ownership_rows(connection)
+}
+
+fn validate_v6_integrity(connection: &Connection) -> Result<(), HistoryError> {
+    validate_v5_integrity(connection)?;
+    validate_v6_publication_contract(connection)?;
+    validate_required_column_definitions(connection, V6_REQUIRED_COLUMN_DEFINITIONS)?;
+    validate_exact_versioned_object_names(connection)?;
+    validate_foreign_key_count(connection)
+}
+
+const V6_REQUIRED_COLUMN_DEFINITIONS: &[RequiredColumnDefinition] = &[
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "destination",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "destination_selection",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "workspace",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "workspace_selection",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "conflict_policy",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+    RequiredColumnDefinition {
+        table: "jobs",
+        column: "conflict_policy_provenance",
+        declared_type: "TEXT",
+        not_null: false,
+        default_value: None,
+    },
+];
+
+fn validate_v6_publication_contract(connection: &Connection) -> Result<(), HistoryError> {
+    let sql = connection
+        .query_row(
+            "SELECT COALESCE(sql, '') FROM sqlite_schema
+             WHERE type = 'table' AND name = 'jobs'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    let actual = table_check_expressions(&sql).ok_or(HistoryError::Corrupt)?;
+    let expected_source =
+        tokenize_sql_expression(V4_REQUIRED_CHECKS[0].1).ok_or(HistoryError::Corrupt)?;
+    let expected_publication = tokenize_sql_expression(&format!("({V6_PUBLICATION_CONTRACT})"))
+        .ok_or(HistoryError::Corrupt)?;
+    if actual != [expected_source, expected_publication] {
+        return Err(HistoryError::Corrupt);
+    }
+    Ok(())
+}
+
+fn validate_exact_versioned_object_names(connection: &Connection) -> Result<(), HistoryError> {
+    let mut indexes = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    let actual_indexes = indexes
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| HistoryError::Corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| HistoryError::Corrupt)?;
+    let mut expected_indexes = V4_REQUIRED_INDEXES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect::<Vec<_>>();
+    expected_indexes.sort();
+    if actual_indexes != expected_indexes {
+        return Err(HistoryError::Corrupt);
+    }
+
+    let mut triggers = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    let actual_triggers = triggers
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| HistoryError::Corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| HistoryError::Corrupt)?;
+    let mut expected_triggers = V4_REQUIRED_TRIGGERS
+        .iter()
+        .chain(V5_REQUIRED_TRIGGERS)
+        .map(|(name, _)| (*name).to_owned())
+        .collect::<Vec<_>>();
+    expected_triggers.sort();
+    if actual_triggers != expected_triggers {
+        return Err(HistoryError::Corrupt);
+    }
+    Ok(())
+}
+
+fn validate_foreign_key_count(connection: &Connection) -> Result<(), HistoryError> {
+    let mut count = 0usize;
+    for table in V4_REQUIRED_TABLES {
+        let quoted_table = table.replace('"', "\"\"");
+        let mut statement = connection
+            .prepare(&format!("PRAGMA foreign_key_list(\"{quoted_table}\")"))
+            .map_err(|_| HistoryError::Corrupt)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(|_| HistoryError::Corrupt)?
+            .collect::<Result<std::collections::HashSet<_>, _>>()
+            .map_err(|_| HistoryError::Corrupt)?;
+        count += rows.len();
+    }
+    if count != V4_REQUIRED_FOREIGN_KEYS.len() {
+        return Err(HistoryError::Corrupt);
+    }
+    Ok(())
 }
 
 fn validate_checkpoint_ownership_rows(connection: &Connection) -> Result<(), HistoryError> {

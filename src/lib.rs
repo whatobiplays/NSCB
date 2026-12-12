@@ -136,9 +136,9 @@ pub use operation::{
     OperationArtifactRole, OperationCompletion, OperationError, OperationEvent,
     OperationEventConsumer, OperationEventKind, OperationFailure, OperationFailureCode,
     OperationKind, OperationMilestone, OperationOutcome, OperationPlan, OperationPlanSnapshot,
-    OperationResult, OperationSession, OperationSessionPhase, OperationSessionSnapshot,
-    OperationSessionStatus, PlannedArtifact, PlannedContentGroup, PlannedContentMember,
-    PlannedEffect, PlannedSource, RepackRequest, StagingStrategy,
+    OperationPublicationSnapshot, OperationResult, OperationSession, OperationSessionPhase,
+    OperationSessionSnapshot, OperationSessionStatus, PlannedArtifact, PlannedContentGroup,
+    PlannedContentMember, PlannedEffect, PlannedSource, RepackRequest, StagingStrategy,
 };
 pub use split_manifest::SplitLayout;
 pub use split_operation::{

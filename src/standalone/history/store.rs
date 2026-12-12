@@ -8,8 +8,8 @@ use super::model::*;
 use super::storage::{
     canonical_file_path, create_schema, database_has_table, database_has_tables,
     ensure_private_directory, map_open_error, mark_registry_ready, migrate_v1_to_v2,
-    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, path_text, prepare_private_database_file,
-    verify_database_health, verify_database_health_for_open,
+    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, migrate_v5_to_v6, path_text,
+    prepare_private_database_file, verify_database_health, verify_database_health_for_open,
 };
 use super::{APPLICATION_ID, BUSY_TIMEOUT_MILLIS, CURRENT_SCHEMA_VERSION, RETENTION_LIMIT};
 use crate::standalone::paths;
@@ -19,7 +19,7 @@ use nscb::{
     Sha256Digest, SplitQualification,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -48,8 +48,7 @@ fn artifact_projection_rows<'a>(
                 .to_str()
                 .ok_or(HistoryError::CompletionFailed)?
                 .to_owned();
-            let evidence =
-                serde_json::to_string(artifact).map_err(|_| HistoryError::CompletionFailed)?;
+            let evidence = serialize_persisted_evidence(artifact)?;
             Ok(ArtifactProjectionRow {
                 role,
                 path,
@@ -60,6 +59,316 @@ fn artifact_projection_rows<'a>(
             })
         })
         .collect()
+}
+
+fn serialize_persisted_evidence(value: &impl Serialize) -> Result<String, HistoryError> {
+    let mut value = serde_json::to_value(value).map_err(|_| HistoryError::CompletionFailed)?;
+    redact_private_image_hashes(&mut value);
+    serde_json::to_string(&value).map_err(|_| HistoryError::CompletionFailed)
+}
+
+/// Removes image-content hashes from typed artifact and local Split evidence.
+fn redact_private_image_hashes(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_private_image_hashes(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            let is_operation_artifact = object.contains_key("artifact_id")
+                && object.contains_key("role")
+                && object.contains_key("path")
+                && object.contains_key("retained");
+            if is_operation_artifact {
+                object.remove("sha256");
+                object.remove("recorded_sha256");
+            }
+            let is_local_split_qualification =
+                object.get("kind").and_then(serde_json::Value::as_str)
+                    == Some("local_split_receipt")
+                    && object.contains_key("manifest_schema_version")
+                    && object.contains_key("original_size_bytes");
+            if is_local_split_qualification {
+                object.remove("original_sha256");
+            }
+            for value in object.values_mut() {
+                redact_private_image_hashes(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PublicationMetadata {
+    destination: PathBuf,
+    destination_selection: DestinationSelection,
+    workspace: PathBuf,
+    workspace_selection: WorkspaceSelection,
+    conflict_policy: ConflictPolicyRecord,
+    conflict_policy_provenance: ConflictPolicyProvenance,
+}
+
+struct AdmissionRequest {
+    kind: JobKind,
+    submission_kind: SubmissionKind,
+    invocation_cwd: PathBuf,
+    source: AdmissionSource,
+    publication: Option<PublicationMetadata>,
+    parent_conflict_policy: Option<ConflictPolicyRecord>,
+    parent_conflict_policy_provenance: Option<ConflictPolicyProvenance>,
+    parent_job_id: Option<String>,
+    retry_scope: RetryScope,
+    required_providers: Vec<String>,
+    required_keys: Vec<String>,
+    items: Vec<AdmissionItem>,
+    batch_intent: Option<serde_json::Value>,
+}
+
+impl From<AdmissionInput> for AdmissionRequest {
+    fn from(input: AdmissionInput) -> Self {
+        Self {
+            kind: input.kind,
+            submission_kind: input.submission_kind,
+            invocation_cwd: input.invocation_cwd,
+            source: input.source,
+            publication: Some(PublicationMetadata {
+                destination: input.destination,
+                destination_selection: input.destination_selection,
+                workspace: input.workspace,
+                workspace_selection: input.workspace_selection,
+                conflict_policy: input.conflict_policy,
+                conflict_policy_provenance: input.conflict_policy_provenance,
+            }),
+            parent_conflict_policy: input.parent_conflict_policy,
+            parent_conflict_policy_provenance: input.parent_conflict_policy_provenance,
+            parent_job_id: input.parent_job_id,
+            retry_scope: input.retry_scope,
+            required_providers: input.required_providers,
+            required_keys: input.required_keys,
+            items: input.items,
+            batch_intent: input.batch_intent,
+        }
+    }
+}
+
+impl AdmissionRequest {
+    fn validate(&self) -> Result<(), HistoryError> {
+        let is_batch = self.submission_kind == SubmissionKind::IndependentBatch;
+        if self.items.is_empty()
+            || !self.invocation_cwd.is_absolute()
+            || (is_batch != self.batch_intent.is_some())
+            || (self.parent_conflict_policy.is_some()
+                != self.parent_conflict_policy_provenance.is_some())
+            || (self.parent_job_id.is_some() != self.parent_conflict_policy.is_some())
+        {
+            return Err(HistoryError::AdmissionFailed);
+        }
+        match (&self.source, self.submission_kind) {
+            (AdmissionSource::Single(_), SubmissionKind::Single)
+            | (AdmissionSource::IndependentBatch, SubmissionKind::IndependentBatch) => {}
+            _ => return Err(HistoryError::AdmissionFailed),
+        }
+        if let (Some(policy), Some(provenance)) = (
+            self.parent_conflict_policy,
+            self.parent_conflict_policy_provenance,
+        ) && !policy.matches_provenance(provenance)
+        {
+            return Err(HistoryError::AdmissionFailed);
+        }
+        match &self.publication {
+            Some(publication) => {
+                if !publication
+                    .conflict_policy
+                    .matches_provenance(publication.conflict_policy_provenance)
+                {
+                    return Err(HistoryError::AdmissionFailed);
+                }
+            }
+            None => {
+                if is_batch
+                    || self.parent_job_id.is_some()
+                    || self.parent_conflict_policy.is_some()
+                    || self.retry_scope != RetryScope::All
+                    || self.batch_intent.is_some()
+                    || self.items.len() != 1
+                    || !matches!(&self.source, AdmissionSource::Single(_))
+                    || self.items.iter().any(|item| {
+                        item.destination.is_some()
+                            || item.provenance.is_some()
+                            || item.split_qualification.is_some()
+                            || item.split_manifest_sha256.is_some()
+                    })
+                {
+                    return Err(HistoryError::AdmissionFailed);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Minimal test-only planning input for exercising the no-publication history
+/// path without adding a synthetic operation to production interfaces.
+#[cfg(test)]
+pub(super) struct NoPublicationTestPlan {
+    pub(super) invocation_cwd: PathBuf,
+    pub(super) source: PathBuf,
+}
+
+#[cfg(test)]
+impl From<NoPublicationTestPlan> for AdmissionRequest {
+    fn from(plan: NoPublicationTestPlan) -> Self {
+        let item_source = plan.source.clone();
+        Self {
+            kind: JobKind::CopyThrough,
+            submission_kind: SubmissionKind::Single,
+            invocation_cwd: plan.invocation_cwd,
+            source: AdmissionSource::Single(plan.source),
+            publication: None,
+            parent_conflict_policy: None,
+            parent_conflict_policy_provenance: None,
+            parent_job_id: None,
+            retry_scope: RetryScope::All,
+            required_providers: Vec::new(),
+            required_keys: Vec::new(),
+            items: vec![AdmissionItem {
+                item_key: "history-no-publication".to_owned(),
+                source: item_source,
+                destination: None,
+                provenance: None,
+                split_qualification: None,
+                split_manifest_sha256: None,
+            }],
+            batch_intent: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CompletionAuthority {
+    Publishing,
+    NotApplicable,
+}
+
+struct HistoryCompletion {
+    authority: CompletionAuthority,
+    state: &'static str,
+    outcome: Option<String>,
+    failure_code: Option<String>,
+    cleanup_warning_code: Option<String>,
+    publication_state: &'static str,
+    pruneable: bool,
+    result_json: String,
+    snapshot_json: String,
+    item_evidence_json: String,
+    artifact_rows: Vec<ArtifactProjectionRow>,
+}
+
+impl HistoryCompletion {
+    fn from_operation(completion: &OperationCompletion) -> Result<Self, HistoryError> {
+        let result = completion.result();
+        let state = history_state(result.state());
+        let outcome = result.outcome().map(operation_outcome).map(str::to_owned);
+        let failure_code = result
+            .failure()
+            .map(|failure| failure.code().as_str().to_owned());
+        let cleanup_warning_code = result
+            .cleanup_warning()
+            .map(|failure| failure.code().as_str().to_owned());
+        let publication_state = classify_publication(
+            result.outcome().is_some(),
+            result.failure().map(|failure| failure.code()),
+            result.artifacts().iter().map(|artifact| artifact.role()),
+        );
+        let artifact_retained = result.cleanup_artifact_retained()
+            || result
+                .artifacts()
+                .iter()
+                .any(|artifact| artifact.retained());
+        let snapshot = completion.snapshot();
+        Ok(Self {
+            authority: CompletionAuthority::Publishing,
+            state,
+            outcome,
+            failure_code,
+            cleanup_warning_code,
+            publication_state,
+            pruneable: completion_entry_is_pruneable(state, publication_state, artifact_retained),
+            result_json: serialize_persisted_evidence(result)?,
+            snapshot_json: serialize_persisted_evidence(&snapshot)?,
+            item_evidence_json: serialize_persisted_evidence(&serde_json::json!({
+                "sequence": completion.sequence(),
+                "snapshot": snapshot,
+            }))?,
+            artifact_rows: artifact_projection_rows(result.artifacts())?,
+        })
+    }
+
+    #[cfg(test)]
+    fn no_publication(completion: NoPublicationTestCompletion) -> Self {
+        let (state, failure_code) = match completion {
+            NoPublicationTestCompletion::Succeeded => ("succeeded", None),
+            NoPublicationTestCompletion::Failed => ("failed", Some("test_failure")),
+            NoPublicationTestCompletion::Cancelled => ("cancelled", Some("cancelled")),
+        };
+        let result = serde_json::json!({
+            "kind": "internal_history_completion_fixture",
+            "state": state,
+            "qualification": {
+                "kind": "local_split_receipt",
+                "manifest_schema_version": 1,
+                "original_size_bytes": 1,
+                "original_sha256": "fixture-result-digest",
+                "manifest_sha256": "fixture-manifest-digest",
+            },
+        });
+        let snapshot = serde_json::json!({
+            "state": state,
+            "qualification": {
+                "kind": "local_split_receipt",
+                "manifest_schema_version": 1,
+                "original_size_bytes": 1,
+                "original_sha256": "fixture-snapshot-digest",
+                "manifest_sha256": "fixture-snapshot-manifest-digest",
+            },
+        });
+        Self {
+            authority: CompletionAuthority::NotApplicable,
+            state,
+            outcome: None,
+            failure_code: failure_code.map(str::to_owned),
+            cleanup_warning_code: None,
+            publication_state: "not_applicable",
+            pruneable: completion_entry_is_pruneable(state, "not_applicable", false),
+            result_json: serialize_persisted_evidence(&result)
+                .expect("test completion fixture serializes"),
+            snapshot_json: serialize_persisted_evidence(&snapshot)
+                .expect("test completion snapshot serializes"),
+            item_evidence_json: serialize_persisted_evidence(&serde_json::json!({
+                "sequence": 0,
+                "snapshot": snapshot,
+                "split_qualification": {
+                    "kind": "local_split_receipt",
+                    "manifest_schema_version": 1,
+                    "original_size_bytes": 1,
+                    "original_sha256": "fixture-item-digest",
+                    "manifest_sha256": "fixture-item-manifest-digest",
+                },
+            }))
+            .expect("test completion evidence serializes"),
+            artifact_rows: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NoPublicationTestCompletion {
+    Succeeded,
+    Failed,
+    Cancelled,
 }
 
 fn insert_artifact_projection(
@@ -197,6 +506,33 @@ impl HistoryStore {
         Ok(store)
     }
 
+    #[cfg(debug_assertions)]
+    fn install_test_failure_trigger(&self, phase: &str) -> rusqlite::Result<()> {
+        // Debug subprocess tests inject failures after schema validation. TEMP
+        // triggers stay on this connection and roll back with the transaction.
+        if std::env::var("NSCB_TEST_HISTORY_FAILURE").ok().as_deref() != Some(phase) {
+            return Ok(());
+        }
+        let definition = match phase {
+            "running_transition" => {
+                "CREATE TEMP TRIGGER nscb_test_reject_running_transition
+                 BEFORE UPDATE OF state ON jobs
+                 WHEN NEW.state = 'running'
+                 BEGIN SELECT RAISE(ABORT, 'injected running transition failure'); END;"
+            }
+            "terminal_completion" => {
+                "CREATE TEMP TRIGGER nscb_test_reject_terminal_completion
+                 BEFORE UPDATE OF state ON jobs
+                 WHEN NEW.state IN (
+                     'succeeded', 'completed_with_issues', 'failed', 'cancelled'
+                 )
+                 BEGIN SELECT RAISE(ABORT, 'injected terminal completion failure'); END;"
+            }
+            _ => return Ok(()),
+        };
+        self.connection.execute_batch(definition)
+    }
+
     pub(crate) fn schema_version(&self) -> Result<i64, HistoryError> {
         self.connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -260,14 +596,24 @@ impl HistoryStore {
         self,
         input: AdmissionInput,
     ) -> Result<PendingAdmission, HistoryError> {
+        self.begin_admission_request(input.into())
+    }
+
+    #[cfg(test)]
+    pub(super) fn begin_no_publication_test_admission(
+        self,
+        plan: NoPublicationTestPlan,
+    ) -> Result<PendingAdmission, HistoryError> {
+        self.begin_admission_request(plan.into())
+    }
+
+    fn begin_admission_request(
+        self,
+        input: AdmissionRequest,
+    ) -> Result<PendingAdmission, HistoryError> {
         verify_database_health(&self.connection)?;
+        input.validate()?;
         let is_independent_batch = input.submission_kind == SubmissionKind::IndependentBatch;
-        if input.items.is_empty()
-            || !input.invocation_cwd.is_absolute()
-            || (is_independent_batch != input.batch_intent.is_some())
-        {
-            return Err(HistoryError::AdmissionFailed);
-        }
         let (source, source_provenance, batch_source_intent) =
             match (&input.source, input.submission_kind) {
                 (AdmissionSource::Single(source), SubmissionKind::Single) => {
@@ -278,34 +624,48 @@ impl HistoryStore {
                 }
                 (AdmissionSource::IndependentBatch, SubmissionKind::IndependentBatch) => {
                     let intent = BatchSourceIntent::from_items(&input.items)?;
-                    let intent_json = serde_json::to_string(&intent)
+                    let intent_json = serialize_persisted_evidence(&intent)
                         .map_err(|_| HistoryError::AdmissionFailed)?;
                     (None, "independent_batch_items", Some(intent_json))
                 }
                 _ => return Err(HistoryError::AdmissionFailed),
             };
-        // Slot acquisition is deliberately outside the SQLite writer
-        // transaction. A process can wait for an operating-system slot without
-        // holding SQLite's single writer lock.
-        let reservation = self.reserve_admission_slot()?;
-        let job_id = self.generate_token()?;
-        let claim_token = self.generate_token()?;
-        self.connection
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|_| HistoryError::AdmissionFailed)?;
-        let kind = input.kind.as_str();
-        let submission_kind = input.submission_kind.as_str();
-        let destination_selection = input.destination_selection.as_str();
-        let workspace_selection = input.workspace_selection.as_str();
-        let conflict_policy = input.conflict_policy.as_str();
-        let conflict_policy_provenance = input.conflict_policy_provenance.as_str();
+        if is_independent_batch && input.items.iter().any(|item| item.provenance.is_none()) {
+            return Err(HistoryError::AdmissionFailed);
+        }
+        let publication_state = if input.publication.is_some() {
+            "not_started"
+        } else {
+            "not_applicable"
+        };
+        let publication_fields = input
+            .publication
+            .as_ref()
+            .map(|publication| {
+                Ok((
+                    Some(path_text(&publication.destination)?.to_owned()),
+                    Some(publication.destination_selection.as_str().to_owned()),
+                    Some(path_text(&publication.workspace)?.to_owned()),
+                    Some(publication.workspace_selection.as_str().to_owned()),
+                    Some(publication.conflict_policy.as_str().to_owned()),
+                    Some(publication.conflict_policy_provenance.as_str().to_owned()),
+                ))
+            })
+            .transpose()?;
+        let (
+            destination,
+            destination_selection,
+            workspace,
+            workspace_selection,
+            conflict_policy,
+            conflict_policy_provenance,
+        ) = publication_fields.unwrap_or_default();
         let parent_conflict_policy = input
             .parent_conflict_policy
             .map(ConflictPolicyRecord::as_str);
         let parent_conflict_policy_provenance = input
             .parent_conflict_policy_provenance
             .map(ConflictPolicyProvenance::as_str);
-        let retry_scope = input.retry_scope.as_str();
         let required_providers = serde_json::to_string(&input.required_providers)
             .map_err(|_| HistoryError::AdmissionFailed)?;
         let required_keys = serde_json::to_string(&input.required_keys)
@@ -313,14 +673,65 @@ impl HistoryStore {
         let batch_intent = input
             .batch_intent
             .as_ref()
-            .map(serde_json::to_string)
+            .map(serialize_persisted_evidence)
             .transpose()
             .map_err(|_| HistoryError::AdmissionFailed)?;
         let invocation_cwd = path_text(&input.invocation_cwd)?;
-        let destination = path_text(&input.destination)?;
-        let workspace = path_text(&input.workspace)?;
+        let kind = input.kind.as_str();
+        let submission_kind = input.submission_kind.as_str();
+        let retry_scope = input.retry_scope.as_str();
+        let encoded_items = input
+            .items
+            .iter()
+            .map(|item| {
+                let item_source = path_text(&item.source)
+                    .map_err(|_| HistoryError::AdmissionFailed)?
+                    .to_owned();
+                let (item_destination, destination_assigned) = match item.destination.as_ref() {
+                    Some(destination) => (
+                        path_text(destination)
+                            .map_err(|_| HistoryError::AdmissionFailed)?
+                            .to_owned(),
+                        1_i64,
+                    ),
+                    None => (String::new(), 0_i64),
+                };
+                let provenance = item
+                    .provenance
+                    .as_ref()
+                    .map(serialize_persisted_evidence)
+                    .transpose()
+                    .map_err(|_| HistoryError::AdmissionFailed)?;
+                Ok((
+                    item.item_key.clone(),
+                    item_source,
+                    item_destination,
+                    destination_assigned,
+                    provenance,
+                ))
+            })
+            .collect::<Result<Vec<_>, HistoryError>>()?;
+
+        // Slot acquisition happens before the SQLite writer transaction.
+        let reservation = self.reserve_admission_slot()?;
+        let job_id = self.generate_token()?;
+        let claim_token = self.generate_token()?;
+        self.connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| HistoryError::AdmissionFailed)?;
         let insert_result = self.connection.execute(
-                "INSERT INTO jobs (\n job_id, parent_job_id, kind, submission_kind, source,\n invocation_cwd, source_provenance, destination, destination_selection,\n workspace, workspace_selection, conflict_policy, conflict_policy_provenance,\n parent_conflict_policy, parent_conflict_policy_provenance, retry_scope,\n state, admitted_at, publication_state, pruneable, required_providers_json,\n required_keys_json, lease_slot_id\n ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,\n ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'admitted',\n strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'not_started', 0,\n ?17, ?18, ?19)",
+            "INSERT INTO jobs (
+                job_id, parent_job_id, kind, submission_kind, source,
+                invocation_cwd, source_provenance, destination, destination_selection,
+                workspace, workspace_selection, conflict_policy, conflict_policy_provenance,
+                parent_conflict_policy, parent_conflict_policy_provenance, retry_scope,
+                state, admitted_at, publication_state, pruneable, required_providers_json,
+                required_keys_json, lease_slot_id
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, 'admitted', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                ?17, 0, ?18, ?19, ?20
+             )",
             params![
                 job_id,
                 input.parent_job_id,
@@ -338,6 +749,7 @@ impl HistoryStore {
                 parent_conflict_policy,
                 parent_conflict_policy_provenance,
                 retry_scope,
+                publication_state,
                 required_providers,
                 required_keys,
                 reservation.slot_id(),
@@ -347,82 +759,70 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::AdmissionFailed);
         }
-        if let Some(batch_intent) = batch_intent.as_deref() {
-            let inserted = self.connection.execute(
-                "INSERT INTO batch_intents (job_id, schema_version, kind, intent_json)
-                 VALUES (?1, 1, 'nscb.copy_batch_intent', ?2)",
-                params![job_id, batch_intent],
-            );
-            if inserted.is_err() {
+        if let Some(batch_intent) = batch_intent.as_deref()
+            && self
+                .connection
+                .execute(
+                    "INSERT INTO batch_intents (job_id, schema_version, kind, intent_json)
+                     VALUES (?1, 1, 'nscb.copy_batch_intent', ?2)",
+                    params![job_id, batch_intent],
+                )
+                .is_err()
+        {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(HistoryError::AdmissionFailed);
+        }
+        if let Some(source_intent) = batch_source_intent.as_deref()
+            && self
+                .connection
+                .execute(
+                    "INSERT INTO batch_source_intents (job_id, schema_version, kind, intent_json)
+                     VALUES (?1, 1, 'nscb.copy_batch_sources', ?2)",
+                    params![job_id, source_intent],
+                )
+                .is_err()
+        {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(HistoryError::AdmissionFailed);
+        }
+        for (ordinal, (item_key, item_source, item_destination, assigned, provenance)) in
+            encoded_items.iter().enumerate()
+        {
+            if self
+                .connection
+                .execute(
+                    "INSERT INTO job_items (
+                        job_id, ordinal, item_key, kind, source, destination,
+                        destination_assigned, state, provenance_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'planned', ?8)",
+                    params![
+                        job_id,
+                        ordinal as i64,
+                        item_key,
+                        kind,
+                        item_source,
+                        item_destination,
+                        assigned,
+                        provenance,
+                    ],
+                )
+                .is_err()
+            {
                 let _ = self.connection.execute_batch("ROLLBACK");
                 return Err(HistoryError::AdmissionFailed);
             }
         }
-        if let Some(source_intent) = batch_source_intent.as_deref() {
-            let inserted = self.connection.execute(
-                "INSERT INTO batch_source_intents (job_id, schema_version, kind, intent_json)
-                 VALUES (?1, 1, 'nscb.copy_batch_sources', ?2)",
-                params![job_id, source_intent],
-            );
-            if inserted.is_err() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(HistoryError::AdmissionFailed);
-            }
-        }
-        for (ordinal, item) in input.items.iter().enumerate() {
-            if is_independent_batch && item.provenance.is_none() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(HistoryError::AdmissionFailed);
-            }
-            let item_source = match path_text(&item.source) {
-                Ok(value) => value,
-                Err(error) => {
-                    let _ = self.connection.execute_batch("ROLLBACK");
-                    return Err(error);
-                }
-            };
-            let (item_destination, destination_assigned) = match item.destination.as_ref() {
-                Some(destination) => match path_text(destination) {
-                    Ok(value) => (value.to_owned(), 1_i64),
-                    Err(error) => {
-                        let _ = self.connection.execute_batch("ROLLBACK");
-                        return Err(error);
-                    }
-                },
-                None => (String::new(), 0_i64),
-            };
-            let provenance = item
-                .provenance
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|_| HistoryError::AdmissionFailed)?;
-            let result = self.connection.execute(
-                "INSERT INTO job_items (\n                    job_id, ordinal, item_key, kind, source, destination,\n                    destination_assigned, state, provenance_json\n                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'planned', ?8)",
-                params![
-                    job_id,
-                    ordinal as i64,
-                    item.item_key,
-                    kind,
-                    item_source,
-                    item_destination,
-                    destination_assigned,
-                    provenance,
-                ],
-            );
-            if result.is_err() {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(HistoryError::AdmissionFailed);
-            }
-        }
-        let claim = self.connection.execute(
-            "INSERT INTO job_lease_claims
-             (claim_id, job_id, slot_id, claim_token, state, created_at, resolved_at)
-             VALUES (?1, ?2, ?3, ?4, 'outstanding',
-                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NULL)",
-            params![claim_token, job_id, reservation.slot_id(), claim_token],
-        );
-        if claim.is_err() {
+        if self
+            .connection
+            .execute(
+                "INSERT INTO job_lease_claims
+                 (claim_id, job_id, slot_id, claim_token, state, created_at, resolved_at)
+                 VALUES (?1, ?2, ?3, ?4, 'outstanding',
+                         strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), NULL)",
+                params![claim_token, job_id, reservation.slot_id(), claim_token],
+            )
+            .is_err()
+        {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::AdmissionFailed);
         }
@@ -586,6 +986,9 @@ impl HistoryStore {
         if matches!(job.state.as_str(), "admitted" | "running") {
             return Err(HistoryError::ActiveJob);
         }
+        if job.publication_state == "not_applicable" {
+            return Err(HistoryError::IneligibleJob);
+        }
         if !self.retry_claim_states_are_released(job_id, false)? {
             return Err(HistoryError::IneligibleJob);
         }
@@ -604,24 +1007,40 @@ impl HistoryStore {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or(HistoryError::IneligibleJob)?;
-        let destination_selection = match job.destination_selection.as_str() {
+        let destination_selection = match job
+            .destination_selection
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "explicit" => DestinationSelection::Explicit,
             "configured_output_dir" => DestinationSelection::ConfiguredOutputDirectory,
             "native_documents_output" => DestinationSelection::NativeDocumentsOutput,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let workspace_selection = match job.workspace_selection.as_str() {
+        let workspace_selection = match job
+            .workspace_selection
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "explicit" => WorkspaceSelection::Explicit,
             "host_default" => WorkspaceSelection::HostDefault,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let conflict_policy = match job.conflict_policy.as_str() {
+        let conflict_policy = match job
+            .conflict_policy
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "fail" => ConflictPolicyRecord::Fail,
             "replace" => ConflictPolicyRecord::Replace,
             "skip" => ConflictPolicyRecord::Skip,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let conflict_policy_provenance = match job.conflict_policy_provenance.as_str() {
+        let conflict_policy_provenance = match job
+            .conflict_policy_provenance
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "default" => ConflictPolicyProvenance::Default,
             "cli_replace" => ConflictPolicyProvenance::CliReplace,
             "cli_skip" => ConflictPolicyProvenance::CliSkip,
@@ -630,13 +1049,16 @@ impl HistoryStore {
             "retry_explicit_skip" => ConflictPolicyProvenance::RetryExplicitSkip,
             _ => return Err(HistoryError::IneligibleJob),
         };
+        if !conflict_policy.matches_provenance(conflict_policy_provenance) {
+            return Err(HistoryError::IneligibleJob);
+        }
         Ok(RetryIntent {
             job_id: job.job_id,
             invocation_cwd,
             source: PathBuf::from(job.source.ok_or(HistoryError::IneligibleJob)?),
-            destination: PathBuf::from(job.destination),
+            destination: PathBuf::from(job.destination.ok_or(HistoryError::IneligibleJob)?),
             destination_selection,
-            workspace: PathBuf::from(job.workspace),
+            workspace: PathBuf::from(job.workspace.ok_or(HistoryError::IneligibleJob)?),
             workspace_selection,
             conflict_policy,
             conflict_policy_provenance,
@@ -656,6 +1078,9 @@ impl HistoryStore {
         if matches!(job.state.as_str(), "admitted" | "running") {
             return Err(HistoryError::ActiveJob);
         }
+        if job.publication_state == "not_applicable" {
+            return Err(HistoryError::UnsupportedFailedItems);
+        }
         if !self.retry_claim_states_are_released(job_id, true)? {
             return Err(HistoryError::UnsupportedFailedItems);
         }
@@ -674,27 +1099,51 @@ impl HistoryStore {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or(HistoryError::IneligibleJob)?;
-        let destination = PathBuf::from(&job.destination);
-        let workspace = PathBuf::from(&job.workspace);
+        let destination = PathBuf::from(
+            job.destination
+                .as_deref()
+                .ok_or(HistoryError::IneligibleJob)?,
+        );
+        let workspace = PathBuf::from(
+            job.workspace
+                .as_deref()
+                .ok_or(HistoryError::IneligibleJob)?,
+        );
         if !destination.is_absolute() || !workspace.is_absolute() {
             return Err(HistoryError::IneligibleJob);
         }
-        let destination_selection = match job.destination_selection.as_str() {
+        let destination_selection = match job
+            .destination_selection
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "explicit" => DestinationSelection::Explicit,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let workspace_selection = match job.workspace_selection.as_str() {
+        let workspace_selection = match job
+            .workspace_selection
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "explicit" => WorkspaceSelection::Explicit,
             "host_default" => WorkspaceSelection::HostDefault,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let conflict_policy = match job.conflict_policy.as_str() {
+        let conflict_policy = match job
+            .conflict_policy
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "fail" => ConflictPolicyRecord::Fail,
             "replace" => ConflictPolicyRecord::Replace,
             "skip" => ConflictPolicyRecord::Skip,
             _ => return Err(HistoryError::IneligibleJob),
         };
-        let conflict_policy_provenance = match job.conflict_policy_provenance.as_str() {
+        let conflict_policy_provenance = match job
+            .conflict_policy_provenance
+            .as_deref()
+            .ok_or(HistoryError::IneligibleJob)?
+        {
             "default" => ConflictPolicyProvenance::Default,
             "cli_replace" => ConflictPolicyProvenance::CliReplace,
             "cli_skip" => ConflictPolicyProvenance::CliSkip,
@@ -703,6 +1152,9 @@ impl HistoryStore {
             "retry_explicit_skip" => ConflictPolicyProvenance::RetryExplicitSkip,
             _ => return Err(HistoryError::IneligibleJob),
         };
+        if !conflict_policy.matches_provenance(conflict_policy_provenance) {
+            return Err(HistoryError::IneligibleJob);
+        }
         if !matches!(
             job.publication_state.as_str(),
             "completed" | "not_completed"
@@ -743,7 +1195,7 @@ impl HistoryStore {
                     .transpose()?;
                 let (split_qualification, split_manifest_sha256) = match split_evidence {
                     Some((qualification, manifest_sha256)) => {
-                        (Some(qualification), Some(manifest_sha256))
+                        (qualification, Some(manifest_sha256))
                     }
                     None => (None, None),
                 };
@@ -811,6 +1263,13 @@ impl HistoryStore {
             .connection
             .unchecked_transaction()
             .map_err(|_| HistoryError::AdmissionFailed)?;
+        #[cfg(debug_assertions)]
+        if self
+            .install_test_failure_trigger("running_transition")
+            .is_err()
+        {
+            return Err(HistoryError::AdmissionFailed);
+        }
         let changed = transaction
             .execute(
                 "UPDATE jobs
@@ -856,42 +1315,124 @@ impl HistoryStore {
         job_id: &str,
         completion: &OperationCompletion,
     ) -> Result<(), HistoryError> {
-        let result = completion.result();
-        let state = history_state(result.state());
-        let outcome = result.outcome().map(operation_outcome);
-        let failure_code = result.failure().map(|failure| failure.code().as_str());
-        let cleanup_warning_code = result
-            .cleanup_warning()
-            .map(|failure| failure.code().as_str());
-        let publication_state = classify_publication(
-            result.outcome().is_some(),
-            result.failure().map(|failure| failure.code()),
-            result.artifacts().iter().map(|artifact| artifact.role()),
-        );
-        let artifact_retained = result.cleanup_artifact_retained()
-            || result
-                .artifacts()
-                .iter()
-                .any(|artifact| artifact.retained());
-        let pruneable =
-            if completion_entry_is_pruneable(state, publication_state, artifact_retained) {
-                1_i64
-            } else {
-                0_i64
-            };
-        let result_json =
-            serde_json::to_string(result).map_err(|_| HistoryError::CompletionFailed)?;
-        let snapshot_json = serde_json::to_string(&completion.snapshot())
-            .map_err(|_| HistoryError::CompletionFailed)?;
-        let evidence_json = serde_json::json!({
-            "sequence": completion.sequence(),
-            "snapshot": completion.snapshot(),
-        })
-        .to_string();
+        self.complete_with_history(job_id, HistoryCompletion::from_operation(completion)?)
+    }
 
+    #[cfg(test)]
+    pub(super) fn complete_no_publication_for_test(
+        &mut self,
+        job_id: &str,
+        completion: NoPublicationTestCompletion,
+    ) -> Result<(), HistoryError> {
+        self.complete_with_history(job_id, HistoryCompletion::no_publication(completion))
+    }
+
+    fn complete_with_history(
+        &mut self,
+        job_id: &str,
+        completion: HistoryCompletion,
+    ) -> Result<(), HistoryError> {
         self.connection
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|_| HistoryError::CompletionFailed)?;
+        #[cfg(debug_assertions)]
+        if self
+            .install_test_failure_trigger("terminal_completion")
+            .is_err()
+        {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(HistoryError::CompletionFailed);
+        }
+        let shape = self.connection.query_row(
+            "SELECT submission_kind, publication_state,
+                    (destination IS NULL AND destination_selection IS NULL
+                     AND workspace IS NULL AND workspace_selection IS NULL
+                     AND conflict_policy IS NULL AND conflict_policy_provenance IS NULL),
+                    (destination IS NOT NULL AND destination_selection IS NOT NULL
+                     AND workspace IS NOT NULL AND workspace_selection IS NOT NULL
+                     AND conflict_policy IS NOT NULL AND conflict_policy_provenance IS NOT NULL),
+                    parent_job_id IS NULL, parent_conflict_policy IS NULL,
+                    parent_conflict_policy_provenance IS NULL, retry_scope,
+                    (SELECT COUNT(*) FROM batch_intents WHERE job_id = jobs.job_id),
+                    (SELECT COUNT(*) FROM batch_source_intents WHERE job_id = jobs.job_id),
+                    (SELECT COUNT(*) FROM job_items WHERE job_id = jobs.job_id),
+                    (SELECT COUNT(*) FROM job_items
+                     WHERE job_id = jobs.job_id AND destination_assigned != 0),
+                    (SELECT COUNT(*) FROM job_items
+                     WHERE job_id = jobs.job_id AND provenance_json IS NOT NULL),
+                    (SELECT COUNT(*) FROM job_artifacts WHERE job_id = jobs.job_id)
+             FROM jobs WHERE job_id = ?1",
+            [job_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, bool>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, bool>(5)?,
+                    row.get::<_, bool>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
+                    row.get::<_, i64>(13)?,
+                ))
+            },
+        );
+        let shape = match shape {
+            Ok(shape) => shape,
+            Err(_) => {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                return Err(HistoryError::CompletionFailed);
+            }
+        };
+        let (
+            submission_kind,
+            admission_publication_state,
+            metadata_absent,
+            metadata_present,
+            parent_job_absent,
+            parent_policy_absent,
+            parent_provenance_absent,
+            retry_scope,
+            batch_intent_count,
+            source_intent_count,
+            item_count,
+            assigned_destination_count,
+            item_provenance_count,
+            artifact_count,
+        ) = shape;
+        let contract_valid = match completion.authority {
+            CompletionAuthority::Publishing => {
+                submission_kind == "single"
+                    && admission_publication_state != "not_applicable"
+                    && metadata_present
+            }
+            CompletionAuthority::NotApplicable => {
+                submission_kind == "single"
+                    && admission_publication_state == "not_applicable"
+                    && metadata_absent
+                    && parent_job_absent
+                    && parent_policy_absent
+                    && parent_provenance_absent
+                    && retry_scope == "all"
+                    && batch_intent_count == 0
+                    && source_intent_count == 0
+                    && item_count == 1
+                    && assigned_destination_count == 0
+                    && item_provenance_count == 0
+                    && artifact_count == 0
+                    && completion.artifact_rows.is_empty()
+            }
+        };
+        if !contract_valid {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(HistoryError::CompletionFailed);
+        }
+        let pruneable = i64::from(completion.pruneable);
         let update = self.connection.execute(
             "UPDATE jobs
              SET state = ?2, terminal_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
@@ -902,14 +1443,14 @@ impl HistoryStore {
                 AND state IN ('admitted', 'running')",
             params![
                 job_id,
-                state,
-                outcome,
-                failure_code,
-                cleanup_warning_code,
-                publication_state,
+                completion.state,
+                completion.outcome,
+                completion.failure_code,
+                completion.cleanup_warning_code,
+                completion.publication_state,
                 pruneable,
-                result_json,
-                snapshot_json,
+                completion.result_json,
+                completion.snapshot_json,
             ],
         );
         if !matches!(update, Ok(1)) {
@@ -924,10 +1465,10 @@ impl HistoryStore {
                  WHERE job_id = ?1 AND state IN ('planned', 'running')",
                 params![
                     job_id,
-                    item_state(state),
-                    outcome,
-                    failure_code,
-                    evidence_json
+                    item_state(completion.state),
+                    completion.outcome,
+                    completion.failure_code,
+                    completion.item_evidence_json,
                 ],
             )
             .is_err()
@@ -935,18 +1476,15 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
-        let artifact_rows = match artifact_projection_rows(result.artifacts()) {
-            Ok(rows) => rows,
-            Err(error) => {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(error);
-            }
-        };
-        if insert_artifact_projection(&self.connection, job_id, None, &artifact_rows).is_err() {
+        if insert_artifact_projection(&self.connection, job_id, None, &completion.artifact_rows)
+            .is_err()
+        {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
-        let claim_state = if matches!(publication_state, "completed" | "not_completed") {
+        let claim_state = if completion.authority == CompletionAuthority::NotApplicable
+            || matches!(completion.publication_state, "completed" | "not_completed")
+        {
             "released"
         } else {
             "unresolved"
@@ -1000,11 +1538,10 @@ impl HistoryStore {
             item.failure().map(|failure| failure.code()),
             item.artifacts().iter().map(|artifact| artifact.role()),
         );
-        let evidence_json = serde_json::json!({
+        let evidence_json = serialize_persisted_evidence(&serde_json::json!({
             "sequence": checkpoint.sequence(),
             "item": item,
-        })
-        .to_string();
+        }))?;
         let checkpoint_sequence =
             i64::try_from(checkpoint.sequence()).map_err(|_| HistoryError::CompletionFailed)?;
 
@@ -1125,17 +1662,16 @@ impl HistoryStore {
             } else {
                 0_i64
             };
-        let result_json =
-            serde_json::to_string(result).map_err(|_| HistoryError::CompletionFailed)?;
-        let snapshot_json = serde_json::to_string(&completion.snapshot())
-            .map_err(|_| HistoryError::CompletionFailed)?;
+        let result_json = serialize_persisted_evidence(result)?;
+        let snapshot = completion.snapshot();
+        let snapshot_json = serialize_persisted_evidence(&snapshot)?;
         let item_evidence = result
             .items()
             .iter()
             .map(|item| {
                 Ok((
                     item.item_key().to_owned(),
-                    serde_json::to_string(item).map_err(|_| HistoryError::CompletionFailed)?,
+                    serialize_persisted_evidence(item)?,
                 ))
             })
             .collect::<Result<Vec<_>, HistoryError>>()?;
@@ -1176,11 +1712,10 @@ impl HistoryStore {
                         item.artifacts().iter().map(|artifact| artifact.role()),
                     )
                     .to_owned(),
-                    serde_json::json!({
+                    serialize_persisted_evidence(&serde_json::json!({
                         "sequence": checkpoint.sequence(),
                         "item": item,
-                    })
-                    .to_string(),
+                    }))?,
                 ))
             }
             None => None,
@@ -1190,6 +1725,14 @@ impl HistoryStore {
         self.connection
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|_| HistoryError::CompletionFailed)?;
+        #[cfg(debug_assertions)]
+        if self
+            .install_test_failure_trigger("terminal_completion")
+            .is_err()
+        {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(HistoryError::CompletionFailed);
+        }
         let mut failed_checkpoint_used = false;
         for item in result.items() {
             let checkpoint_state = self
@@ -1347,7 +1890,8 @@ impl HistoryStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT j.job_id, s.slot_key, s.slot_id, c.claim_token
+                "SELECT j.job_id, s.slot_key, s.slot_id, c.claim_id,
+                        c.claim_token, j.publication_state
                  FROM jobs j
                  JOIN job_lease_claims c ON c.job_id = j.job_id
                  JOIN lease_slots s ON s.slot_id = c.slot_id
@@ -1362,6 +1906,8 @@ impl HistoryStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })
             .map_err(|_| HistoryError::QueryFailed)?
@@ -1369,7 +1915,11 @@ impl HistoryStore {
             .map_err(|_| HistoryError::QueryFailed)?;
         drop(statement);
         let mut reconciled = 0;
-        for (job_id, slot_key, slot_id, claim_token) in claims {
+        for (job_id, slot_key, slot_id, claim_id, claim_token, initial_publication_state) in claims
+        {
+            if claim_id != claim_token {
+                continue;
+            }
             let Ok(lease) =
                 try_acquire_existing_claim(&self.path, &slot_key, &slot_id, &job_id, &claim_token)
             else {
@@ -1381,16 +1931,49 @@ impl HistoryStore {
             let verified = match self
                 .connection
                 .query_row(
-                    "SELECT j.state, c.slot_id, c.claim_token
+                    "SELECT j.state, j.publication_state, j.lease_slot_id,
+                            c.slot_id, c.claim_id, c.claim_token,
+                            j.submission_kind, j.parent_job_id,
+                            j.parent_conflict_policy,
+                            j.parent_conflict_policy_provenance, j.retry_scope,
+                            (SELECT COUNT(*) FROM batch_intents WHERE job_id = j.job_id),
+                            (SELECT COUNT(*) FROM batch_source_intents WHERE job_id = j.job_id),
+                            (SELECT COUNT(*) FROM job_items
+                             WHERE job_id = j.job_id AND destination_assigned != 0),
+                            (SELECT COUNT(*) FROM job_items
+                             WHERE job_id = j.job_id AND provenance_json IS NOT NULL),
+                            (SELECT COUNT(*) FROM job_items WHERE job_id = j.job_id),
+                            (SELECT COUNT(*) FROM job_artifacts WHERE job_id = j.job_id),
+                            (j.destination IS NULL AND j.destination_selection IS NULL
+                             AND j.workspace IS NULL AND j.workspace_selection IS NULL
+                             AND j.conflict_policy IS NULL
+                             AND j.conflict_policy_provenance IS NULL)
                      FROM jobs j
                      JOIN job_lease_claims c ON c.job_id = j.job_id
-                     WHERE j.job_id = ?1 AND c.state = 'outstanding'",
-                    [&job_id],
+                     WHERE j.job_id = ?1 AND c.state = 'outstanding'
+                       AND c.slot_id = ?2 AND c.claim_id = ?3
+                       AND c.claim_token = ?3",
+                    params![job_id, slot_id, claim_token],
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(6)?,
+                            row.get::<_, Option<String>>(7)?,
+                            row.get::<_, Option<String>>(8)?,
+                            row.get::<_, Option<String>>(9)?,
+                            row.get::<_, String>(10)?,
+                            row.get::<_, i64>(11)?,
+                            row.get::<_, i64>(12)?,
+                            row.get::<_, i64>(13)?,
+                            row.get::<_, i64>(14)?,
+                            row.get::<_, i64>(15)?,
+                            row.get::<_, i64>(16)?,
+                            row.get::<_, bool>(17)?,
                         ))
                     },
                 )
@@ -1402,20 +1985,89 @@ impl HistoryStore {
                     return Err(HistoryError::CompletionFailed);
                 }
             };
-            if verified != Some(("admitted".to_owned(), slot_id.clone(), claim_token.clone()))
-                && verified != Some(("running".to_owned(), slot_id.clone(), claim_token.clone()))
+            let Some(verified) = verified else {
+                let _ = self.connection.execute_batch("ROLLBACK");
+                continue;
+            };
+            let (
+                state,
+                publication_state,
+                job_slot,
+                claim_slot,
+                verified_claim_id,
+                verified_claim_token,
+                submission_kind,
+                parent_job_id,
+                parent_policy,
+                parent_provenance,
+                retry_scope,
+                batch_intents,
+                source_intents,
+                assigned_destinations,
+                item_provenance_count,
+                item_count,
+                artifact_count,
+                metadata_absent,
+            ) = verified;
+            if !matches!(state.as_str(), "admitted" | "running")
+                || job_slot.as_deref() != Some(slot_id.as_str())
+                || claim_slot != slot_id
+                || verified_claim_id != claim_token
+                || verified_claim_token != claim_token
+                || publication_state != initial_publication_state
             {
                 let _ = self.connection.execute_batch("ROLLBACK");
                 continue;
             }
+            let release_claim = match publication_state.as_str() {
+                "not_applicable" => {
+                    if submission_kind != "single"
+                        || parent_job_id.is_some()
+                        || parent_policy.is_some()
+                        || parent_provenance.is_some()
+                        || retry_scope != "all"
+                        || batch_intents != 0
+                        || source_intents != 0
+                        || assigned_destinations != 0
+                        || item_provenance_count != 0
+                        || item_count != 1
+                        || artifact_count != 0
+                        || !metadata_absent
+                    {
+                        let _ = self.connection.execute_batch("ROLLBACK");
+                        return Err(HistoryError::CompletionFailed);
+                    }
+                    true
+                }
+                "not_started"
+                | "unknown"
+                | "uncertain"
+                | "published_unresolved"
+                | "completed"
+                | "not_completed" => {
+                    if metadata_absent {
+                        let _ = self.connection.execute_batch("ROLLBACK");
+                        return Err(HistoryError::CompletionFailed);
+                    }
+                    false
+                }
+                _ => {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    return Err(HistoryError::CompletionFailed);
+                }
+            };
             let changed = self.connection.execute(
                 "UPDATE jobs
                  SET state = 'interrupted',
                      terminal_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                     failure_code = 'interrupted', publication_state = 'unknown',
+                     failure_code = 'interrupted',
+                     publication_state = CASE
+                         WHEN publication_state = 'not_applicable'
+                         THEN 'not_applicable' ELSE 'unknown' END,
                      pruneable = 0
-                 WHERE job_id = ?1 AND state IN ('admitted', 'running')",
-                [&job_id],
+                 WHERE job_id = ?1 AND state IN ('admitted', 'running')
+                   AND publication_state = ?2",
+                params![job_id, publication_state],
             );
             match changed {
                 Ok(1) => {}
@@ -1444,11 +2096,21 @@ impl HistoryStore {
             if !matches!(
                 self.connection.execute(
                     "UPDATE job_lease_claims
-                     SET state = 'unresolved',
+                     SET state = ?4,
                          resolved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                      WHERE job_id = ?1 AND slot_id = ?2
-                       AND claim_token = ?3 AND state = 'outstanding'",
-                    params![job_id, slot_id, claim_token],
+                       AND claim_id = ?3 AND claim_token = ?3
+                       AND state = 'outstanding'",
+                    params![
+                        job_id,
+                        slot_id,
+                        claim_token,
+                        if release_claim {
+                            "released"
+                        } else {
+                            "unresolved"
+                        }
+                    ],
                 ),
                 Ok(1)
             ) {
@@ -1507,7 +2169,7 @@ impl HistoryStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT items.item_key, items.kind, items.source, items.destination,\n                       items.destination_assigned, items.state, items.outcome,\n                       items.failure_code, items.evidence_json, items.provenance_json,\n                       checkpoints.item_state, checkpoints.outcome,\n                       checkpoints.failure_code, checkpoints.publication_state,\n                       checkpoints.evidence_json, checkpoints.sequence\n                 FROM job_items items\n                LEFT JOIN batch_item_checkpoints checkpoints\n                  ON checkpoints.job_id = items.job_id\n                 AND checkpoints.item_key = items.item_key\n                WHERE items.job_id = ?1 ORDER BY items.ordinal",
+                "SELECT items.item_key, items.kind, items.source, items.destination,\n                       items.destination_assigned, items.state, items.outcome,\n                       items.failure_code, items.evidence_json, items.provenance_json,\n                       checkpoints.item_state, checkpoints.outcome,\n                       checkpoints.failure_code, checkpoints.publication_state,\n                       checkpoints.evidence_json, checkpoints.sequence,\n                       jobs.publication_state\n                 FROM job_items items\n                 JOIN jobs ON jobs.job_id = items.job_id\n                LEFT JOIN batch_item_checkpoints checkpoints\n                  ON checkpoints.job_id = items.job_id\n                 AND checkpoints.item_key = items.item_key\n                WHERE items.job_id = ?1 ORDER BY items.ordinal",
             )
             .map_err(|_| HistoryError::QueryFailed)?;
         let rows = statement
@@ -1541,7 +2203,9 @@ impl HistoryStore {
                             checkpoint_sequence.unwrap_or_default(),
                         )
                     })?;
+                let job_publication_state: String = row.get(16)?;
                 if destination.is_none()
+                    && job_publication_state != "not_applicable"
                     && !matches!(
                         (state.as_str(), failure_code.as_deref()),
                         ("planned", None)
@@ -1657,7 +2321,7 @@ impl HistoryStore {
             return Err(HistoryError::VersionUnsupported);
         }
         let needs_registry_finalize = matches!(version, 0..=2)
-            || (matches!(version, 3..=5)
+            || (matches!(version, 3..=6)
                 && database_has_table(&self.connection, "history_registry")?
                 && self
                     .connection
@@ -1687,6 +2351,10 @@ impl HistoryStore {
         }
         if version == 4 {
             migrate_v4_to_v5(&mut self.connection, &self.path)?;
+            version = self.schema_version()?;
+        }
+        if version == 5 {
+            migrate_v5_to_v6(&mut self.connection, &self.path)?;
             version = self.schema_version()?;
         }
         if needs_registry_finalize {
@@ -1769,7 +2437,8 @@ struct FailedItemsRetrySplitQualificationRecord {
     kind: FailedItemsRetrySplitQualificationKind,
     manifest_schema_version: u16,
     original_size_bytes: u64,
-    original_sha256: String,
+    #[serde(default)]
+    original_sha256: Option<String>,
     manifest_sha256: String,
 }
 
@@ -1780,23 +2449,29 @@ enum FailedItemsRetrySplitQualificationKind {
 }
 
 impl FailedItemsRetrySplitQualificationRecord {
-    fn to_runtime(&self) -> Result<(SplitQualification, Sha256Digest), HistoryError> {
+    fn to_runtime(&self) -> Result<(Option<SplitQualification>, Sha256Digest), HistoryError> {
         if self.kind != FailedItemsRetrySplitQualificationKind::LocalSplitReceipt
             || self.manifest_schema_version != 1
             || self.original_size_bytes == 0
         {
             return Err(HistoryError::UnsupportedFailedItems);
         }
-        let original_sha256 = Sha256Digest::parse_hex(&self.original_sha256)
+        let original_sha256 = self
+            .original_sha256
+            .as_deref()
+            .map(Sha256Digest::parse_hex)
+            .transpose()
             .map_err(|_| HistoryError::UnsupportedFailedItems)?;
         let manifest_sha256 = Sha256Digest::parse_hex(&self.manifest_sha256)
             .map_err(|_| HistoryError::UnsupportedFailedItems)?;
         Ok((
-            SplitQualification::local_receipt(
-                self.manifest_schema_version,
-                self.original_size_bytes,
-                original_sha256,
-            ),
+            original_sha256.map(|original_sha256| {
+                SplitQualification::local_receipt(
+                    self.manifest_schema_version,
+                    self.original_size_bytes,
+                    original_sha256,
+                )
+            }),
             manifest_sha256,
         ))
     }
@@ -1857,13 +2532,25 @@ pub(super) fn validate_failed_items_retry_intent(
     ) {
         return Err(HistoryError::UnsupportedFailedItems);
     }
+    let job_destination = job
+        .destination
+        .as_deref()
+        .ok_or(HistoryError::UnsupportedFailedItems)?;
+    let job_workspace = job
+        .workspace
+        .as_deref()
+        .ok_or(HistoryError::UnsupportedFailedItems)?;
+    let job_conflict_policy = job
+        .conflict_policy
+        .as_deref()
+        .ok_or(HistoryError::UnsupportedFailedItems)?;
     if record.plan.kind != "copy_batch_plan"
         || record.plan.nscb_version.is_empty()
         || !record.plan.destination_directory.is_absolute()
         || !record.plan.workspace.is_absolute()
-        || record.plan.destination_directory != Path::new(&job.destination)
-        || record.plan.workspace != Path::new(&job.workspace)
-        || record.plan.conflict_policy != job.conflict_policy
+        || record.plan.destination_directory != Path::new(job_destination)
+        || record.plan.workspace != Path::new(job_workspace)
+        || record.plan.conflict_policy != job_conflict_policy
         || record.plan.items.len() != job.items.len()
         || record.selections.len() != job.items.len()
     {
@@ -2476,9 +3163,14 @@ pub(super) fn completion_entry_is_pruneable(
     publication_state: &str,
     artifact_retained: bool,
 ) -> bool {
-    state != "interrupted"
-        && !artifact_retained
-        && matches!(publication_state, "completed" | "not_completed")
+    matches!(
+        state,
+        "succeeded" | "completed_with_issues" | "failed" | "cancelled"
+    ) && !artifact_retained
+        && matches!(
+            publication_state,
+            "completed" | "not_completed" | "not_applicable"
+        )
 }
 
 #[derive(Debug)]
