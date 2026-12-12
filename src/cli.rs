@@ -10,6 +10,8 @@ use crate::standalone::history::{
 use crate::standalone::{CopyDestinationSelection, StandaloneConfig};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use nscb::MacosMtpAdapter;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+use nscb::WindowsMtpAdapter;
 use nscb::{
     CancellationHandle, ConflictPolicy, ContainerProbeError, ContainerProbeErrorCode,
     CopyBatchCheckpointError, CopyBatchEventConsumer, CopyBatchEventKind, CopyBatchPlan,
@@ -1050,7 +1052,10 @@ pub(crate) fn run_with_standalone_config(
 ) -> i32 {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let device_host = MacosMtpAdapter::new();
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")
+    )))]
     let device_host = UnavailableDeviceDiscoveryHost;
     #[cfg(target_os = "macos")]
     {
@@ -1064,7 +1069,35 @@ pub(crate) fn run_with_standalone_config(
             None,
         )
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        if is_device_command(args) {
+            let device_host = WindowsMtpAdapter::new();
+            let result = run_with_control(args, engine, &device_host, Some(config), stdout, stderr);
+            if device_host.teardown().is_err() {
+                let _ = writeln!(stderr, "device_adapter_teardown_failed");
+                for failure in device_host.outstanding_native_settlement_failures().iter() {
+                    let _ = writeln!(stderr, "device_native_settlement={}", failure.code());
+                }
+                EXIT_INTERNAL
+            } else {
+                result
+            }
+        } else {
+            run_with_control(
+                args,
+                engine,
+                &UnavailableDeviceDiscoveryHost,
+                Some(config),
+                stdout,
+                stderr,
+            )
+        }
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))
+    ))]
     {
         run_with_control(args, engine, &device_host, Some(config), stdout, stderr)
     }
@@ -1097,6 +1130,11 @@ pub(crate) fn run_with_reporting_and_standalone_config(
 pub(crate) fn is_copy_command(args: &[OsString]) -> bool {
     args.first()
         .is_some_and(|argument| argument == OsStr::new("copy"))
+}
+
+fn is_device_command(args: &[OsString]) -> bool {
+    args.first()
+        .is_some_and(|argument| argument == OsStr::new("device"))
 }
 
 pub(crate) fn is_copy_batch_command(args: &[OsString]) -> bool {
@@ -1151,10 +1189,7 @@ fn run_with_control(
     if let Some(exit) = run_split_finalization_if_requested(args, stdout, stderr) {
         return exit;
     }
-    if args
-        .first()
-        .is_some_and(|argument| argument == OsStr::new("device"))
-    {
+    if is_device_command(args) {
         return run_device_command(args, engine, device_host, stdout, stderr);
     }
     if args
@@ -1365,6 +1400,24 @@ impl DeviceCommandHost for MacosMtpAdapter {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+impl DeviceCommandHost for WindowsMtpAdapter {
+    fn inspect_selected(
+        &self,
+        engine: &Engine,
+        selector: &DeviceSelector,
+        context: &DeviceDiscoveryContext<'_>,
+        include_diagnostics: bool,
+    ) -> DeviceCommandInspection {
+        let (result, diagnostics) =
+            self.inspect_selected_with_diagnostics(engine, selector, context, include_diagnostics);
+        DeviceCommandInspection {
+            result,
+            diagnostics,
+        }
+    }
+}
+
 enum DeviceCommandAction {
     List,
     Inspect(DeviceSelector),
@@ -1459,7 +1512,7 @@ fn run_device_command(
         }
         Err(DeviceCommandParseError::InvalidSelector) => {
             return emit_device_error(
-                DeviceDiscoveryErrorCode::InvalidSelector,
+                DeviceDiscoveryError::new(DeviceDiscoveryErrorCode::InvalidSelector),
                 json_requested,
                 stdout,
                 stderr,
@@ -1471,7 +1524,7 @@ fn run_device_command(
         Ok(cancellation) => cancellation,
         Err(_) => {
             return emit_device_error(
-                DeviceDiscoveryErrorCode::DiscoveryFailed,
+                DeviceDiscoveryError::new(DeviceDiscoveryErrorCode::DiscoveryFailed),
                 invocation.json,
                 stdout,
                 stderr,
@@ -1483,8 +1536,19 @@ fn run_device_command(
         Instant::now() + DEVICE_INVOCATION_DEADLINE,
     );
 
+    run_device_invocation(invocation, engine, host, &context, stdout, stderr)
+}
+
+fn run_device_invocation(
+    invocation: DeviceCommandInvocation,
+    engine: &Engine,
+    host: &dyn DeviceCommandHost,
+    context: &DeviceDiscoveryContext<'_>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
     match invocation.action {
-        DeviceCommandAction::List => match engine.discover_devices_with_context(host, &context) {
+        DeviceCommandAction::List => match engine.discover_devices_with_context(host, context) {
             Ok(devices) if invocation.json => {
                 let document = SuccessDocument {
                     schema_version: 1,
@@ -1506,15 +1570,15 @@ fn run_device_command(
                     report_output_failure(stderr)
                 }
             }
-            Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
+            Err(error) => emit_device_error(error, invocation.json, stdout, stderr),
         },
         DeviceCommandAction::Inspect(selector) => {
-            let attempt =
-                host.inspect_selected(engine, &selector, &context, invocation.diagnostics);
+            let attempt = host.inspect_selected(engine, &selector, context, invocation.diagnostics);
             if invocation.diagnostics && !write_device_diagnostics(&attempt.diagnostics, stderr) {
                 return EXIT_INTERNAL;
             }
-            match attempt.result {
+            let result = nscb::check_context_result(context, attempt.result);
+            match result {
                 Ok(inspection) if invocation.json => {
                     let document = SuccessDocument {
                         schema_version: 1,
@@ -1536,7 +1600,7 @@ fn run_device_command(
                         report_output_failure(stderr)
                     }
                 }
-                Err(error) => emit_device_error(error.code(), invocation.json, stdout, stderr),
+                Err(error) => emit_device_error(error, invocation.json, stdout, stderr),
             }
         }
     }
@@ -1549,13 +1613,35 @@ fn write_device_diagnostics(lines: &[String], stderr: &mut dyn Write) -> bool {
 }
 
 fn emit_device_error(
-    code: DeviceDiscoveryErrorCode,
+    error: DeviceDiscoveryError,
     json: bool,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    let code = error.code();
     let exit_class = exit_for_device_error(code);
     if json {
+        let failures = error
+            .native_settlement_failures()
+            .iter()
+            .map(|failure| failure.code())
+            .collect::<Vec<_>>();
+        if !failures.is_empty() {
+            let document = serde_json::json!({
+                "schema_version": 1,
+                "kind": "error",
+                "nscb_version": env!("CARGO_PKG_VERSION"),
+                "error": {
+                    "code": code.as_str(),
+                    "native_settlement_failures": failures,
+                }
+            });
+            return if write_json(&document, stdout) {
+                exit_class
+            } else {
+                EXIT_INTERNAL
+            };
+        }
         return emit_error(stdout, code.as_str(), exit_class);
     }
     if writeln!(
@@ -1563,12 +1649,16 @@ fn emit_device_error(
         "{}",
         crate::localization::english::device_error(code)
     )
-    .is_ok()
+    .is_err()
     {
-        exit_class
-    } else {
-        EXIT_INTERNAL
+        return EXIT_INTERNAL;
     }
+    for failure in error.native_settlement_failures().iter() {
+        if writeln!(stderr, "device_native_settlement={}", failure.code()).is_err() {
+            return EXIT_INTERNAL;
+        }
+    }
+    exit_class
 }
 
 fn exit_for_device_error(code: DeviceDiscoveryErrorCode) -> i32 {
@@ -1599,11 +1689,13 @@ fn exit_for_device_error(code: DeviceDiscoveryErrorCode) -> i32 {
 #[cfg(test)]
 mod device_cli_contract_tests {
     use super::{
-        EXIT_CANCELLED, EXIT_PROVIDER_DEVICE, exit_for_device_error, run_with_device_host,
+        EXIT_CANCELLED, EXIT_PROVIDER_DEVICE, exit_for_device_error, is_device_command,
+        run_with_device_host,
     };
     use nscb::{
         CapabilityEvidence, CapabilityEvidenceKind, ConnectionIdentity, DeviceAdapterError,
-        DeviceCapability, DeviceDiscoveryErrorCode, DeviceDiscoveryHost, DeviceIdentityEvidence,
+        DeviceCapability, DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost,
+        DeviceIdentityEvidence, DeviceNativeSettlementFailure, DeviceNativeSettlementFailures,
         DeviceObservation, DeviceProtocol, DeviceSelector, DeviceTransportKind, Engine,
         EvidenceProvenance, ResponderIdentity, ResponderInstanceIdentity, StableIdentityProof,
         TransportIdentity,
@@ -1611,6 +1703,16 @@ mod device_cli_contract_tests {
     use serde_json::Value;
     use std::ffi::OsString;
     use std::io::{self, Write};
+
+    #[test]
+    fn native_windows_device_adapter_lifecycle_is_selected_only_for_device_commands() {
+        assert!(is_device_command(&[
+            OsString::from("device"),
+            OsString::from("list")
+        ]));
+        assert!(!is_device_command(&[OsString::from("probe")]));
+        assert!(!is_device_command(&[]));
+    }
 
     struct FakeHost(Result<Vec<DeviceObservation>, DeviceAdapterError>);
 
@@ -1650,6 +1752,95 @@ mod device_cli_contract_tests {
         }
     }
 
+    struct CancelAfterHostError {
+        cancellation: nscb::CancellationHandle,
+        inspections: std::sync::atomic::AtomicUsize,
+    }
+
+    impl DeviceDiscoveryHost for CancelAfterHostError {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+
+        fn discover_with_context(
+            &self,
+            _context: &nscb::DeviceDiscoveryContext<'_>,
+        ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+    }
+
+    impl super::DeviceCommandHost for CancelAfterHostError {
+        fn inspect_selected(
+            &self,
+            engine: &Engine,
+            selector: &DeviceSelector,
+            context: &nscb::DeviceDiscoveryContext<'_>,
+            _include_diagnostics: bool,
+        ) -> super::DeviceCommandInspection {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let result = engine.inspect_device_with_context(self, selector, context);
+            self.cancellation.cancel();
+            super::DeviceCommandInspection {
+                result,
+                diagnostics: Vec::new(),
+            }
+        }
+    }
+
+    struct NativeSettlementFailureHost {
+        cancellation: nscb::CancellationHandle,
+        failures: DeviceNativeSettlementFailures,
+        inspections: std::sync::atomic::AtomicUsize,
+    }
+
+    impl DeviceDiscoveryHost for NativeSettlementFailureHost {
+        fn discover(&self) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+
+        fn discover_with_context(
+            &self,
+            _context: &nscb::DeviceDiscoveryContext<'_>,
+        ) -> Result<Vec<DeviceObservation>, DeviceAdapterError> {
+            Err(DeviceAdapterError::DiscoveryFailed)
+        }
+    }
+
+    impl super::DeviceCommandHost for NativeSettlementFailureHost {
+        fn inspect_selected(
+            &self,
+            _engine: &Engine,
+            _selector: &DeviceSelector,
+            _context: &nscb::DeviceDiscoveryContext<'_>,
+            include_diagnostics: bool,
+        ) -> super::DeviceCommandInspection {
+            self.inspections
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.cancellation.cancel();
+            let failure_codes = self
+                .failures
+                .iter()
+                .map(DeviceNativeSettlementFailure::code)
+                .collect::<Vec<_>>();
+            super::DeviceCommandInspection {
+                result: Err(DeviceDiscoveryError::with_native_settlement_failures(
+                    DeviceDiscoveryErrorCode::DiscoveryFailed,
+                    self.failures,
+                )),
+                diagnostics: if include_diagnostics {
+                    failure_codes
+                        .iter()
+                        .map(|code| format!("native_settlement={code}"))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+    }
+
     fn fake_host() -> FakeHost {
         FakeHost(Ok(vec![DeviceObservation::new(
             DeviceIdentityEvidence::stable(
@@ -1667,6 +1858,28 @@ mod device_cli_contract_tests {
             )],
             ResponderInstanceIdentity::new("fixture-instance"),
         )]))
+    }
+
+    fn settlement_failure_sets() -> Vec<DeviceNativeSettlementFailures> {
+        let failures = [
+            DeviceNativeSettlementFailure::CancellationDispatch,
+            DeviceNativeSettlementFailure::WorkerSettlement,
+            DeviceNativeSettlementFailure::DispatcherSettlement,
+            DeviceNativeSettlementFailure::WpdClose,
+            DeviceNativeSettlementFailure::ComInterfaceRevocation,
+        ];
+        (1..(1u8 << failures.len()))
+            .map(|mask| {
+                failures
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1u8 << *bit) != 0)
+                    .fold(
+                        DeviceNativeSettlementFailures::empty(),
+                        |set, (_, failure)| set.with(*failure),
+                    )
+            })
+            .collect()
     }
 
     #[test]
@@ -1911,6 +2124,121 @@ mod device_cli_contract_tests {
         assert!(stderr.is_empty());
         let document: Value = serde_json::from_slice(&stdout).unwrap();
         assert_eq!(document["error"]["code"], "cancelled");
+    }
+
+    #[test]
+    fn device_inspection_preserves_cancellation_after_host_error() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let cancellation = nscb::CancellationHandle::new();
+        let context = nscb::DeviceDiscoveryContext::new(
+            &cancellation,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+        );
+        let invocation = match super::parse_device_command(&args(&[
+            "device",
+            "inspect",
+            "--device",
+            "fixture-device",
+            "--json",
+        ])) {
+            Ok(invocation) => invocation,
+            Err(_) => panic!("test device inspection arguments should parse"),
+        };
+        let host = CancelAfterHostError {
+            cancellation: cancellation.clone(),
+            inspections: std::sync::atomic::AtomicUsize::new(0),
+        };
+
+        let exit = super::run_device_invocation(
+            invocation,
+            &Engine::new(),
+            &host,
+            &context,
+            &mut stdout,
+            &mut stderr,
+        );
+
+        assert_eq!(exit, EXIT_CANCELLED);
+        assert_eq!(
+            host.inspections.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert!(stderr.is_empty());
+        let document: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(document["error"]["code"], "cancelled");
+    }
+
+    #[test]
+    fn native_settlement_failure_survives_public_result_mapping_with_or_without_diagnostics() {
+        for failures in settlement_failure_sets() {
+            let (expected_code, expected_exit) = if failures
+                == DeviceNativeSettlementFailures::one(
+                    DeviceNativeSettlementFailure::CancellationDispatch,
+                ) {
+                ("cancelled", EXIT_CANCELLED)
+            } else {
+                ("discovery_failed", EXIT_PROVIDER_DEVICE)
+            };
+            for diagnostics in [false, true] {
+                let mut stdout = Vec::new();
+                let mut stderr = Vec::new();
+                let cancellation = nscb::CancellationHandle::new();
+                let context = nscb::DeviceDiscoveryContext::new(
+                    &cancellation,
+                    std::time::Instant::now() + std::time::Duration::from_secs(30),
+                );
+                let mut input = vec![
+                    "device".to_owned(),
+                    "inspect".to_owned(),
+                    "--device".to_owned(),
+                    "fixture-device".to_owned(),
+                    "--json".to_owned(),
+                ];
+                if diagnostics {
+                    input.push("--diagnostics".to_owned());
+                }
+                let input = input.into_iter().map(OsString::from).collect::<Vec<_>>();
+                let invocation = match super::parse_device_command(&input) {
+                    Ok(invocation) => invocation,
+                    Err(_) => panic!("test device inspection arguments should parse"),
+                };
+                let host = NativeSettlementFailureHost {
+                    cancellation: cancellation.clone(),
+                    failures,
+                    inspections: std::sync::atomic::AtomicUsize::new(0),
+                };
+
+                let exit = super::run_device_invocation(
+                    invocation,
+                    &Engine::new(),
+                    &host,
+                    &context,
+                    &mut stdout,
+                    &mut stderr,
+                );
+
+                assert_eq!(exit, expected_exit);
+                assert_eq!(
+                    host.inspections.load(std::sync::atomic::Ordering::SeqCst),
+                    1
+                );
+                let document: Value = serde_json::from_slice(&stdout).unwrap();
+                assert_eq!(document["error"]["code"], expected_code);
+                let expected_failures = failures
+                    .iter()
+                    .map(|failure| Value::String(failure.code().to_owned()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    document["error"]["native_settlement_failures"],
+                    Value::Array(expected_failures)
+                );
+                let stderr = String::from_utf8(stderr).unwrap();
+                for failure in failures.iter() {
+                    assert_eq!(stderr.contains(failure.code()), diagnostics);
+                }
+            }
+        }
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 The Engine and CLI share a read-only contract for listing, inspection,
 explicit selection, capability negotiation, and plan revalidation. A native
-DBI MTP adapter is built for macOS arm64. Other targets return
-`AdapterUnavailable` with exit code 5. A successful empty result means
+DBI MTP adapter is built for macOS arm64 and Windows x64 MSVC. Other targets
+return `AdapterUnavailable` with exit code 5. A successful empty result means
 discovery completed and found no supported device.
 
 On macOS arm64, `device list` performs passive USB enumeration and does not
@@ -15,12 +15,82 @@ read files, change device data, reset the device, or try to displace another
 local client. Generic metadata responses add no `Qualified` capability
 evidence.
 
-The production adapter is limited to macOS arm64 and the tested DBI USB
-profile: VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP
-class tuple `06/01/01`, bulk IN `0x81`, and bulk OUT `0x01`. It does not set the
-USB configuration or alternate setting. `nusb` is pinned to 0.2.9 for this
-target. The adapter uses the crate's blocking `MaybeFuture::wait()` API and
-does not enable its optional Tokio or smol features. `nusb` is licensed under
+On Windows x64 MSVC, `device list` uses Windows Portable Devices (WPD) manager
+enumeration plus passive Configuration Manager PnP metadata to admit the
+supported USB MTP profile. It does not open WPD device sessions during
+discovery. `device inspect --device <selector>` opens only the explicitly
+selected WPD device with read access and shared read/write access, enumerates
+at most 16 storage functional objects, and queries an allowlist of their
+properties. It does not enumerate device-root objects, recurse, read file
+contents, or modify device content. Storage metadata is positive `Observed`
+inventory evidence when present; an empty collection returns
+`ProbeUnavailable`. Storage metadata does not qualify transfer capabilities.
+The profile resolver obtains the configured root devnode independently with
+Configuration Manager before walking the resolved devnode ancestry. It accepts
+`CR_NO_SUCH_DEVNODE` as normal termination only at that independently
+identified root; a successful presence check on another node is insufficient.
+Root lookup and incomplete or ambiguous ancestry failures fail closed.
+
+The Windows adapter registers for USB-interface notifications when the adapter
+is created and retains that registration across successive discovery and
+inspection calls. Each call owns and settles its COM apartment, WPD manager or
+session, worker, cancellation dispatcher, and per-device lease. Adapter
+teardown stops new calls, unregisters on the owner thread outside the callback,
+waits for admitted callbacks and active calls to settle, then releases callback
+context. A failed unregister or quiescence check is surfaced and callback
+ownership remains retained.
+
+An unchanged attachment keeps its generation across calls. Every USB interface
+notification conservatively invalidates current generations. Enumeration
+failure, cancellation during reconciliation, a notification racing a scan,
+synchronization failure, or another known monitoring gap also invalidates
+generations. The next complete reconciliation assigns new tokens from a
+process-wide monotonic clock, so tracker reinitialization cannot reuse a token.
+Generation exhaustion fails closed. If a full snapshot cannot be trusted, the
+adapter returns an error instead of carrying an earlier attachment identity
+forward.
+
+Windows selectors are domain-separated hashes of the supported VID/PID and a
+non-port-derived USB instance component. The instance component is a candidate
+physical serial, not proof by system uniqueness alone that the selector is
+stable across physical reconnects. The single approved qualification host
+campaign must establish selector stability on the manually launched DBI
+responder before that physical claim is treated as qualified. Responder
+continuity remains `Unknown`; attachment identity does not establish responder
+identity.
+
+For cancellation during a selected WPD inspection, a per-call dispatcher
+marshals the opened device interface through COM's Global Interface Table and
+calls the device-wide WPD cancellation method from the dispatcher thread.
+Microsoft's WPD guidance recommends a separate `IPortableDevice` instance for
+each thread that calls WPD, so the current cross-thread, same-session
+cancellation arrangement does not establish that the worker's native request
+was cancelled or settled. WPD manager refresh and enumeration are synchronous
+and expose no per-operation cancellation method. WPD asynchronous bulk-property
+cancellation is scoped to a queued request context and completes through its
+callback; it does not cover manager operations, Open, functional-object
+enumeration, or other synchronous calls. These documented limitations are
+provider feasibility gates, not guarantees supplied by NSCB's invocation
+deadline.
+
+The adapter joins the operation worker, closes the WPD session, revokes COM
+interfaces, and releases the device lease only after native settlement is
+established. If worker or dispatcher settlement, WPD Close, or COM interface
+revocation is uncertain, the public error retains the sanitized native
+failure codes and ownership remains quarantined across adapter recreation;
+teardown reports the outstanding settlement state. A settled cancellation
+with only a cancellation-dispatch failure keeps the ordinary `Cancelled`
+error disposition and also reports that failure. The schema-v1 JSON error may
+include `error.native_settlement_failures`; it is omitted when the failure set
+is empty. These codes report cancellation or cleanup outcomes and never prove
+that native work settled.
+
+The macOS adapter is limited to macOS arm64 and the tested DBI USB profile:
+VID `0x057e`, PID `0x201d`, interface 0, alternate setting 0, MTP class tuple
+`06/01/01`, bulk IN `0x81`, and bulk OUT `0x01`. It does not set the USB
+configuration or alternate setting. `nusb` is pinned to 0.2.9 for this target.
+The adapter uses the crate's blocking `MaybeFuture::wait()` API and does not
+enable its optional Tokio or smol features. `nusb` is licensed under
 Apache-2.0 OR MIT; its macOS implementation uses IOKit. NSCB does not start or
 manage a separate USB service.
 
@@ -45,16 +115,15 @@ qualification remain subject to the separate obligations recorded under
   supported vendor/product pair and USB serial. The selector is a
   domain-separated SHA-256 digest. It is not authentication or a promise of
   anonymity.
-- **Connection identity:** an opaque digest of the current USB attachment
-  facts. A new attachment can have a different connection identity even when
-  the physical device and MTP responder remain the same.
+- **Connection identity:** an opaque host-issued token for the current
+  transport attachment. A new attachment can have a different connection
+  identity even when the physical device and MTP responder remain the same.
 - **Responder continuity:** `Known` only when the host has a positive basis to
   compare responder instances; otherwise `Unknown`. The macOS adapter reports
   `Unknown` because IOKit attachment identity alone does not establish
   responder identity.
-- **Attachment generation:** the current USB attachment represented by the
-  observed transport facts. It is a candidate connection identity, not a
-  responder-instance identifier.
+- **Attachment generation:** a host's token for the current USB attachment. It
+  is a candidate connection identity, not a responder-instance identifier.
 
 ## Identity and continuity
 

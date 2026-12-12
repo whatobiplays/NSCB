@@ -41,6 +41,9 @@ zeroize = "1.9"
 [dev-dependencies]
 rand = "=0.8.5"
 
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dev-dependencies]
+windows-core = "=0.62.2"
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 nusb = "=0.2.9"
 zstd = { version = "=0.14.4", default-features = false, features = ["vendored"] }
@@ -50,3 +53,19 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
+windows = { version = "=0.62.2", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_PortableDevices",
+    "Win32_Devices_Properties",
+    "Win32_Devices_Usb",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_Storage_FileSystem",
+] }

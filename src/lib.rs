@@ -100,15 +100,18 @@ pub use device::{
     CapabilityEvidence, CapabilityEvidenceKind, CapabilityNegotiation, ConnectionIdentity,
     DeviceAdapterError, DeviceCapability, DeviceCapabilityAssessment, DeviceCapabilityState,
     DeviceDiscoveryContext, DeviceDiscoveryError, DeviceDiscoveryErrorCode, DeviceDiscoveryHost,
-    DeviceIdentityEvidence, DeviceIdentityState, DeviceInspection, DeviceObservation,
-    DevicePlanBinding, DeviceProtocol, DeviceSelection, DeviceSelector, DeviceSelectorParseError,
-    DeviceSummary, DeviceTransportKind, EvidenceProvenance, ResponderContinuityState,
-    ResponderIdentity, ResponderInstanceContinuity, ResponderInstanceIdentity, StableIdentityProof,
-    TransportIdentity, UnavailableDeviceDiscoveryHost,
+    DeviceIdentityEvidence, DeviceIdentityState, DeviceInspection, DeviceNativeSettlementFailure,
+    DeviceNativeSettlementFailures, DeviceObservation, DevicePlanBinding, DeviceProtocol,
+    DeviceSelection, DeviceSelector, DeviceSelectorParseError, DeviceSummary, DeviceTransportKind,
+    EvidenceProvenance, ResponderContinuityState, ResponderIdentity, ResponderInstanceContinuity,
+    ResponderInstanceIdentity, StableIdentityProof, TransportIdentity,
+    UnavailableDeviceDiscoveryHost, check_context_result,
 };
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::MacosMtpAdapter;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+pub use device::WindowsMtpAdapter;
 pub use engine::{
     ContainerFormat, ContainerProbeEntry, ContainerProbeRequest, ContainerProbeResult, Engine,
 };
