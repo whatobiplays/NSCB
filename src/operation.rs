@@ -16022,6 +16022,205 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
+    mod xcz {
+        use super::*;
+        use crate::{Engine, XciToXczRequest, XczToXciRequest, test_synthetic_xci};
+
+        fn inspect_ordinary_xci(path: &Path) -> crate::recognition::XciConversionSource {
+            let result = Engine::new()
+                .recognize_content(crate::ContentRecognitionRequest::new(path))
+                .expect("recognize ordinary XCI");
+            assert_eq!(
+                result.recognition,
+                crate::RecognitionOutcome::Recognized {
+                    family: crate::RecognizedFamily::Xci,
+                    compression_variant: crate::CompressionVariant::NotEstablished,
+                }
+            );
+            let mut file = File::open(path).unwrap();
+            let length = file.metadata().unwrap().len();
+            let input = crate::recognition::inspect_xci_for_conversion(&mut file, length)
+                .expect("ordinary XCI with valid HFS0 prefix hashes");
+            assert_eq!(input.secure_members.len(), 2);
+            input
+        }
+
+        fn compress_canonical_xci(
+            source: &Path,
+            destination: &Path,
+            workspace: &Path,
+            keys: &Path,
+        ) -> test_synthetic_xci::Fixture {
+            let nsp = crate::synthetic_nsp_qualification::build_with_program_payload(
+                &vec![0xA5; 0x9000],
+                |_| {},
+            );
+            let canonical = test_synthetic_xci::build(
+                &nsp.meta_nca,
+                &nsp.program_nca,
+                &nsp.package,
+                &nsp.key_file,
+                ["meta_payload.nca", "program_payload.nca"],
+                false,
+            );
+            fs::write(source, &canonical.image).unwrap();
+            fs::write(keys, &canonical.key_file).unwrap();
+            let engine = Engine::new();
+            let plan = engine
+                .plan_xci_to_xcz(XciToXczRequest::new(source, destination, workspace, keys))
+                .expect("plan canonical compression");
+            let result = engine.execute_operation(plan, &OperationSession::new());
+            assert_eq!(result.state(), JobState::Succeeded);
+            assert_eq!(result.outcome(), Some(OperationOutcome::Compressed));
+            assert!(fs::read(source).unwrap() == canonical.image);
+            assert!(fs::read(keys).unwrap() == canonical.key_file);
+            canonical
+        }
+
+        #[test]
+        fn xci_compression_rejects_padded_normal_before_staging() {
+            let (control, xci, xcz, work) = fixture();
+            let canonical =
+                compress_canonical_xci(&xci, &xcz, &work, &control.path().join("keys.dat"));
+            let padded = test_synthetic_xci::with_padded_normal(canonical);
+
+            let (root, source, destination, workspace) = fixture();
+            let keys = root.path().join("keys.dat");
+            fs::write(&source, &padded.image).unwrap();
+            fs::write(&keys, &padded.key_file).unwrap();
+            let input = inspect_ordinary_xci(&source);
+            let unsupported = OperationFailureCode::UnsupportedContentProfile;
+            assert_eq!(
+                crate::xci_to_xcz::validate_empty_auxiliary_partitions(
+                    &mut File::open(&source).unwrap(),
+                    padded.image.len() as u64,
+                    &input,
+                ),
+                Err(unsupported)
+            );
+            let plan = Engine::new().plan_xci_to_xcz(XciToXczRequest::new(
+                &source,
+                &destination,
+                &workspace,
+                &keys,
+            ));
+            assert_eq!(plan.err().map(|error| error.code()), Some(unsupported));
+            assert!(!destination.exists());
+            assert_eq!(fs::read_dir(&workspace).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+            assert!(fs::read(source).unwrap() == padded.image);
+            assert!(fs::read(keys).unwrap() == padded.key_file);
+        }
+
+        // Reconstruction pads the root header to 32 KiB. Check the output layout
+        // before editing the second root entry and its empty normal partition.
+        fn pad_reconstructed_normal(path: &Path, planned: (u64, Sha256Digest)) -> Sha256Digest {
+            const ROOT: std::ops::Range<usize> = 0xF000..0x17000;
+            const NORMAL: std::ops::Range<usize> = 0x17200..0x17400;
+            const NORMAL_DIGEST: std::ops::Range<usize> = 0xF070..0xF090;
+
+            let mut image = fs::read(path).unwrap();
+            assert_eq!(image.len() as u64, planned.0);
+            assert!(Sha256Digest::digest(&image) == planned.1);
+            let input = inspect_ordinary_xci(path);
+            let normal = &input.root_entries[1];
+            assert!(image[0x130..0x138] == (ROOT.start as u64).to_le_bytes());
+            assert_eq!(input.root_hfs0_header_size, ROOT.len() as u64);
+            assert_eq!(normal.name, "normal");
+            assert_eq!(
+                (normal.offset, normal.length, normal.hashed_size),
+                (NORMAL.start as u64, 512, 512)
+            );
+            assert!(&image[NORMAL][..4] == b"HFS0");
+            assert!(image[NORMAL][4..].iter().all(|&byte| byte == 0));
+            assert!(image[NORMAL_DIGEST] == normal.digest);
+            assert!(&image[0x140..0x160] == Sha256Digest::digest(&image[ROOT]).as_bytes());
+
+            image[NORMAL][8..12].copy_from_slice(&496_u32.to_le_bytes());
+            let prefix = Sha256Digest::digest(&image[NORMAL]);
+            image[NORMAL_DIGEST].copy_from_slice(prefix.as_bytes());
+            let root = Sha256Digest::digest(&image[ROOT]);
+            image[0x140..0x160].copy_from_slice(root.as_bytes());
+            let mut stage = OpenOptions::new().write(true).open(path).unwrap();
+            stage.write_all(&image).unwrap();
+            stage.sync_all().unwrap();
+            let observed = inspect_file(&mut File::open(path).unwrap()).unwrap();
+            assert!(handle_identity(&stage) == Some(observed.identity));
+            assert_eq!(observed.snapshot.len, planned.0);
+            assert!(observed.sha256 == Sha256Digest::digest(&image));
+            assert!(observed.sha256 != planned.1);
+            inspect_ordinary_xci(path);
+            observed.sha256
+        }
+
+        #[test]
+        fn xcz_reconstruction_rejects_recognizable_xci_that_differs_from_plan() {
+            let (root, source, compressed, workspace) = fixture();
+            let keys = root.path().join("keys.dat");
+            let original = compress_canonical_xci(&source, &compressed, &workspace, &keys);
+            let compressed_bytes = fs::read(&compressed).unwrap();
+            let destination = root.path().join("reconstructed.xci");
+            let plan = Engine::new()
+                .plan_xcz_to_xci(XczToXciRequest::new(
+                    &compressed,
+                    &destination,
+                    &workspace,
+                    &keys,
+                ))
+                .expect("plan reconstruction from canonical XCZ");
+            let planned = planned_staged_output(&plan);
+            let stage = workspace
+                .join(plan.stage_directory_name.as_ref().unwrap())
+                .join(plan.stage_file_name.as_ref().unwrap());
+            let mut changed = None;
+            let result = execute_with_producer_and_checkpoint(
+                plan,
+                &OperationSession::new(),
+                |_, _, _| panic!("expected the XCZ reconstruction producer"),
+                |checkpoint| match checkpoint {
+                    // Execution rechecks the source after syncing the complete
+                    // stage and then compares the staged bytes with the plan.
+                    ExecutionCheckpoint::SourceEvidenceReadChunk
+                        if changed.is_none() && stage.is_file() =>
+                    {
+                        changed = Some(pad_reconstructed_normal(&stage, planned));
+                    }
+                    ExecutionCheckpoint::XciToNspSemanticVerification
+                    | ExecutionCheckpoint::BeforePromotion
+                    | ExecutionCheckpoint::BeforeAtomicPromotion => {
+                        panic!("changed stage passed the planned-byte check")
+                    }
+                    _ => {}
+                },
+            );
+            assert!(changed.is_some());
+            assert_eq!(result.state(), JobState::Failed);
+            assert_eq!(result.outcome(), None);
+            assert_eq!(
+                result.failure().unwrap().code(),
+                OperationFailureCode::ValidationFailed
+            );
+            assert!(!destination.exists());
+            assert!(result.cleanup_artifact_retained());
+            assert_eq!(
+                result.cleanup_warning().map(|warning| warning.code()),
+                Some(OperationFailureCode::CleanupIncomplete)
+            );
+            let retained = result
+                .artifacts()
+                .iter()
+                .find(|artifact| artifact.role() == OperationArtifactRole::StagedOutput)
+                .expect("changed stage retained for reconciliation");
+            assert!(retained.retained());
+            assert!(retained.recorded_sha256() == Some(planned.1));
+            assert!(retained.sha256() == changed);
+            assert!(fs::read(compressed).unwrap() == compressed_bytes);
+            assert!(fs::read(source).unwrap() == original.image);
+            assert!(fs::read(keys).unwrap() == original.key_file);
+        }
+    }
+
     #[test]
     fn xci_staged_output_corruption_is_rejected_with_retained_evidence() {
         let (_root, destination, workspace, plan) = xci_fixture_plan();

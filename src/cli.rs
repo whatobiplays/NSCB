@@ -2977,6 +2977,22 @@ mod nsp_nsz_cli_tests {
     }
 }
 
+fn report_multi_content_plan_error(
+    stderr: &mut dyn Write,
+    operation_label: &str,
+    verb: &str,
+    code: OperationFailureCode,
+) -> i32 {
+    // The reporting queue treats each write as a complete record. Formatting
+    // directly into the writer could fill several slots with one diagnostic.
+    let message = format!("{operation_label} {verb} failed: {code}");
+    if write_copy_record(stderr, &message) {
+        exit_for_operation_failure(code)
+    } else {
+        EXIT_INTERNAL
+    }
+}
+
 fn run_multi_content_command(
     args: &[OsString],
     engine: &Engine,
@@ -3186,8 +3202,7 @@ fn run_multi_content_command(
                     exit_for_operation_failure(error.code()),
                 );
             }
-            let _ = writeln!(stderr, "{operation_label} {verb} failed: {}", error.code());
-            return exit_for_operation_failure(error.code());
+            return report_multi_content_plan_error(stderr, operation_label, verb, error.code());
         }
     };
     let snapshot = plan.snapshot().clone();
@@ -8275,6 +8290,40 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn compression_plan_error_submits_one_complete_diagnostic() {
+        #[derive(Default)]
+        struct Records(Vec<Vec<u8>>);
+
+        impl Write for Records {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let report = |stderr: &mut dyn Write| {
+            super::report_multi_content_plan_error(
+                stderr,
+                "xci-to-xcz",
+                "compress",
+                nscb::OperationFailureCode::UnsupportedContentProfile,
+            )
+        };
+        let mut stderr = Records::default();
+        assert_eq!(report(&mut stderr), EXIT_INPUT);
+        assert_eq!(stderr.0.len(), 1);
+        assert_eq!(
+            stderr.0[0],
+            b"xci-to-xcz compress failed: unsupported_content_profile\n"
+        );
+        assert_eq!(report(&mut FailingWriter), EXIT_INTERNAL);
     }
 
     fn json_args(path: &std::path::Path) -> Vec<OsString> {

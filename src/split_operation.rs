@@ -10125,7 +10125,11 @@ mod producer_tests {
         Engine::new().execute_split(plan, &OperationSession::new())
     }
 
-    fn resolve_bytes(bundle: &Path, canonical: &Path, trust: &dyn SplitTrustStore) -> Vec<u8> {
+    fn resolve_reader(
+        bundle: &Path,
+        canonical: &Path,
+        trust: &dyn SplitTrustStore,
+    ) -> SegmentedFileReader {
         let resolution = Engine::new()
             .resolve_inputs_with(
                 InputResolutionRequest::new(bundle).with_path(canonical),
@@ -10138,10 +10142,58 @@ mod producer_tests {
             .iter()
             .map(|segment| open_segment_file(&segment.path, segment.size).unwrap())
             .collect();
-        let mut reader = SegmentedFileReader::from_segments(opened).unwrap();
+        SegmentedFileReader::from_segments(opened).unwrap()
+    }
+
+    fn resolve_bytes(bundle: &Path, canonical: &Path, trust: &dyn SplitTrustStore) -> Vec<u8> {
+        let mut reader = resolve_reader(bundle, canonical, trust);
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).unwrap();
         bytes
+    }
+
+    #[test]
+    fn legacy_xc_preserves_the_padded_normal_table_across_three_segments() {
+        use crate::test_synthetic_xci::{valid, with_padded_normal};
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("game.xci");
+        let bundle = root.path().join("game.xci.split");
+        let bytes = with_padded_normal(valid()).image;
+        let segment_size = bytes.len().div_ceil(3);
+        fs::write(&source, &bytes).unwrap();
+        let trust = LocalSplitTrustStore::new(root.path().join("state/split-trust"));
+        let plan = plan_split_for_tests(
+            SplitRequest::new(&source, &bundle).with_layout(SplitLayout::LegacyXc),
+            &trust,
+            segment_size as u64,
+            None,
+        )
+        .unwrap();
+        let result = Engine::new().execute_split(plan, &OperationSession::new());
+        assert_eq!(result.state(), crate::JobState::Succeeded);
+        assert_eq!(result.outcome(), Some(OperationOutcome::SplitCreated));
+        assert_eq!(
+            result.split_receipt_commit_state(),
+            Some(SplitReceiptCommitState::ConfirmedCommitted)
+        );
+        let output = result.split_output_paths().unwrap();
+        assert_eq!(output.layout(), SplitLayout::LegacyXc);
+        let directory = output.canonical_directory();
+        for index in 0..3 {
+            assert!(directory.join(format!("game.xc{index}")).is_file());
+        }
+        assert!(!directory.join("game.xc3").exists());
+        let mut reader = resolve_reader(&bundle, directory, &trust);
+        let mut recovered = Vec::new();
+        reader.read_to_end(&mut recovered).unwrap();
+        assert!(recovered == bytes);
+        let start = segment_size - 2;
+        reader.seek(SeekFrom::Start(start as u64)).unwrap();
+        let mut crossing = [0; 7];
+        reader.read_exact(&mut crossing).unwrap();
+        assert_eq!(crossing, bytes[start..start + 7]);
+        assert!(fs::read(source).unwrap() == bytes);
     }
 
     #[test]
