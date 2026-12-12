@@ -1,7 +1,9 @@
 //! Unit coverage for schema recovery, admission, leases, retention, and clearing.
 
 use super::storage::create_recovery_backup;
-use super::store::{classify_publication, completion_entry_is_pruneable};
+use super::store::{
+    NoPublicationTestTerminal, classify_publication, completion_entry_is_pruneable,
+};
 use super::*;
 #[cfg(unix)]
 use fs2::FileExt;
@@ -79,12 +81,15 @@ fn admission() -> AdmissionInput {
         submission_kind: SubmissionKind::Single,
         invocation_cwd: PathBuf::from("/fixture"),
         source: AdmissionSource::Single(PathBuf::from("/fixture/source.bin")),
-        destination: PathBuf::from("/fixture/output.bin"),
-        destination_selection: DestinationSelection::Explicit,
-        workspace: PathBuf::from("/fixture/workspace"),
-        workspace_selection: WorkspaceSelection::Explicit,
-        conflict_policy: ConflictPolicyRecord::Fail,
-        conflict_policy_provenance: ConflictPolicyProvenance::Default,
+        publication_applicability: nscb::PublicationApplicability::Publishing,
+        publication: Some(PublicationMetadata {
+            destination: PathBuf::from("/fixture/output.bin"),
+            destination_selection: DestinationSelection::Explicit,
+            workspace: PathBuf::from("/fixture/workspace"),
+            workspace_selection: WorkspaceSelection::Explicit,
+            conflict_policy: ConflictPolicyRecord::Fail,
+            conflict_policy_provenance: ConflictPolicyProvenance::Default,
+        }),
         parent_conflict_policy: None,
         parent_conflict_policy_provenance: None,
         parent_job_id: None,
@@ -97,6 +102,7 @@ fn admission() -> AdmissionInput {
             source: PathBuf::from("/fixture/source.bin"),
             destination: Some(PathBuf::from("/fixture/output.bin")),
             provenance: None,
+            evidence: None,
             split_qualification: None,
             split_manifest_sha256: None,
         }],
@@ -104,10 +110,10 @@ fn admission() -> AdmissionInput {
 }
 
 #[test]
-fn batch_admission_redacts_private_hashes_from_persisted_intents_and_provenance() {
+fn batch_admission_preserves_split_hashes_and_unrelated_hashes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
-    let private_hash = format!("{:064x}", 7);
+    let original_hash = format!("{:064x}", 7);
     let manifest_hash = format!("{:064x}", 8);
     let provenance = serde_json::json!({
         "schema_version": 1,
@@ -116,13 +122,14 @@ fn batch_admission_redacts_private_hashes_from_persisted_intents_and_provenance(
             "kind": "local_split_receipt",
             "manifest_schema_version": 1,
             "original_size_bytes": 512,
-            "original_sha256": private_hash,
+            "original_sha256": original_hash,
             "manifest_sha256": manifest_hash,
         }
     });
     let mut input = admission();
     input.submission_kind = SubmissionKind::IndependentBatch;
     input.source = AdmissionSource::IndependentBatch;
+    input.retry_scope = RetryScope::FailedItems;
     input.batch_intent = Some(serde_json::json!({
         "schema_version": 1,
         "kind": "nscb.copy_batch_intent",
@@ -163,20 +170,24 @@ fn batch_admission_redacts_private_hashes_from_persisted_intents_and_provenance(
             |row| row.get::<_, String>(0),
         )
         .unwrap();
-
     let item_provenance: serde_json::Value = serde_json::from_str(&item_provenance).unwrap();
     let batch_intent: serde_json::Value = serde_json::from_str(&batch_intent).unwrap();
     let batch_source_intent: serde_json::Value =
         serde_json::from_str(&batch_source_intent).unwrap();
-    for evidence in [&item_provenance, &batch_intent, &batch_source_intent] {
-        assert_private_hash_fields_absent(evidence);
-    }
     assert_eq!(
-        item_provenance["split_qualification"]["manifest_sha256"],
-        manifest_hash
+        item_provenance["split_qualification"]["original_sha256"],
+        original_hash
     );
     assert_eq!(
-        batch_source_intent["items"][0]["provenance"]["split_qualification"]["manifest_sha256"],
+        batch_source_intent["items"][0]["provenance"]["split_qualification"]["original_sha256"],
+        original_hash
+    );
+    assert_eq!(
+        batch_intent["selections"][0]["split_qualification"]["original_sha256"],
+        original_hash
+    );
+    assert_eq!(
+        item_provenance["split_qualification"]["manifest_sha256"],
         manifest_hash
     );
     assert_eq!(
@@ -217,10 +228,42 @@ fn query_rows_for_test(connection: &Connection, query: &str) -> Vec<Vec<Value>> 
         .unwrap()
 }
 
-fn no_publication_test_plan(root: &Path) -> super::store::NoPublicationTestPlan {
-    super::store::NoPublicationTestPlan {
+fn no_publication_history_fixture(root: &Path, name: &str) -> AdmissionInput {
+    let source = root.join(format!("{name}-source.bin"));
+    let plan_snapshot = serde_json::json!({
+        "kind": "operation_plan",
+        "source": {
+            "path": source,
+            "sha256": format!("{:064x}", 3),
+        },
+        "sources": [{
+            "path": source,
+            "sha256": format!("{:064x}", 4),
+        }],
+    });
+    AdmissionInput {
+        kind: JobKind::CopyThrough,
+        submission_kind: SubmissionKind::Single,
         invocation_cwd: root.to_path_buf(),
-        source: root.join("no-publication-source.bin"),
+        source: AdmissionSource::Single(source.clone()),
+        publication_applicability: nscb::PublicationApplicability::NotApplicable,
+        publication: None,
+        parent_conflict_policy: None,
+        parent_conflict_policy_provenance: None,
+        parent_job_id: None,
+        retry_scope: RetryScope::All,
+        required_providers: Vec::new(),
+        required_keys: Vec::new(),
+        items: vec![AdmissionItem {
+            item_key: "copy-through-0".to_owned(),
+            source,
+            destination: None,
+            provenance: None,
+            evidence: Some(plan_snapshot),
+            split_qualification: None,
+            split_manifest_sha256: None,
+        }],
+        batch_intent: None,
     }
 }
 
@@ -259,41 +302,26 @@ fn database_data_snapshot_for_test(connection: &Connection) -> Vec<(String, Vec<
         .collect()
 }
 
-fn assert_private_hash_fields_absent(value: &serde_json::Value) {
+fn assert_private_plan_content_hashes_absent(value: &serde_json::Value) {
     match value {
         serde_json::Value::Array(values) => {
             for value in values {
-                assert_private_hash_fields_absent(value);
+                assert_private_plan_content_hashes_absent(value);
             }
         }
         serde_json::Value::Object(object) => {
-            let is_operation_artifact = object.contains_key("artifact_id")
-                && object.contains_key("role")
-                && object.contains_key("path")
-                && object.contains_key("retained");
-            if is_operation_artifact {
-                assert!(
-                    !object.contains_key("sha256"),
-                    "private operation-artifact content hash persisted"
-                );
-                assert!(
-                    !object.contains_key("recorded_sha256"),
-                    "private operation-artifact recorded hash persisted"
-                );
-            }
-            let is_local_split_qualification =
-                object.get("kind").and_then(serde_json::Value::as_str)
-                    == Some("local_split_receipt")
-                    && object.contains_key("manifest_schema_version")
-                    && object.contains_key("original_size_bytes");
-            if is_local_split_qualification {
-                assert!(
-                    !object.contains_key("original_sha256"),
-                    "private Split source hash persisted"
-                );
+            if object.get("kind").and_then(serde_json::Value::as_str) == Some("operation_plan") {
+                if let Some(source) = object.get("source") {
+                    assert!(source.get("sha256").is_none(), "{source}");
+                }
+                if let Some(sources) = object.get("sources").and_then(serde_json::Value::as_array) {
+                    for source in sources {
+                        assert!(source.get("sha256").is_none(), "{source}");
+                    }
+                }
             }
             for value in object.values() {
-                assert_private_hash_fields_absent(value);
+                assert_private_plan_content_hashes_absent(value);
             }
         }
         _ => {}
@@ -500,7 +528,11 @@ fn typed_admission_rejects_conflict_policy_provenance_mismatches() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
     let mut bad_publication = admission();
-    bad_publication.conflict_policy = ConflictPolicyRecord::Replace;
+    bad_publication
+        .publication
+        .as_mut()
+        .unwrap()
+        .conflict_policy = ConflictPolicyRecord::Replace;
     assert!(matches!(
         HistoryStore::open_at(&path)
             .unwrap()
@@ -528,24 +560,28 @@ fn typed_admission_rejects_conflict_policy_provenance_mismatches() {
 }
 
 #[test]
-fn no_publication_terminal_records_keep_null_metadata_and_reject_retry() {
-    for completion in [
-        super::store::NoPublicationTestCompletion::Succeeded,
-        super::store::NoPublicationTestCompletion::Failed,
-        super::store::NoPublicationTestCompletion::Cancelled,
-    ] {
+fn no_publication_typed_history_completions_persist_null_metadata_and_reject_retry() {
+    for (index, terminal) in [
+        NoPublicationTestTerminal::Succeeded,
+        NoPublicationTestTerminal::Failed,
+        NoPublicationTestTerminal::Cancelled,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("jobs.sqlite3");
+        let input = no_publication_history_fixture(root.path(), &format!("terminal-{index}"));
         let pending = HistoryStore::open_at(&path)
             .unwrap()
-            .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+            .begin_admission(input)
             .unwrap();
         let job_id = pending.job_id().to_owned();
         let admitted = pending.commit().unwrap();
         let mut store = HistoryStore::open_at(&path).unwrap();
         store.begin_running(&job_id).unwrap();
         store
-            .complete_no_publication_for_test(&job_id, completion)
+            .complete_no_publication_for_test(&job_id, terminal)
             .unwrap();
 
         let detail = store.load(&job_id).unwrap();
@@ -562,9 +598,9 @@ fn no_publication_terminal_records_keep_null_metadata_and_reject_retry() {
         assert_eq!(detail.conflict_policy_provenance, None);
         assert_eq!(detail.items.len(), 1);
         assert_eq!(detail.items[0].destination, None);
-        assert_private_hash_fields_absent(detail.result.as_ref().unwrap());
-        assert_private_hash_fields_absent(detail.snapshot.as_ref().unwrap());
-        assert_private_hash_fields_absent(detail.items[0].evidence.as_ref().unwrap());
+        let item_evidence = detail.items[0].evidence.as_ref().unwrap();
+        assert_private_plan_content_hashes_absent(item_evidence);
+        assert!(item_evidence["admission_evidence"]["source"]["sha256"].is_null());
         let (claim_state, pruneable): (String, i64) = store
             .connection
             .query_row(
@@ -610,17 +646,159 @@ fn publishing_job_human_details_keep_destination_and_workspace_rows() {
 }
 
 #[test]
-fn no_publication_completion_rejects_existing_artifacts_without_partial_transition() {
+fn sqlite_rejects_artifact_inserts_for_no_publication_jobs() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
+    let input = no_publication_history_fixture(root.path(), "artifact-insert");
     let pending = HistoryStore::open_at(&path)
         .unwrap()
-        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .begin_admission(input)
         .unwrap();
     let job_id = pending.job_id().to_owned();
     let admitted = pending.commit().unwrap();
-    let mut store = HistoryStore::open_at(&path).unwrap();
-    store.begin_running(&job_id).unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+
+    assert!(
+        store
+            .connection
+            .execute(
+                "INSERT INTO job_artifacts
+         (job_id, item_key, ordinal, role, path, retained, identity_known,
+          content_known, evidence_json)
+         VALUES (?1, NULL, 0, 'workspace', '/fixture/artifact', 0, 0, 0, '{}')",
+                [&job_id],
+            )
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM job_artifacts WHERE job_id = ?1",
+                [&job_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store.load(&job_id).unwrap().publication_state,
+        "not_applicable"
+    );
+    drop(admitted);
+}
+
+#[test]
+fn sqlite_rejects_reparenting_artifacts_to_no_publication_jobs() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let no_publication = no_publication_history_fixture(root.path(), "artifact-reparent");
+    let no_publication = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(no_publication)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let publishing = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO job_artifacts
+         (job_id, item_key, ordinal, role, path, retained, identity_known,
+          content_known, evidence_json)
+         VALUES (?1, NULL, 0, 'workspace', '/fixture/artifact', 0, 0, 0, '{}')",
+            [&publishing.job_id],
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .connection
+            .execute(
+                "UPDATE job_artifacts SET job_id = ?2 WHERE job_id = ?1",
+                rusqlite::params![publishing.job_id, no_publication.job_id],
+            )
+            .is_err()
+    );
+    let owner: String = store
+        .connection
+        .query_row(
+            "SELECT job_id FROM job_artifacts WHERE path = '/fixture/artifact'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(owner, publishing.job_id);
+}
+
+#[test]
+fn sqlite_rejects_no_publication_transition_while_artifacts_exist() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let publishing = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    store
+        .connection
+        .execute(
+            "INSERT INTO job_artifacts
+         (job_id, item_key, ordinal, role, path, retained, identity_known,
+          content_known, evidence_json)
+         VALUES (?1, NULL, 0, 'workspace', '/fixture/artifact', 0, 0, 0, '{}')",
+            [&publishing.job_id],
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .connection
+            .execute(
+                "UPDATE jobs SET publication_state = 'not_applicable',
+             destination = NULL, destination_selection = NULL,
+             workspace = NULL, workspace_selection = NULL,
+             conflict_policy = NULL, conflict_policy_provenance = NULL
+         WHERE job_id = ?1",
+                [&publishing.job_id],
+            )
+            .is_err()
+    );
+    let state: String = store
+        .connection
+        .query_row(
+            "SELECT publication_state FROM jobs WHERE job_id = ?1",
+            [&publishing.job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "not_started");
+}
+
+#[test]
+fn database_health_rejects_legacy_no_publication_artifact_contradictions() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let input = no_publication_history_fixture(root.path(), "health-artifact-contradiction");
+    let admitted = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(input)
+        .unwrap()
+        .commit()
+        .unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    store
+        .connection
+        .execute_batch("DROP TRIGGER job_artifact_publication_guard_on_insert;")
+        .unwrap();
     store
         .connection
         .execute(
@@ -628,39 +806,28 @@ fn no_publication_completion_rejects_existing_artifacts_without_partial_transiti
              (job_id, item_key, ordinal, role, path, retained, identity_known,
               content_known, evidence_json)
              VALUES (?1, NULL, 0, 'workspace', '/fixture/artifact', 0, 0, 0, '{}')",
-            [&job_id],
+            [&admitted.job_id],
         )
+        .unwrap();
+    store
+        .connection
+        .execute_batch(super::storage::V6_ARTIFACT_ON_INSERT)
         .unwrap();
 
     assert_eq!(
-        store.complete_no_publication_for_test(
-            &job_id,
-            super::store::NoPublicationTestCompletion::Succeeded,
-        ),
-        Err(HistoryError::CompletionFailed)
+        super::storage::verify_database_health_for_open(&store.connection),
+        Err(HistoryError::Corrupt)
     );
-    let detail = store.load(&job_id).unwrap();
-    assert_eq!(detail.state, "running");
-    assert_eq!(detail.publication_state, "not_applicable");
-    let claim_state: String = store
-        .connection
-        .query_row(
-            "SELECT state FROM job_lease_claims WHERE job_id = ?1",
-            [&job_id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(claim_state, "outstanding");
-    drop(admitted);
 }
 
 #[test]
 fn verified_no_publication_interruption_releases_claim_and_retains_history() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
+    let input = no_publication_history_fixture(root.path(), "interruption");
     let pending = HistoryStore::open_at(&path)
         .unwrap()
-        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .begin_admission(input)
         .unwrap();
     let job_id = pending.job_id().to_owned();
     let admitted = pending.commit().unwrap();
@@ -706,9 +873,10 @@ fn no_publication_reconciliation_fails_closed_without_exact_claim_ownership() {
     for missing_claim in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("jobs.sqlite3");
+        let input = no_publication_history_fixture(root.path(), "missing-claim");
         let pending = HistoryStore::open_at(&path)
             .unwrap()
-            .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+            .begin_admission(input)
             .unwrap();
         let job_id = pending.job_id().to_owned();
         let admitted = pending.commit().unwrap();
@@ -2957,8 +3125,9 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
     let database = root.path().join("jobs.sqlite3");
     let mut input = admission();
     input.source = AdmissionSource::Single(source.clone());
-    input.destination = destination.clone();
-    input.workspace = workspace.clone();
+    let publication = input.publication.as_mut().unwrap();
+    publication.destination = destination.clone();
+    publication.workspace = workspace.clone();
     input.items[0].source = source;
     input.items[0].destination = Some(destination);
     let pending = HistoryStore::open_at(&database)
@@ -2990,12 +3159,24 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
     assert!(detail.items[0].evidence.is_some());
     assert!(detail.result.is_some());
     assert!(detail.snapshot.is_some());
-    assert_private_hash_fields_absent(detail.result.as_ref().unwrap());
-    assert_private_hash_fields_absent(detail.snapshot.as_ref().unwrap());
-    assert_private_hash_fields_absent(detail.items[0].evidence.as_ref().unwrap());
+    assert_eq!(
+        detail.result.as_ref().unwrap(),
+        &serde_json::to_value(completion.result()).unwrap()
+    );
+    assert_eq!(
+        detail.snapshot.as_ref().unwrap(),
+        &serde_json::to_value(completion.snapshot()).unwrap()
+    );
+    assert_eq!(
+        detail.items[0].evidence.as_ref().unwrap(),
+        &serde_json::json!({
+            "sequence": completion.sequence(),
+            "snapshot": completion.snapshot(),
+        })
+    );
     let mut artifact_evidence = store
         .connection
-        .prepare("SELECT evidence_json FROM job_artifacts WHERE job_id = ?1")
+        .prepare("SELECT evidence_json FROM job_artifacts WHERE job_id = ?1 ORDER BY ordinal")
         .unwrap();
     let artifact_evidence = artifact_evidence
         .query_map([&admitted.job_id], |row| row.get::<_, String>(0))
@@ -3003,10 +3184,18 @@ fn completion_persists_authoritative_result_items_and_recovery_evidence() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert!(!artifact_evidence.is_empty());
-    for evidence in artifact_evidence {
-        let evidence: serde_json::Value = serde_json::from_str(&evidence).unwrap();
-        assert_private_hash_fields_absent(&evidence);
-    }
+    let artifact_evidence = artifact_evidence
+        .into_iter()
+        .map(|evidence| serde_json::from_str::<serde_json::Value>(&evidence).unwrap())
+        .collect::<Vec<_>>();
+    let expected_artifact_evidence = completion
+        .result()
+        .artifacts()
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(artifact_evidence, expected_artifact_evidence);
     let artifacts: i64 = store
         .connection
         .query_row(
@@ -4678,9 +4867,11 @@ fn failed_items_retry_accepts_an_item_local_qualified_split_failure() {
         )
         .unwrap();
 
-    let retry = store.failed_items_retry_intent("batch").unwrap();
-    assert!(retry.items[0].split_qualification.is_none());
-    assert!(retry.items[0].split_manifest_sha256.is_some());
+    assert_eq!(
+        store.failed_items_retry_intent("batch"),
+        Err(HistoryError::UnsupportedFailedItems),
+        "publishing retry requires the qualified source image hash"
+    );
 }
 
 #[test]
@@ -5061,9 +5252,10 @@ fn retention_cap_protects_interrupted_evidence_and_keeps_parent_ids() {
     let path = root.path().join("jobs.sqlite3");
     let retained_artifact = root.path().join("retained-artifact.bin");
     fs::write(&retained_artifact, b"retained evidence").unwrap();
+    let no_publication_input = no_publication_history_fixture(root.path(), "retention");
     let no_publication_pending = HistoryStore::open_at(&path)
         .unwrap()
-        .begin_no_publication_test_admission(no_publication_test_plan(root.path()))
+        .begin_admission(no_publication_input)
         .unwrap();
     let no_publication_id = no_publication_pending.job_id().to_owned();
     let no_publication_admitted = no_publication_pending.commit().unwrap();
@@ -5072,10 +5264,7 @@ fn retention_cap_protects_interrupted_evidence_and_keeps_parent_ids() {
         .begin_running(&no_publication_id)
         .unwrap();
     no_publication_store
-        .complete_no_publication_for_test(
-            &no_publication_id,
-            super::store::NoPublicationTestCompletion::Succeeded,
-        )
+        .complete_no_publication_for_test(&no_publication_id, NoPublicationTestTerminal::Succeeded)
         .unwrap();
     drop(no_publication_admitted);
     drop(no_publication_store);
@@ -5227,6 +5416,7 @@ fn admit_copy_batch_for_history(
                 "discovered_directory": null,
                 "discovered_relative_path": null,
             })),
+            evidence: None,
             split_qualification: None,
             split_manifest_sha256: None,
         })
@@ -5241,12 +5431,15 @@ fn admit_copy_batch_for_history(
         submission_kind: SubmissionKind::IndependentBatch,
         invocation_cwd: root.to_path_buf(),
         source: AdmissionSource::IndependentBatch,
-        destination: output.to_path_buf(),
-        destination_selection: DestinationSelection::Explicit,
-        workspace: workspace.to_path_buf(),
-        workspace_selection: WorkspaceSelection::Explicit,
-        conflict_policy: ConflictPolicyRecord::Fail,
-        conflict_policy_provenance: ConflictPolicyProvenance::Default,
+        publication_applicability: nscb::PublicationApplicability::Publishing,
+        publication: Some(PublicationMetadata {
+            destination: output.to_path_buf(),
+            destination_selection: DestinationSelection::Explicit,
+            workspace: workspace.to_path_buf(),
+            workspace_selection: WorkspaceSelection::Explicit,
+            conflict_policy: ConflictPolicyRecord::Fail,
+            conflict_policy_provenance: ConflictPolicyProvenance::Default,
+        }),
         parent_conflict_policy: None,
         parent_conflict_policy_provenance: None,
         parent_job_id: None,
@@ -6784,13 +6977,72 @@ fn v5_to_v6_rebuild_preserves_rows_and_restores_actual_inherited_triggers() {
         query_rows_for_test(
             &connection,
             "SELECT name, tbl_name FROM sqlite_schema
-             WHERE type = 'trigger' ORDER BY name",
+             WHERE type = 'trigger'
+               AND name NOT IN (
+                   'job_artifact_publication_guard_on_insert',
+                   'job_artifact_publication_guard_on_reparent',
+                   'job_publication_state_artifact_guard'
+               )
+             ORDER BY name",
         ),
         before_triggers
     );
     assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT name, tbl_name FROM sqlite_schema
+             WHERE type = 'trigger' AND name IN (
+                 'job_artifact_publication_guard_on_insert',
+                 'job_artifact_publication_guard_on_reparent',
+                 'job_publication_state_artifact_guard'
+             ) ORDER BY name",
+        ),
+        vec![
+            vec![
+                rusqlite::types::Value::Text("job_artifact_publication_guard_on_insert".to_owned()),
+                rusqlite::types::Value::Text("job_artifacts".to_owned()),
+            ],
+            vec![
+                rusqlite::types::Value::Text(
+                    "job_artifact_publication_guard_on_reparent".to_owned()
+                ),
+                rusqlite::types::Value::Text("job_artifacts".to_owned()),
+            ],
+            vec![
+                rusqlite::types::Value::Text("job_publication_state_artifact_guard".to_owned()),
+                rusqlite::types::Value::Text("jobs".to_owned()),
+            ],
+        ]
+    );
+    assert_eq!(
         super::storage::verify_database_health_for_open(&connection),
         Ok(())
+    );
+    connection
+        .execute(
+            "INSERT INTO jobs (
+                job_id, kind, submission_kind, source, invocation_cwd,
+                source_provenance, retry_scope, state, admitted_at,
+                publication_state
+             ) VALUES (
+                'migrated-no-publication', 'copy_through', 'single',
+                '/fixture/source', '/fixture', '{}', 'all', 'succeeded',
+                '2026-01-01T00:00:00Z', 'not_applicable'
+             )",
+            [],
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO job_artifacts
+             (job_id, item_key, ordinal, role, path, retained, identity_known,
+              content_known, evidence_json)
+             VALUES ('migrated-no-publication', NULL, 0, 'workspace',
+                     '/fixture/artifact', 0, 0, 0, '{}')",
+                [],
+            )
+            .is_err()
     );
     let batch_intent_error = connection
         .execute(

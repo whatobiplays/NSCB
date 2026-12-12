@@ -144,38 +144,6 @@ fn history_database(root: &TempDir) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn assert_private_image_hashes_redacted(value: &Value) {
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                assert_private_image_hashes_redacted(value);
-            }
-        }
-        Value::Object(object) => {
-            let is_operation_artifact = object.contains_key("artifact_id")
-                && object.contains_key("role")
-                && object.contains_key("path")
-                && object.contains_key("retained");
-            if is_operation_artifact {
-                assert!(!object.contains_key("sha256"), "{value}");
-                assert!(!object.contains_key("recorded_sha256"), "{value}");
-            }
-            let is_local_split_qualification = object.get("kind").and_then(Value::as_str)
-                == Some("local_split_receipt")
-                && object.contains_key("manifest_schema_version")
-                && object.contains_key("original_size_bytes");
-            if is_local_split_qualification {
-                assert!(!object.contains_key("original_sha256"), "{value}");
-            }
-            for value in object.values() {
-                assert_private_image_hashes_redacted(value);
-            }
-        }
-        _ => {}
-    }
-}
-
-#[cfg(target_os = "macos")]
 fn copy_json(root: &TempDir, source: &Path, destination: &Path, workspace: &Path) -> Value {
     let output = command(root)
         .arg("copy")
@@ -267,7 +235,10 @@ fn copy_batch_executes_independent_items_in_order_with_one_authoritative_result(
         assert!(!rows.is_empty(), "missing {label}");
         for row in rows {
             let value: Value = serde_json::from_str(&row).unwrap();
-            assert_private_image_hashes_redacted(&value);
+            if label == "artifacts" {
+                assert!(value.get("sha256").is_some(), "{value}");
+                assert!(value.get("recorded_sha256").is_some(), "{value}");
+            }
         }
     }
 

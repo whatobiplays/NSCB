@@ -4,8 +4,8 @@ use crate::standalone::history::{
     AdmissionInput, AdmissionItem, AdmissionSource, BatchFailedItemsRetryIntent,
     COPY_BATCH_ITEM_PROVENANCE_KIND, COPY_BATCH_ITEM_PROVENANCE_SCHEMA_VERSION,
     ConflictPolicyProvenance, ConflictPolicyRecord, DestinationSelection, HistoryError,
-    HistoryStore, JobDetail, JobKind, JobLease, JobSummary, PendingAdmission, RetryScope,
-    SubmissionKind, WorkspaceSelection,
+    HistoryStore, JobDetail, JobKind, JobLease, JobSummary, PendingAdmission, PublicationMetadata,
+    RetryScope, SubmissionKind, WorkspaceSelection,
 };
 use crate::standalone::{CopyDestinationSelection, StandaloneConfig};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -21,9 +21,9 @@ use nscb::{
     InspectionHost, InspectionPreflightStatus, InspectionRequest, InspectionResult, JobState,
     LocalSplitTrustStore, NcaContentId, NcaContentType, OperationEventConsumer, OperationEventKind,
     OperationFailureCode, OperationPlan, OperationResult, OperationSession,
-    OperationSessionSnapshot, ProgramId, SplitLayout, SplitQualification, SplitQualificationKind,
-    SplitRequest, SplitTrustWriter, UnavailableDeviceDiscoveryHost, VerificationErrorCode,
-    VerificationProfile, VerificationRequest,
+    OperationSessionSnapshot, ProgramId, PublicationApplicability, SplitLayout, SplitQualification,
+    SplitQualificationKind, SplitRequest, SplitTrustWriter, UnavailableDeviceDiscoveryHost,
+    VerificationErrorCode, VerificationProfile, VerificationRequest,
 };
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -5492,12 +5492,15 @@ fn execute_copy_batch_failed_items_retry(
         submission_kind: SubmissionKind::IndependentBatch,
         invocation_cwd: retry_invocation_cwd,
         source: AdmissionSource::IndependentBatch,
-        destination: intent.destination,
-        destination_selection: intent.destination_selection,
-        workspace,
-        workspace_selection: intent.workspace_selection,
-        conflict_policy: history_conflict_policy(conflict_policy),
-        conflict_policy_provenance,
+        publication_applicability: PublicationApplicability::Publishing,
+        publication: Some(PublicationMetadata {
+            destination: intent.destination,
+            destination_selection: intent.destination_selection,
+            workspace,
+            workspace_selection: intent.workspace_selection,
+            conflict_policy: history_conflict_policy(conflict_policy),
+            conflict_policy_provenance,
+        }),
         parent_conflict_policy: Some(intent.conflict_policy),
         parent_conflict_policy_provenance: Some(intent.conflict_policy_provenance),
         parent_job_id: Some(intent.job_id),
@@ -5814,17 +5817,33 @@ fn parse_split(args: &[OsString]) -> Result<SplitInvocation, ()> {
 impl ResolvedCopyJob {
     fn admission_input(&self, plan: &OperationPlan) -> AdmissionInput {
         let snapshot = plan.snapshot();
+        let publication_applicability = plan.publication_applicability();
+        let publication = match publication_applicability {
+            PublicationApplicability::Publishing => Some(PublicationMetadata {
+                destination: self.destination.clone(),
+                destination_selection: self.destination_selection,
+                workspace: self.workspace.clone(),
+                workspace_selection: self.workspace_selection,
+                conflict_policy: history_conflict_policy(self.conflict_policy),
+                conflict_policy_provenance: self.conflict_policy_provenance,
+            }),
+            PublicationApplicability::NotApplicable => None,
+            _ => None,
+        };
+        let item_evidence = match publication_applicability {
+            PublicationApplicability::NotApplicable => {
+                Some(serde_json::to_value(snapshot).expect("typed plan snapshot serializes"))
+            }
+            PublicationApplicability::Publishing => None,
+            _ => None,
+        };
         AdmissionInput {
             kind: JobKind::CopyThrough,
             submission_kind: SubmissionKind::Single,
             invocation_cwd: self.invocation_cwd.clone(),
             source: AdmissionSource::Single(self.source.clone()),
-            destination: self.destination.clone(),
-            destination_selection: self.destination_selection,
-            workspace: self.workspace.clone(),
-            workspace_selection: self.workspace_selection,
-            conflict_policy: history_conflict_policy(self.conflict_policy),
-            conflict_policy_provenance: self.conflict_policy_provenance,
+            publication_applicability,
+            publication,
             parent_conflict_policy: self.parent_conflict_policy,
             parent_conflict_policy_provenance: self.parent_conflict_policy_provenance,
             parent_job_id: self.parent_job_id.clone(),
@@ -5835,8 +5854,10 @@ impl ResolvedCopyJob {
             items: vec![AdmissionItem {
                 item_key: "copy-through".to_owned(),
                 source: self.source.clone(),
-                destination: Some(self.destination.clone()),
+                destination: (publication_applicability == PublicationApplicability::Publishing)
+                    .then(|| self.destination.clone()),
                 provenance: None,
+                evidence: item_evidence,
                 split_qualification: None,
                 split_manifest_sha256: None,
             }],
@@ -6037,6 +6058,7 @@ fn copy_batch_admission_input(
             source: item.source().to_path_buf(),
             destination: item.destination().map(Path::to_path_buf),
             provenance: Some(copy_batch_selection_provenance(selection)),
+            evidence: None,
             split_qualification: None,
             split_manifest_sha256: None,
         })
@@ -6055,16 +6077,19 @@ fn copy_batch_admission_input(
         submission_kind: SubmissionKind::IndependentBatch,
         invocation_cwd: invocation_cwd.to_path_buf(),
         source: AdmissionSource::IndependentBatch,
-        destination: snapshot.destination_directory().to_path_buf(),
-        destination_selection: DestinationSelection::Explicit,
-        workspace: snapshot.workspace().to_path_buf(),
-        workspace_selection,
-        conflict_policy: history_conflict_policy(snapshot.conflict_policy()),
-        conflict_policy_provenance: match snapshot.conflict_policy() {
-            ConflictPolicy::Replace => ConflictPolicyProvenance::CliReplace,
-            ConflictPolicy::Skip => ConflictPolicyProvenance::CliSkip,
-            _ => ConflictPolicyProvenance::Default,
-        },
+        publication_applicability: PublicationApplicability::Publishing,
+        publication: Some(PublicationMetadata {
+            destination: snapshot.destination_directory().to_path_buf(),
+            destination_selection: DestinationSelection::Explicit,
+            workspace: snapshot.workspace().to_path_buf(),
+            workspace_selection,
+            conflict_policy: history_conflict_policy(snapshot.conflict_policy()),
+            conflict_policy_provenance: match snapshot.conflict_policy() {
+                ConflictPolicy::Replace => ConflictPolicyProvenance::CliReplace,
+                ConflictPolicy::Skip => ConflictPolicyProvenance::CliSkip,
+                _ => ConflictPolicyProvenance::Default,
+            },
+        }),
         parent_conflict_policy: None,
         parent_conflict_policy_provenance: None,
         parent_job_id: None,

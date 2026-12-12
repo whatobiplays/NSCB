@@ -298,16 +298,27 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
             OperationFailureCode::SourceChanged,
         ));
     }
-    if plan.destination.path.starts_with(&repack.bundle.path)
-        || plan.workspace.path.starts_with(&repack.bundle.path)
-        || plan.destination.path == repack.key_file.path
+    if plan
+        .publication_authority()
+        .destination
+        .path
+        .starts_with(&repack.bundle.path)
         || plan
+            .publication_authority()
+            .workspace
+            .path
+            .starts_with(&repack.bundle.path)
+        || plan.publication_authority().destination.path == repack.key_file.path
+        || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|existing| existing.identity == repack.key_baseline.identity)
         || repack.payloads.iter().any(|payload| {
-            plan.destination.path == repack.bundle.path.join(&payload.bundle_relative_path)
+            plan.publication_authority().destination.path
+                == repack.bundle.path.join(&payload.bundle_relative_path)
                 || plan
+                    .publication_authority()
                     .destination_baseline
                     .as_ref()
                     .is_some_and(|existing| existing.identity == payload.baseline.identity)
@@ -315,7 +326,7 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
     {
         return Err(super::OperationError::new(OperationFailureCode::UnsafePath));
     }
-    let destination_lock_path = plan.destination_lock_path.clone();
+    let destination_lock_path = plan.publication_authority().destination_lock_path.clone();
     let lock_name = destination_lock_path
         .file_name()
         .ok_or_else(|| super::OperationError::new(OperationFailureCode::UnsafePath))?;
@@ -324,21 +335,26 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
             return false;
         };
         repack.bundle.path.join(&payload.bundle_relative_path) == destination_lock_path
-            || (repack.bundle.path.join(parent) == plan.destination.parent
+            || (repack.bundle.path.join(parent) == plan.publication_authority().destination.parent
                 && OsStr::new(name) == lock_name)
     });
     if std::iter::once(&repack.manifest_file)
         .chain(std::iter::once(&repack.key_file))
         .any(|file| {
             file.path == destination_lock_path
-                || (file.parent == plan.destination.parent && file.name == lock_name)
+                || (file.parent == plan.publication_authority().destination.parent
+                    && file.name == lock_name)
         })
         || payload_lock_conflict
     {
         return Err(super::OperationError::new(OperationFailureCode::UnsafePath));
     }
-    if let Some(staging_name) = plan.stage_directory_name.as_ref() {
-        let staging_directory_path = plan.workspace.path.join(staging_name);
+    if let Some(staging_name) = plan.publication_authority().stage_directory_name.as_ref() {
+        let staging_directory_path = plan
+            .publication_authority()
+            .workspace
+            .path
+            .join(staging_name);
         let spool_path = staging_directory_path.join(INTERMEDIATE_NCA_NAME);
         plan.try_reserve_planned_publication_artifacts(1)
             .map_err(|_| super::OperationError::new(OperationFailureCode::ResourceLimitExceeded))?;
@@ -351,7 +367,7 @@ pub(super) fn plan(request: super::RepackRequest) -> Result<OperationPlan, super
         repack.staging_directory_path = Some(staging_directory_path);
     }
     plan.snapshot.operation_kind = OperationKind::Repack;
-    plan.set_publication_output_paths(vec![plan.destination.path.clone()]);
+    plan.set_publication_output_paths(vec![plan.publication_authority().destination.path.clone()]);
     plan.snapshot.qualification_key = Some(PlannedQualificationKey {
         path: repack.key_file.path.clone(),
         identity: repack.key_baseline.identity.fingerprint(),

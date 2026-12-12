@@ -172,14 +172,15 @@ interruption/reconciliation; it never reports an untracked success silently.
 History never stores copied content bytes, keys, credentials, helper output,
 or secret values.
 
-New embedded or persisted evidence must not contain raw private image-content
-hashes. Apply the approved targeted redaction to each applicable serialized
-field: `jobs.result_json`, `jobs.snapshot_json`, `job_items.evidence_json`,
-`job_items.provenance_json`, `job_artifacts.evidence_json`,
-`batch_intents.intent_json`, `batch_source_intents.intent_json`, and
-`batch_item_checkpoints.evidence_json`. Keep unrelated hashes, opaque file
-identity, and path evidence intact. The v5-to-v6 migration copies existing JSON
-evidence without rewriting or normalizing it.
+For no-publication Jobs, remove source hashes only from serialized private
+Engine `operation_plan` snapshots: `source.sha256` and each
+`sources[].sha256`. This applies to result, snapshot, and item evidence,
+including admission evidence copied into the item record. Publishing evidence,
+artifact rows, recovery evidence, and Split qualification hashes keep their
+existing representations. No-publication admission excludes provenance,
+artifacts, batch intent, and checkpoints, so those evidence channels are not
+created for these Jobs. The v5-to-v6 migration copies existing JSON unchanged;
+historical records remain inspectable as stored.
 
 For an independent batch, the host checkpoint is committed after every item
 before the next item starts. The item checkpoint transaction updates its

@@ -1900,6 +1900,28 @@ pub struct OperationPlan {
     source: ResolvedFile,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     source_baseline: FileEvidence,
+    publication: Option<OperationPublicationAuthority>,
+    #[cfg(target_os = "macos")]
+    multi_content: Option<MultiContentPlan>,
+    #[cfg(target_os = "macos")]
+    xci_to_nsp: Option<XciToNspPlan>,
+    #[cfg(target_os = "macos")]
+    xci_to_xcz: Option<XciToXczPlan>,
+    #[cfg(target_os = "macos")]
+    nsp_nsz: Option<NspNszPlan>,
+    #[cfg(target_os = "macos")]
+    xcz_to_xci: Option<XczToXciPlan>,
+    #[cfg(target_os = "macos")]
+    extraction: Option<extraction::ExtractionOperationPlan>,
+    #[cfg(target_os = "macos")]
+    program_repack: Option<Arc<program_repack_operation::ProgramRepackOperationPlan>>,
+}
+
+/// Private operands that authorize destination-side execution effects.
+///
+/// A plan without this value can complete through the shared Engine lifecycle
+/// but has no destination, workspace, staging, or recovery authority.
+pub(super) struct OperationPublicationAuthority {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     workspace: ResolvedDirectory,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1920,26 +1942,37 @@ pub struct OperationPlan {
     backup_name: Option<OsString>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     published_recovery_name: Option<OsString>,
-    #[cfg(target_os = "macos")]
-    multi_content: Option<MultiContentPlan>,
-    #[cfg(target_os = "macos")]
-    xci_to_nsp: Option<XciToNspPlan>,
-    #[cfg(target_os = "macos")]
-    xci_to_xcz: Option<XciToXczPlan>,
-    #[cfg(target_os = "macos")]
-    nsp_nsz: Option<NspNszPlan>,
-    #[cfg(target_os = "macos")]
-    xcz_to_xci: Option<XczToXciPlan>,
-    #[cfg(target_os = "macos")]
-    extraction: Option<extraction::ExtractionOperationPlan>,
-    #[cfg(target_os = "macos")]
-    program_repack: Option<Arc<program_repack_operation::ProgramRepackOperationPlan>>,
+}
+
+/// States whether an executable plan has authority to publish destination output.
+///
+/// This value carries planning authority into completion records without
+/// exposing the Engine's private filesystem operands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PublicationApplicability {
+    Publishing,
+    NotApplicable,
 }
 
 impl OperationPlan {
     /// Returns the inspection-only view associated with this plan.
     pub const fn snapshot(&self) -> &OperationPlanSnapshot {
         &self.snapshot
+    }
+
+    pub const fn publication_applicability(&self) -> PublicationApplicability {
+        if self.publication.is_some() {
+            PublicationApplicability::Publishing
+        } else {
+            PublicationApplicability::NotApplicable
+        }
+    }
+
+    pub(super) fn publication_authority(&self) -> &OperationPublicationAuthority {
+        self.publication
+            .as_ref()
+            .expect("publishing execution requires publication authority")
     }
 
     #[cfg(target_os = "macos")]
@@ -1999,87 +2032,34 @@ impl OperationPlan {
 mod no_publication_plan_tests {
     use super::*;
 
-    struct NoPublicationPlanFixture {
-        snapshot: OperationPlanSnapshot,
-    }
+    fn no_publication_plan(root: &Path) -> (OperationPlan, PathBuf, PathBuf, PathBuf) {
+        let source = root.join("source.nsp");
+        let destination = root.join("destination.nsp");
+        let workspace = root.join("workspace");
+        fs::write(&source, b"private no-publication source").expect("write source fixture");
+        let mut plan = crate::Engine::new()
+            .plan_copy_through(CopyThroughRequest::new(&source, &destination, &workspace))
+            .expect("create a real Engine plan");
+        assert!(
+            plan.publication.is_some(),
+            "fixture starts from a real publishing plan"
+        );
 
-    fn plan_no_publication_fixture() -> NoPublicationPlanFixture {
-        let digest = Sha256Digest::from_bytes([0; 32]);
-        NoPublicationPlanFixture {
-            snapshot: OperationPlanSnapshot {
-                kind: "operation_plan",
-                operation_kind: OperationKind::CopyThrough,
-                nscb_version: env!("CARGO_PKG_VERSION"),
-                source: PlannedSource {
-                    path: PathBuf::from("fixture-source.nsp"),
-                    identity: digest,
-                    size: 0,
-                    sha256: digest,
-                },
-                sources: Vec::new(),
-                qualification_key: None,
-                content_groups: Vec::new(),
-                extraction_manifest: None,
-                extraction_container: None,
-                publication: None,
-                required_providers: Vec::new(),
-                required_keys: Vec::new(),
-                effects: vec![PlannedEffect::ReadSource],
-            },
-        }
-    }
-
-    fn execute_no_publication_fixture(
-        plan: NoPublicationPlanFixture,
-        session: &OperationSession,
-        cancellation: Option<&CancellationHandle>,
-    ) -> OperationResult {
-        if plan.snapshot.publication().is_some() {
-            return failed_result(
-                vec![OperationMilestone::Planned],
-                OperationFailureCode::StalePlan,
-                false,
-            );
-        }
-
-        let mut admission = match session.admit_with_cancellation(cancellation, None) {
-            Ok(admission) => admission,
-            Err(code) => {
-                return failed_result(vec![OperationMilestone::Planned], code, false);
-            }
-        };
-        let mut milestones = vec![OperationMilestone::Planned, OperationMilestone::Executing];
-        session.record_milestone(OperationMilestone::Executing);
-        let result = match session.cancellation_requested() {
-            Ok(true) => failed_result(milestones, OperationFailureCode::Cancelled, false),
-            Ok(false) => OperationResult {
-                state: JobState::Succeeded,
-                outcome: None,
-                failure: None,
-                cleanup_warning: None,
-                milestones: std::mem::take(&mut milestones),
-                cleanup_artifact_retained: false,
-                retained_storage_unknown: false,
-                retained_storage_bytes: None,
-                artifacts: Vec::new(),
-                split_output: None,
-                split_receipt_commit: None,
-                split_publication_state: None,
-                split_receipt_attribution: None,
-                split_archive_attribute_status: None,
-            }
-            .with_retained_storage_summary(),
-            Err(code) => failed_result(milestones, code, false),
-        };
-        admission.finish(&result);
-        result
+        // This private test seam removes authority from the actual executable
+        // plan. Production planning exposes no operation that creates this form.
+        plan.publication = None;
+        plan.snapshot.publication = None;
+        plan.snapshot.effects = vec![PlannedEffect::ReadSource];
+        (plan, source, destination, workspace)
     }
 
     #[test]
-    fn no_publication_fixture_completes_session_without_publication_outcome() {
-        let plan = plan_no_publication_fixture();
+    fn optional_engine_authority_completes_real_plan_without_publication() {
+        let root = tempfile::tempdir().expect("create fixture");
+        let (plan, source, destination, workspace) = no_publication_plan(root.path());
+        let snapshot = serde_json::to_value(plan.snapshot()).expect("serialize plan snapshot");
+        assert!(plan.publication.is_none());
         assert!(plan.snapshot.publication().is_none());
-        let snapshot = serde_json::to_value(&plan.snapshot).unwrap();
         for field in [
             "destination",
             "destination_selection",
@@ -2095,35 +2075,60 @@ mod no_publication_plan_tests {
                 "unexpected {field}: {snapshot}"
             );
         }
+
         let session = OperationSession::new();
-        let result = execute_no_publication_fixture(plan, &session, None);
+        let result = crate::Engine::new().execute_operation(plan, &session);
 
         assert_eq!(result.state(), JobState::Succeeded);
         assert_eq!(result.outcome(), None);
         assert!(result.artifacts().is_empty());
         assert!(!session.is_busy());
-        assert_eq!(session.last_result().unwrap(), Some(result.clone()));
-        let completion = session.last_completion().unwrap().unwrap();
-        assert_eq!(completion.result, result);
-        assert_eq!(completion.result.outcome(), None);
+        assert_eq!(
+            fs::read(&source).expect("read source"),
+            b"private no-publication source"
+        );
+        assert!(
+            !destination.exists(),
+            "no-publication execution created a destination"
+        );
+        assert!(
+            !workspace.exists(),
+            "no-publication execution created a workspace"
+        );
+        let completion = session
+            .last_completion()
+            .expect("read completion")
+            .expect("successful completion retained");
+        assert_eq!(completion.result(), &result);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
     }
 
     #[test]
-    fn no_publication_fixture_honors_cancellation_without_publication_outcome() {
-        let plan = plan_no_publication_fixture();
+    fn no_publication_cancellation_uses_the_shared_completion_lifecycle() {
+        let root = tempfile::tempdir().expect("create fixture");
+        let (plan, _source, destination, workspace) = no_publication_plan(root.path());
         let session = OperationSession::new();
         let cancellation = CancellationHandle::new();
         cancellation.cancel();
-        let result = execute_no_publication_fixture(plan, &session, Some(&cancellation));
+
+        let result = execute_operation_with_cancellation(plan, &session, &cancellation);
 
         assert_eq!(result.state(), JobState::Cancelled);
         assert_eq!(result.outcome(), None);
+        assert!(result.artifacts().is_empty());
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+        let completion = session
+            .last_completion()
+            .expect("read completion")
+            .expect("cancelled completion retained");
         assert_eq!(
-            result.failure().map(OperationFailure::code),
-            Some(OperationFailureCode::Cancelled)
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
         );
-        assert_eq!(session.last_result().unwrap(), Some(result.clone()));
-        assert_eq!(session.last_completion().unwrap().unwrap().result, result);
     }
 }
 
@@ -2180,7 +2185,11 @@ mod split_receipt_commit_admission_tests {
         let session = OperationSession::new();
         let cancellation = CancellationHandle::new();
         let _admission = session
-            .admit_with_cancellation(Some(&cancellation), None)
+            .admit_with_cancellation(
+                Some(&cancellation),
+                None,
+                super::PublicationApplicability::Publishing,
+            )
             .unwrap();
 
         assert!(session.begin_receipt_commit().unwrap());
@@ -2195,7 +2204,9 @@ mod split_receipt_commit_admission_tests {
     #[test]
     fn cancellation_before_receipt_commit_admission_is_accepted() {
         let session = OperationSession::new();
-        let _admission = session.admit_with_cancellation(None, None).unwrap();
+        let _admission = session
+            .admit_with_cancellation(None, None, super::PublicationApplicability::Publishing)
+            .unwrap();
         let cancellation = session.execution_cancellation_handle().unwrap();
         assert!(session.cancel());
         assert!(cancellation.is_cancelled());
@@ -2327,6 +2338,7 @@ pub struct OperationCompletion {
     sequence: u64,
     snapshot: OperationSessionSnapshot,
     result: OperationResult,
+    publication_applicability: PublicationApplicability,
 }
 
 impl OperationCompletion {
@@ -2343,6 +2355,10 @@ impl OperationCompletion {
     /// Returns the complete authoritative filesystem operation result.
     pub const fn result(&self) -> &OperationResult {
         &self.result
+    }
+
+    pub const fn publication_applicability(&self) -> PublicationApplicability {
+        self.publication_applicability
     }
 }
 
@@ -2657,13 +2673,14 @@ impl OperationSession {
 
     #[cfg(all(test, target_os = "macos"))]
     fn admit(&self) -> Result<AdmissionGuard, OperationFailureCode> {
-        self.admit_with_cancellation(None, None)
+        self.admit_with_cancellation(None, None, PublicationApplicability::Publishing)
     }
 
     pub(crate) fn admit_with_cancellation(
         &self,
         cancellation: Option<&CancellationHandle>,
         total_bytes: Option<u64>,
+        publication_applicability: PublicationApplicability,
     ) -> Result<AdmissionGuard, OperationFailureCode> {
         let mut state = self
             .state
@@ -2700,6 +2717,7 @@ impl OperationSession {
         Ok(AdmissionGuard {
             state: Arc::clone(&self.state),
             generation,
+            publication_applicability,
             active: true,
         })
     }
@@ -2899,6 +2917,7 @@ impl OperationSession {
 pub(crate) struct AdmissionGuard {
     state: Arc<Mutex<SessionState>>,
     generation: u64,
+    publication_applicability: PublicationApplicability,
     active: bool,
 }
 
@@ -2967,6 +2986,7 @@ impl AdmissionGuard {
                 sequence: completed.sequence,
                 snapshot: completed.snapshot,
                 result: result.clone(),
+                publication_applicability: self.publication_applicability,
             });
             state.event_sender = None;
             state.event_subscription = None;
@@ -3472,9 +3492,10 @@ fn plan_nsp_nsz_unix(
             .with_conflict_policy(request.conflict_policy);
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, known_output_length)?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -3485,10 +3506,15 @@ fn plan_nsp_nsz_unix(
         .map_err(|_| OperationError::new(OperationFailureCode::KeyFileChanged))?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let spool_names: &[&str] = match direction {
         crate::nsp_nsz::NspNszDirection::NspToNsz => {
             &["program-ncz.spool", "program-nca-verify.spool"]
@@ -3751,9 +3777,10 @@ fn plan_xci_to_xcz_unix(
     .with_conflict_policy(request.conflict_policy);
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, None)?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -3761,10 +3788,15 @@ fn plan_xci_to_xcz_unix(
         return Err(OperationError::new(OperationFailureCode::UnsafePath));
     }
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     plan.extend_planned_publication_artifacts([
         PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
@@ -4019,9 +4051,10 @@ fn plan_xcz_to_xci_unix(
     let mut plan =
         plan_copy_through_unix_for_output(copy_request, Some((output.length, output.sha256)))?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -4042,10 +4075,12 @@ fn plan_xcz_to_xci_unix(
     let program_sha256 = program_fact.sha256;
     let program_size = program_fact.size;
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
     let spool_path = plan
+        .publication_authority()
         .workspace
         .path
         .join(stage_directory_name)
@@ -4179,9 +4214,10 @@ fn plan_xci_to_nsp_unix(
     if plan.source_baseline != source_baseline {
         return Err(OperationError::new(OperationFailureCode::SourceChanged));
     }
-    if plan.destination.path == key_file.path
-        || plan.destination_lock_path == key_file.path
+    if plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -5272,8 +5308,8 @@ fn ensure_multi_content_directory_baseline(
     };
     let observed = inspect_output_directory_at(
         destination_directory,
-        &plan.destination.name,
-        &plan.destination.path,
+        &plan.publication_authority().destination.name,
+        &plan.publication_authority().destination.path,
     )?;
     if &observed == expected {
         Ok(())
@@ -5653,16 +5689,18 @@ fn plan_multi_content_build_unix(
         snapshot,
         source: source.files[0].clone(),
         source_baseline: source.evidence[0].clone(),
-        workspace: environment.workspace,
-        destination,
-        destination_baseline,
-        destination_lock_path: environment.destination_lock_path,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name,
-        backup_name,
-        published_recovery_name,
+        publication: Some(OperationPublicationAuthority {
+            workspace: environment.workspace,
+            destination,
+            destination_baseline,
+            destination_lock_path: environment.destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name,
+            backup_name,
+            published_recovery_name,
+        }),
         multi_content: Some(MultiContentPlan::Build(source)),
         xci_to_nsp: None,
         xci_to_xcz: None,
@@ -5887,16 +5925,18 @@ fn plan_multi_content_split_unix(
         snapshot,
         source: source.files[0].clone(),
         source_baseline: source.evidence[0].clone(),
-        workspace: environment.workspace,
-        destination,
-        destination_baseline: None,
-        destination_lock_path: environment.destination_lock_path,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name: None,
-        backup_name: None,
-        published_recovery_name: None,
+        publication: Some(OperationPublicationAuthority {
+            workspace: environment.workspace,
+            destination,
+            destination_baseline: None,
+            destination_lock_path: environment.destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name: None,
+            backup_name: None,
+            published_recovery_name: None,
+        }),
         multi_content: Some(MultiContentPlan::Split {
             source,
             destination_baseline,
@@ -6246,16 +6286,18 @@ fn plan_copy_through_unix_for_output_inner(
         snapshot,
         source,
         source_baseline,
-        workspace,
-        destination,
-        destination_baseline,
-        destination_lock_path,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name,
-        backup_name,
-        published_recovery_name,
+        publication: Some(OperationPublicationAuthority {
+            workspace,
+            destination,
+            destination_baseline,
+            destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name,
+            backup_name,
+            published_recovery_name,
+        }),
         #[cfg(target_os = "macos")]
         multi_content: None,
         #[cfg(target_os = "macos")]
@@ -7233,6 +7275,10 @@ pub(crate) fn execute_operation(
     plan: OperationPlan,
     session: &OperationSession,
 ) -> OperationResult {
+    if plan.publication.is_none() {
+        return execute_no_publication_plan(plan, session, None);
+    }
+
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (plan, session);
@@ -7270,6 +7316,10 @@ pub(crate) fn execute_operation_with_cancellation(
     session: &OperationSession,
     cancellation: &CancellationHandle,
 ) -> OperationResult {
+    if plan.publication.is_none() {
+        return execute_no_publication_plan(plan, session, Some(cancellation));
+    }
+
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (plan, session, cancellation);
@@ -7299,6 +7349,54 @@ pub(crate) fn execute_operation_with_cancellation(
             Some(cancellation),
         )
     }
+}
+
+fn execute_no_publication_plan(
+    plan: OperationPlan,
+    session: &OperationSession,
+    cancellation: Option<&CancellationHandle>,
+) -> OperationResult {
+    let mut milestones = vec![OperationMilestone::Planned];
+    if plan.publication_applicability() != PublicationApplicability::NotApplicable
+        || plan.snapshot.publication().is_some()
+    {
+        return failed_result(milestones, OperationFailureCode::StalePlan, false);
+    }
+
+    let mut admission = match session.admit_with_cancellation(
+        cancellation,
+        None,
+        PublicationApplicability::NotApplicable,
+    ) {
+        Ok(admission) => admission,
+        Err(code) => return failed_result(milestones, code, false),
+    };
+    milestones.push(OperationMilestone::Executing);
+    session.record_milestone(OperationMilestone::Executing);
+
+    let result = match session.begin_completion() {
+        Ok(true) => OperationResult {
+            state: JobState::Succeeded,
+            outcome: None,
+            failure: None,
+            cleanup_warning: None,
+            milestones,
+            cleanup_artifact_retained: false,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
+            artifacts: Vec::new(),
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        }
+        .with_retained_storage_summary(),
+        Ok(false) => failed_result(milestones, OperationFailureCode::Cancelled, false),
+        Err(code) => failed_result(milestones, code, false),
+    };
+    admission.finish(&result);
+    result
 }
 
 #[cfg(target_os = "macos")]
@@ -7402,7 +7500,11 @@ where
                 })
         })
         .unwrap_or(plan.source_baseline.snapshot.len);
-    let admission = session.admit_with_cancellation(cancellation, Some(total_bytes));
+    let admission = session.admit_with_cancellation(
+        cancellation,
+        Some(total_bytes),
+        plan.publication_applicability(),
+    );
     let mut admission = match admission {
         Ok(admission) => admission,
         Err(code) => return failed_result(milestones, code, false),
@@ -7414,10 +7516,11 @@ where
     let mut cleanup_artifact_retained = false;
     let mut additional_source_locks = Vec::new();
     let mut destination_parent_identity = plan
+        .publication_authority()
         .destination
         .creation_parent
         .is_none()
-        .then_some(plan.destination.parent_identity);
+        .then_some(plan.publication_authority().destination.parent_identity);
     // This guard outlives `execute_unix` so the cooperative source lock covers
     // every source-derived result postcondition and the final result assembly.
     let mut source_lock = None;
@@ -7628,7 +7731,8 @@ fn check_storage_capacity(
 ) -> Result<(), OperationFailureCode> {
     let backup_length = if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace
     {
-        plan.destination_baseline
+        plan.publication_authority()
+            .destination_baseline
             .as_ref()
             .map(|baseline| baseline.snapshot.len)
     } else {
@@ -9133,11 +9237,17 @@ mod nsp_nsz_publication_tests {
             let plan = conversion_plan(decompress, source, &destination, &key_file, &workspace);
             let stage_path = workspace
                 .join(
-                    plan.stage_directory_name
+                    plan.publication_authority()
+                        .stage_directory_name
                         .as_ref()
                         .expect("planned stage directory"),
                 )
-                .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+                .join(
+                    plan.publication_authority()
+                        .stage_file_name
+                        .as_ref()
+                        .expect("planned stage file"),
+                );
             let session = OperationSession::new();
             let mut corrupted = false;
             let result = execute_with_producer_and_checkpoint(
@@ -9253,6 +9363,7 @@ fn validate_nsp_nsz_output(
     let artifacts = &mut *stage.artifacts;
     let cleanup_artifact_retained = &mut *stage.cleanup_artifact_retained;
     let stage_file_name = plan
+        .publication_authority()
         .stage_file_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
@@ -9577,30 +9688,42 @@ where
     let destination_parent_identity = &mut *outputs.destination_parent_identity;
     check_cancelled(session)?;
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
 
     let source_directory =
         open_directory(&plan.source.parent).map_err(|_| OperationFailureCode::SourceUnavailable)?;
-    let destination_anchor_directory = open_directory(plan.destination.anchor())
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let destination_anchor_directory =
+        open_directory(plan.publication_authority().destination.anchor())
+            .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     let workspace_anchor = plan
+        .publication_authority()
         .workspace
         .identity
-        .map(|_| plan.workspace.path.as_path())
-        .or(plan.workspace.creation_parent.as_deref())
+        .map(|_| plan.publication_authority().workspace.path.as_path())
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent
+            .as_deref())
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     let mut workspace_directory =
         open_directory(workspace_anchor).map_err(|_| OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&source_directory, plan.source.parent_identity)?;
     verify_directory_identity(
         &destination_anchor_directory,
-        plan.destination.parent_identity,
+        plan.publication_authority().destination.parent_identity,
     )?;
     let workspace_anchor_identity = plan
+        .publication_authority()
         .workspace
         .identity
-        .or(plan.workspace.creation_parent_identity)
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent_identity)
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&workspace_directory, workspace_anchor_identity)?;
     if !qualified_local_apfs_volume(&destination_anchor_directory)
@@ -9612,9 +9735,10 @@ where
         return Err(OperationFailureCode::UnsupportedCapability);
     }
     require_directory_writable(&workspace_directory)?;
-    let mut workspace_runtime_identity = plan.workspace.identity;
-    let replacing_existing_destination = plan.destination_baseline.is_some()
-        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
+    let mut workspace_runtime_identity = plan.publication_authority().workspace.identity;
+    let replacing_existing_destination =
+        plan.publication_authority().destination_baseline.is_some()
+            && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
     let mut source_file = open_file_at(&source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceUnavailable)?;
     verify_file_evidence(&mut source_file, &plan.source_baseline)
@@ -9639,10 +9763,16 @@ where
         .map_err(|_| OperationFailureCode::SourceChanged)?;
     verify_conversion_key_identity(plan)?;
     let mut destination_directory = destination_anchor_directory;
-    if plan.destination.creation_parent.is_some() {
-        validate_file_route(&plan.destination, None)
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_some()
+    {
+        validate_file_route(&plan.publication_authority().destination, None)
             .map_err(|_| OperationFailureCode::StalePlan)?;
         let parent_name = plan
+            .publication_authority()
             .destination
             .parent
             .file_name()
@@ -9671,18 +9801,22 @@ where
     }
     let destination_parent_identity =
         destination_parent_identity.ok_or(OperationFailureCode::DestinationUnavailable)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
         && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
-        && plan.destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && plan.publication_authority().destination_baseline.is_some()
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
-    if plan.skipped && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none() {
+    if plan.publication_authority().skipped && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none()
+    {
         verify_source_entry(plan, &source_directory)?;
         verify_conversion_key_identity(plan)?;
         validate_plan_routes(
@@ -9693,12 +9827,14 @@ where
         return Ok(OperationOutcome::Skipped);
     }
     let lock_name = plan
+        .publication_authority()
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
         .to_os_string();
-    if lock_name == plan.destination.name
-        || (plan.source.parent == plan.destination.parent && lock_name == plan.source.name)
+    if lock_name == plan.publication_authority().destination.name
+        || (plan.source.parent == plan.publication_authority().destination.parent
+            && lock_name == plan.source.name)
     {
         return Err(OperationFailureCode::UnsafePath);
     }
@@ -9706,9 +9842,9 @@ where
     let destination_lock = acquire_destination_lock(
         &destination_directory,
         &lock_name,
-        &plan.destination.parent,
+        &plan.publication_authority().destination.parent,
         &plan.source_baseline,
-        plan.destination_baseline.as_ref(),
+        plan.publication_authority().destination_baseline.as_ref(),
         session,
         checkpoint,
     )?;
@@ -9729,13 +9865,13 @@ where
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
         && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
-        && plan.destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && plan.publication_authority().destination_baseline.is_some()
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
 
-    if plan.already_up_to_date
+    if plan.publication_authority().already_up_to_date
         && nsp_nsz(plan).is_none()
         && (multi_content_build_output(plan).is_some()
             || xci_to_nsp(plan).is_some()
@@ -9748,9 +9884,13 @@ where
             workspace_runtime_identity,
             Some(destination_parent_identity),
         )?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         let expected_destination = plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
@@ -9762,19 +9902,8 @@ where
             return Err(OperationFailureCode::DestinationChanged);
         }
         if xci_to_nsp(plan).is_some() {
-            validate_xci_to_nsp_package(&plan.destination.path, plan, session, checkpoint)?;
-            verify_source_entry(plan, &source_directory)?;
-            verify_destination_entry(
-                &destination_directory,
-                &plan.destination.name,
-                expected_destination,
-            )?;
-        }
-        if xcz_to_xci(plan).is_some() {
-            validate_xcz_to_xci_package(
-                source_file,
-                &mut current_destination,
-                &plan.destination.path,
+            validate_xci_to_nsp_package(
+                &plan.publication_authority().destination.path,
                 plan,
                 session,
                 checkpoint,
@@ -9782,7 +9911,23 @@ where
             verify_source_entry(plan, &source_directory)?;
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
+                expected_destination,
+            )?;
+        }
+        if xcz_to_xci(plan).is_some() {
+            validate_xcz_to_xci_package(
+                source_file,
+                &mut current_destination,
+                &plan.publication_authority().destination.path,
+                plan,
+                session,
+                checkpoint,
+            )?;
+            verify_source_entry(plan, &source_directory)?;
+            verify_destination_entry(
+                &destination_directory,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
         }
@@ -9795,7 +9940,7 @@ where
             verify_source_entry(plan, &source_directory)?;
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
         }
@@ -9813,7 +9958,10 @@ where
         return Ok(OperationOutcome::AlreadyUpToDate);
     }
 
-    if plan.already_up_to_date && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none() {
+    if plan.publication_authority().already_up_to_date
+        && nsp_nsz(plan).is_none()
+        && xci_to_xcz(plan).is_none()
+    {
         validate_plan_routes(
             plan,
             workspace_runtime_identity,
@@ -9823,9 +9971,13 @@ where
             .map_err(|_| OperationFailureCode::SourceChanged)?;
         verify_file_evidence(&mut current_source, &plan.source_baseline)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         let expected_destination = plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
@@ -9853,7 +10005,7 @@ where
             .map_err(|_| OperationFailureCode::SourceChanged)?;
         verify_destination_entry(
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
             expected_destination,
         )?;
         checkpoint(ExecutionCheckpoint::BeforeCompletion);
@@ -9882,6 +10034,7 @@ where
 
     if workspace_runtime_identity.is_none() {
         let workspace_name = plan
+            .publication_authority()
             .workspace
             .path
             .file_name()
@@ -9911,7 +10064,7 @@ where
             parent_identity,
             directory: parent_handle,
             name: workspace_name.to_os_string(),
-            path: plan.workspace.path.clone(),
+            path: plan.publication_authority().workspace.path.clone(),
             identity: created_identity,
             kind: OwnedArtifactKind::Directory,
             role: OperationArtifactRole::WorkspaceDirectory,
@@ -9926,21 +10079,30 @@ where
             created_directory.ok_or(OperationFailureCode::UnsupportedCapability)?;
         workspace_runtime_identity =
             Some(created_identity.ok_or(OperationFailureCode::UnsupportedCapability)?);
-        validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
+        validate_directory_route(
+            &plan.publication_authority().workspace,
+            workspace_runtime_identity,
+        )?;
     }
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let stage_file_name = plan
+        .publication_authority()
         .stage_file_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let (stage_directory, stage_directory_identity) = create_private_stage_directory(
         &workspace_directory,
-        &plan.workspace.path,
+        &plan.publication_authority().workspace.path,
         stage_directory_name,
         artifacts,
         cleanup_artifact_retained,
@@ -10233,11 +10395,15 @@ where
     session.record_milestone(OperationMilestone::Validated);
 
     if (nsp_nsz(plan).is_some() || xci_to_xcz(plan).is_some())
-        && let Some(expected_destination) = plan.destination_baseline.as_ref()
+        && let Some(expected_destination) =
+            plan.publication_authority().destination_baseline.as_ref()
     {
         ensure_destination_baseline(plan, &destination_directory)?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         verify_destination_evidence(&mut current_destination, expected_destination)?;
         let identical = expected_destination.snapshot.len == staged.snapshot.len
             && expected_destination.sha256 == staged.sha256
@@ -10257,7 +10423,7 @@ where
         if identical {
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
             check_cancelled(session)?;
@@ -10275,7 +10441,7 @@ where
             ConflictPolicy::Skip => {
                 verify_destination_entry(
                     &destination_directory,
-                    &plan.destination.name,
+                    &plan.publication_authority().destination.name,
                     expected_destination,
                 )?;
                 check_cancelled(session)?;
@@ -10310,6 +10476,7 @@ where
 
     let backup_name = if replacing_existing_destination {
         let name = plan
+            .publication_authority()
             .backup_name
             .as_deref()
             .ok_or(OperationFailureCode::StalePlan)?;
@@ -10423,27 +10590,41 @@ fn execute_multi_content_split_unix(
     let destination_parent_identity = &mut *outputs.destination_parent_identity;
 
     check_cancelled(session)?;
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
     for file in &source.files {
         validate_file_route(file, None).map_err(|_| OperationFailureCode::StalePlan)?;
     }
 
-    let destination_anchor = open_directory(plan.destination.anchor())
+    let destination_anchor = open_directory(plan.publication_authority().destination.anchor())
         .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
-    verify_directory_identity(&destination_anchor, plan.destination.parent_identity)?;
+    verify_directory_identity(
+        &destination_anchor,
+        plan.publication_authority().destination.parent_identity,
+    )?;
     let workspace_anchor_path = plan
+        .publication_authority()
         .workspace
         .identity
-        .map(|_| plan.workspace.path.as_path())
-        .or(plan.workspace.creation_parent.as_deref())
+        .map(|_| plan.publication_authority().workspace.path.as_path())
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent
+            .as_deref())
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     let mut workspace_directory = open_directory(workspace_anchor_path)
         .map_err(|_| OperationFailureCode::WorkspaceUnavailable)?;
     let workspace_anchor_identity = plan
+        .publication_authority()
         .workspace
         .identity
-        .or(plan.workspace.creation_parent_identity)
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent_identity)
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&workspace_directory, workspace_anchor_identity)?;
     if !qualified_local_apfs_volume(&destination_anchor)
@@ -10482,10 +10663,16 @@ fn execute_multi_content_split_unix(
     })?;
 
     let mut destination_directory = destination_anchor;
-    if plan.destination.creation_parent.is_some() {
-        validate_file_route(&plan.destination, None)
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_some()
+    {
+        validate_file_route(&plan.publication_authority().destination, None)
             .map_err(|_| OperationFailureCode::StalePlan)?;
         let parent_name = plan
+            .publication_authority()
             .destination
             .parent
             .file_name()
@@ -10513,20 +10700,23 @@ fn execute_multi_content_split_unix(
     }
     let destination_parent_identity =
         destination_parent_identity.ok_or(OperationFailureCode::DestinationUnavailable)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     ensure_multi_content_directory_baseline(plan, &destination_directory)?;
 
     let lock_name = plan
+        .publication_authority()
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
         .to_os_string();
-    if lock_name == plan.destination.name
-        || source
-            .files
-            .iter()
-            .any(|file| file.parent == plan.destination.parent && file.name == lock_name)
+    if lock_name == plan.publication_authority().destination.name
+        || source.files.iter().any(|file| {
+            file.parent == plan.publication_authority().destination.parent && file.name == lock_name
+        })
     {
         return Err(OperationFailureCode::UnsafePath);
     }
@@ -10537,7 +10727,7 @@ fn execute_multi_content_split_unix(
     let destination_lock = acquire_destination_lock(
         &destination_directory,
         &lock_name,
-        &plan.destination.parent,
+        &plan.publication_authority().destination.parent,
         first_evidence,
         None,
         session,
@@ -10556,7 +10746,8 @@ fn execute_multi_content_split_unix(
         plan,
         destination_parent_identity,
     )?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
     verify_content_sources_with_checkpoint(source, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
     })?;
@@ -10564,29 +10755,33 @@ fn execute_multi_content_split_unix(
 
     if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
         && destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
-    if plan.skipped {
+    if plan.publication_authority().skipped {
         verify_content_sources_with_checkpoint(source, session, || {
             checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
         })?;
         return Ok(OperationOutcome::Skipped);
     }
-    if plan.already_up_to_date {
+    if plan.publication_authority().already_up_to_date {
         let expected = destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
         let observed = inspect_output_directory_at(
             &destination_directory,
-            &plan.destination.name,
-            &plan.destination.path,
+            &plan.publication_authority().destination.name,
+            &plan.publication_authority().destination.path,
         )?
         .ok_or(OperationFailureCode::DestinationChanged)?;
         if &observed != expected
-            || !directory_matches_content_outputs(&plan.destination.path, expected, &source.outputs)
-                .map_err(|error| error.code())?
+            || !directory_matches_content_outputs(
+                &plan.publication_authority().destination.path,
+                expected,
+                &source.outputs,
+            )
+            .map_err(|error| error.code())?
         {
             return Err(OperationFailureCode::DestinationChanged);
         }
@@ -10605,9 +10800,10 @@ fn execute_multi_content_split_unix(
     check_cancelled(session)?;
     require_directory_writable(&workspace_directory)?;
     check_storage_capacity(&workspace_directory, plan)?;
-    let mut workspace_runtime_identity = plan.workspace.identity;
+    let mut workspace_runtime_identity = plan.publication_authority().workspace.identity;
     if workspace_runtime_identity.is_none() {
         let workspace_name = plan
+            .publication_authority()
             .workspace
             .path
             .file_name()
@@ -10635,7 +10831,7 @@ fn execute_multi_content_split_unix(
             parent_identity,
             directory: parent_handle,
             name: workspace_name.to_os_string(),
-            path: plan.workspace.path.clone(),
+            path: plan.publication_authority().workspace.path.clone(),
             identity: created_identity,
             kind: OwnedArtifactKind::Directory,
             role: OperationArtifactRole::WorkspaceDirectory,
@@ -10648,20 +10844,28 @@ fn execute_multi_content_split_unix(
         workspace_directory = created.ok_or(OperationFailureCode::UnsupportedCapability)?;
         workspace_runtime_identity =
             Some(created_identity.ok_or(OperationFailureCode::UnsupportedCapability)?);
-        validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
+        validate_directory_route(
+            &plan.publication_authority().workspace,
+            workspace_runtime_identity,
+        )?;
     }
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let staged_directory_name = staged_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let (stage_directory, _) = create_private_stage_directory(
         &workspace_directory,
-        &plan.workspace.path,
+        &plan.publication_authority().workspace.path,
         stage_directory_name,
         artifacts,
         cleanup_artifact_retained,
@@ -10748,9 +10952,15 @@ fn execute_multi_content_split_unix(
     session.record_milestone(OperationMilestone::Validated);
 
     check_cancelled(session)?;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     verify_content_sources_with_checkpoint(source, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
     })?;
@@ -10799,14 +11009,14 @@ fn execute_multi_content_split_unix(
             &stage_directory,
             staged_directory_name,
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
         )
     } else {
         rename_exclusive_at(
             &stage_directory,
             staged_directory_name,
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
         )
     };
     if promotion.is_ok() {
@@ -10872,8 +11082,11 @@ fn execute_multi_content_split_unix(
         artifacts.retain(|artifact| artifact.id != staged_root_artifact_id);
     }
 
-    let published_directory = open_directory_at(&destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let published_directory = open_directory_at(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     let published_identity =
         handle_identity(&published_directory).ok_or(OperationFailureCode::PublicationUncertain)?;
     let published_root_id = record_published_content_directory(
@@ -10888,7 +11101,11 @@ fn execute_multi_content_split_unix(
             && artifact.parent_artifact_id == Some(staged_root_artifact_id)
     }) {
         artifact.role = OperationArtifactRole::PublishedDestination;
-        artifact.path = plan.destination.path.join(&artifact.name);
+        artifact.path = plan
+            .publication_authority()
+            .destination
+            .path
+            .join(&artifact.name);
         artifact.parent_artifact_id = Some(published_root_id);
         artifact.keep = true;
     }
@@ -10904,7 +11121,7 @@ fn execute_multi_content_split_unix(
     }
 
     let final_published_evidence = validate_content_output_directory(
-        &plan.destination.path,
+        &plan.publication_authority().destination.path,
         &published_directory,
         &source.outputs,
         source,
@@ -10920,8 +11137,11 @@ fn execute_multi_content_split_unix(
         checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
     })
     .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     ensure_published_content_directory_route(
         plan,
         destination_parent_identity,
@@ -10949,8 +11169,9 @@ fn validate_batch_destination_anchor(
     plan: &OperationPlan,
     expected: FileIdentity,
 ) -> Result<(), OperationFailureCode> {
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    let directory = open_directory(&plan.destination.parent)
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    let directory = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     verify_directory_identity(&directory, expected)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
@@ -10964,10 +11185,16 @@ fn validate_plan_routes(
     destination_parent_identity: Option<FileIdentity>,
 ) -> Result<(), OperationFailureCode> {
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_file_route(&plan.destination, destination_parent_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        destination_parent_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)
 }
 
 #[cfg(target_os = "macos")]
@@ -10986,10 +11213,10 @@ fn ensure_destination_baseline_with_checkpoint(
 ) -> Result<(), OperationFailureCode> {
     let observed = inspect_destination_with_checkpoint(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         checkpoint,
     )?;
-    match (&plan.destination_baseline, observed) {
+    match (&plan.publication_authority().destination_baseline, observed) {
         (None, None) => Ok(()),
         (Some(expected), Some(observed)) if *expected == observed => Ok(()),
         _ => Err(OperationFailureCode::DestinationChanged),
@@ -11027,9 +11254,16 @@ fn verify_destination_on_current_route(
     expected: &FileEvidence,
 ) -> Result<(), OperationFailureCode> {
     let directory = open_destination_parent_on_current_route(plan, destination_parent_identity)?;
-    verify_destination_entry(&directory, &plan.destination.name, expected)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::DestinationChanged)
+    verify_destination_entry(
+        &directory,
+        &plan.publication_authority().destination.name,
+        expected,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)
 }
 
 #[cfg(target_os = "macos")]
@@ -11037,9 +11271,12 @@ fn open_destination_parent_on_current_route(
     plan: &OperationPlan,
     destination_parent_identity: FileIdentity,
 ) -> Result<File, OperationFailureCode> {
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::DestinationChanged)?;
-    let directory = open_directory(&plan.destination.parent)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)?;
+    let directory = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
     verify_directory_identity(&directory, destination_parent_identity)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
@@ -11054,9 +11291,17 @@ fn verify_published_destination_on_current_route(
     expected: &FileEvidence,
 ) -> Result<(), OperationFailureCode> {
     let directory = open_destination_parent_on_current_route(plan, destination_parent_identity)?;
-    validate_published_file(&directory, &plan.destination.name, identity, expected)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)
+    validate_published_file(
+        &directory,
+        &plan.publication_authority().destination.name,
+        identity,
+        expected,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)
 }
 
 #[cfg(target_os = "macos")]
@@ -11251,7 +11496,7 @@ fn validate_destination_lock(
     plan: &OperationPlan,
     destination_parent_identity: FileIdentity,
 ) -> Result<(), OperationFailureCode> {
-    if lock.parent_path != plan.destination.parent
+    if lock.parent_path != plan.publication_authority().destination.parent
         || lock.parent_identity != destination_parent_identity
         || handle_identity(directory) != Some(lock.parent_identity)
         || handle_identity(&lock._file) != Some(lock.marker_identity)
@@ -11550,10 +11795,12 @@ fn create_destination_backup(
     cleanup_artifact_retained: &mut bool,
 ) -> Result<(), OperationFailureCode> {
     let backup_name = plan
+        .publication_authority()
         .backup_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let expected = plan
+        .publication_authority()
         .destination_baseline
         .as_ref()
         .ok_or(OperationFailureCode::UnsupportedCapability)?;
@@ -11565,8 +11812,11 @@ fn create_destination_backup(
         artifacts,
         cleanup_artifact_retained,
     )?;
-    let mut destination = open_file_at(destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::DestinationChanged)?;
+    let mut destination = open_file_at(
+        destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)?;
     verify_destination_evidence(&mut destination, expected)?;
 
     destination
@@ -11732,8 +11982,8 @@ fn retain_late_destination_competitors(
             artifact.kind == OwnedArtifactKind::Directory
                 && artifact.role == OperationArtifactRole::PublishedDestination
         }) {
-            if artifact.path != plan.destination.path
-                || artifact.name != plan.destination.name
+            if artifact.path != plan.publication_authority().destination.path
+                || artifact.name != plan.publication_authority().destination.name
                 || artifact.identity.is_none()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
@@ -11754,7 +12004,11 @@ fn retain_late_destination_competitors(
                     .as_ref()
                     .and_then(handle_identity)
                     != Some(parent_identity)
-                || validate_file_route(&plan.destination, Some(parent_identity)).is_err()
+                || validate_file_route(
+                    &plan.publication_authority().destination,
+                    Some(parent_identity),
+                )
+                .is_err()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
             }
@@ -11768,7 +12022,11 @@ fn retain_late_destination_competitors(
             let observed_again = open_directory_at(&artifact.directory, &artifact.name)
                 .map_err(|_| OperationFailureCode::PublicationUncertain)?;
             if handle_identity(&observed_again) != Some(identity)
-                || validate_file_route(&plan.destination, Some(parent_identity)).is_err()
+                || validate_file_route(
+                    &plan.publication_authority().destination,
+                    Some(parent_identity),
+                )
+                .is_err()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
             }
@@ -12123,8 +12381,8 @@ fn artifact_inventory_with_checkpoint(
             plan.extraction.is_some()
                 && artifact.kind == OwnedArtifactKind::Directory
                 && artifact.role == OperationArtifactRole::PublishedDestination
-                && artifact.path == plan.destination.path
-                && artifact.name == plan.destination.name
+                && artifact.path == plan.publication_authority().destination.path
+                && artifact.name == plan.publication_authority().destination.name
         });
         if extraction_published_directory {
             let exact_tree_matches = plan
@@ -12183,13 +12441,18 @@ fn artifact_inventory_with_checkpoint(
                     && artifact.role == OperationArtifactRole::PublishedDestination
             })
             .is_none_or(|plan| {
-                artifact.path == plan.destination.path
-                    && artifact.name == plan.destination.name
+                artifact.path == plan.publication_authority().destination.path
+                    && artifact.name == plan.publication_authority().destination.name
                     && artifact.identity == post_inspection_entry_identity
                     && parent_path_verified
                     && artifact.parent_identity.is_some_and(|parent_identity| {
-                        validate_file_route(&plan.destination, Some(parent_identity)).is_ok()
-                            && path_identity(&plan.destination.path) == artifact.identity
+                        validate_file_route(
+                            &plan.publication_authority().destination,
+                            Some(parent_identity),
+                        )
+                        .is_ok()
+                            && path_identity(&plan.publication_authority().destination.path)
+                                == artifact.identity
                     })
             });
         let retained_uncertain_entry_verified = artifact.role
@@ -12498,14 +12761,22 @@ fn validate_promotion_operands(
     let stage_name = validation.stage_name;
     let stage_identity = validation.stage_identity;
     let staged = validation.staged;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let named_stage_directory = open_directory(&stage_directory_path)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
     if handle_identity(&named_stage_directory) != handle_identity(stage_directory) {
@@ -12568,10 +12839,15 @@ fn revalidate_before_promotion(
     })?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let named_stage_directory = open_directory(&stage_directory_path)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
     if handle_identity(&named_stage_directory) != handle_identity(stage_directory) {
@@ -12601,7 +12877,11 @@ fn record_published_destination(
     staged: &FileEvidence,
     artifacts: &mut Vec<OwnedArtifact>,
 ) -> Result<(), OperationFailureCode> {
-    let observed_file = open_file_at(&destination_directory, &plan.destination.name).ok();
+    let observed_file = open_file_at(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .ok();
     let observed_length = observed_file
         .as_ref()
         .and_then(|file| file.metadata().ok())
@@ -12632,22 +12912,25 @@ fn record_published_destination(
     if published
         && artifacts.iter().any(|artifact| {
             artifact.role == OperationArtifactRole::PublishedDestination
-                && artifact.path == plan.destination.path
+                && artifact.path == plan.publication_authority().destination.path
         })
     {
         return Ok(());
     }
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory: destination_directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity,
         kind: OwnedArtifactKind::File,
         role: if published {
@@ -12678,16 +12961,19 @@ fn register_published_destination(
 ) {
     let parent_identity = handle_identity(&directory);
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: Some(stage_identity),
         kind: OwnedArtifactKind::File,
         role: OperationArtifactRole::PublishedDestination,
@@ -12707,25 +12993,32 @@ fn record_published_content_directory(
     expected_manifest: Sha256Digest,
     artifacts: &mut Vec<OwnedArtifact>,
 ) -> Result<u64, OperationFailureCode> {
-    let directory = open_directory_at(destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let directory = open_directory_at(
+        destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     let identity = handle_identity(&directory).ok_or(OperationFailureCode::PublicationUncertain)?;
-    let manifest = directory_manifest(&plan.destination.path, &directory).ok();
+    let manifest =
+        directory_manifest(&plan.publication_authority().destination.path, &directory).ok();
     let published = identity == expected_identity && manifest == Some(expected_manifest);
     let parent_identity = handle_identity(destination_directory);
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory: destination_directory
             .try_clone()
             .map_err(|_| OperationFailureCode::PublicationUncertain)?,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: Some(identity),
         kind: OwnedArtifactKind::Directory,
         role: if published {
@@ -12753,16 +13046,19 @@ fn ensure_published_content_directory_route(
     expected_identity: FileIdentity,
     expected_manifest: Sha256Digest,
 ) -> Result<(), OperationFailureCode> {
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    let parent = open_directory(&plan.destination.parent)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let parent = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     verify_directory_identity(&parent, destination_parent_identity)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    let directory = open_directory_at(&parent, &plan.destination.name)
+    let directory = open_directory_at(&parent, &plan.publication_authority().destination.name)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     if handle_identity(&directory) != Some(expected_identity)
-        || directory_manifest(&plan.destination.path, &directory)
+        || directory_manifest(&plan.publication_authority().destination.path, &directory)
             .map_err(|_| OperationFailureCode::PublicationUncertain)?
             != expected_manifest
     {
@@ -12786,10 +13082,16 @@ fn recovery_output_artifact(
     let parent_identity =
         handle_identity(stage_directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let path = plan.workspace.path.join(stage_directory_name).join(name);
+    let path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name)
+        .join(name);
     Ok(OwnedArtifact {
         id: next_artifact_id(artifacts),
         parent_artifact_id: parent_artifact_id_for_path(
@@ -12830,16 +13132,19 @@ fn destination_competitor_artifact(
     parent_identity: FileIdentity,
     evidence: DestinationCompetitorEvidence,
 ) -> OwnedArtifact {
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, Some(parent_identity));
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        Some(parent_identity),
+    );
     OwnedArtifact {
         id: next_artifact_id(artifacts),
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity: Some(parent_identity),
         directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: evidence.identity,
         kind: OwnedArtifactKind::File,
         role: OperationArtifactRole::UncertainEntry,
@@ -12876,7 +13181,7 @@ fn capture_current_destination_competitor(
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     #[cfg(test)]
     _checkpoint(ExecutionCheckpoint::DestinationCompetitorBeforeOpen);
-    let mut file = match open_file_at(&directory, &plan.destination.name) {
+    let mut file = match open_file_at(&directory, &plan.publication_authority().destination.name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // EEXIST proved a competitor existed; retain path-only uncertainty without inventing bytes.
@@ -12931,38 +13236,40 @@ fn capture_current_destination_competitor(
     if let (Some(expected_identity), Some(expected_length), Some(expected)) =
         (identity, length, first_evidence.as_ref())
     {
-        let second = open_file_at(&directory, &plan.destination.name).and_then(|mut second| {
-            if handle_identity(&second) != Some(expected_identity) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination identity changed after first inspection",
-                ));
-            }
-            let second =
-                inspect_file_with_length_and_checkpoint(&mut second, expected_length, || {})
-                    .map_err(|_| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "destination content could not be revalidated",
-                        )
-                    })?;
-            if second != *expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination content changed after first inspection",
-                ));
-            }
-            let final_entry = open_file_at(&directory, &plan.destination.name)?;
-            if handle_identity(&final_entry) != Some(expected_identity)
-                || final_entry.metadata()?.len() != expected_length
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination entry changed after content inspection",
-                ));
-            }
-            Ok(())
-        });
+        let second = open_file_at(&directory, &plan.publication_authority().destination.name)
+            .and_then(|mut second| {
+                if handle_identity(&second) != Some(expected_identity) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination identity changed after first inspection",
+                    ));
+                }
+                let second =
+                    inspect_file_with_length_and_checkpoint(&mut second, expected_length, || {})
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "destination content could not be revalidated",
+                            )
+                        })?;
+                if second != *expected {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination content changed after first inspection",
+                    ));
+                }
+                let final_entry =
+                    open_file_at(&directory, &plan.publication_authority().destination.name)?;
+                if handle_identity(&final_entry) != Some(expected_identity)
+                    || final_entry.metadata()?.len() != expected_length
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination entry changed after content inspection",
+                    ));
+                }
+                Ok(())
+            });
         evidence_verified = second.is_ok();
     }
 
@@ -13085,7 +13392,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
         stage_directory,
         stage_name,
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
     );
     if link_result.is_ok() {
         milestones.push(OperationMilestone::Published);
@@ -13109,10 +13416,13 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
         if let Some(code) = no_clobber_link_error_code(&error) {
             return Err(code);
         }
-        let destination_exists = inspect_destination(destination_directory, &plan.destination.name)
-            .ok()
-            .flatten()
-            .is_some();
+        let destination_exists = inspect_destination(
+            destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .ok()
+        .flatten()
+        .is_some();
         return Err(no_clobber_link_failure(&error, destination_exists));
     }
     checkpoint(ExecutionCheckpoint::AfterNoClobberLinkBeforeEvidence);
@@ -13132,7 +13442,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     checkpoint(ExecutionCheckpoint::AfterPromotion);
     let validation = validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     );
@@ -13148,7 +13458,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -13202,6 +13512,7 @@ fn publish_replacement(
         cleanup_artifact_retained,
     } = context;
     let recovery_name = plan
+        .publication_authority()
         .published_recovery_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
@@ -13229,6 +13540,7 @@ fn publish_replacement(
     }
     let staged = &stage_after_recovery;
     let expected_destination = plan
+        .publication_authority()
         .destination_baseline
         .as_ref()
         .ok_or(OperationFailureCode::UnsupportedCapability)?;
@@ -13287,7 +13599,7 @@ fn publish_replacement(
         stage_directory,
         stage_name,
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
     );
     if swap_result.is_ok() {
         milestones.push(OperationMilestone::Published);
@@ -13412,7 +13724,7 @@ fn publish_replacement(
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -13427,7 +13739,7 @@ fn publish_replacement(
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -15918,11 +16230,17 @@ mod tests {
             application_multi_group_build_plan(root.path(), &destination, ConflictPolicy::Fail);
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned staging directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned staging file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned staging file"),
+            );
         let members = match plan.multi_content.as_ref() {
             Some(MultiContentPlan::Build(source)) => source.members.clone(),
             _ => panic!("expected a multi-content Build plan"),
@@ -15984,7 +16302,8 @@ mod tests {
                 ..
             }) => workspace
                 .join(
-                    plan.stage_directory_name
+                    plan.publication_authority()
+                        .stage_directory_name
                         .as_ref()
                         .expect("planned staging directory"),
                 )
@@ -16383,8 +16702,18 @@ mod tests {
                 .expect("plan reconstruction from canonical XCZ");
             let planned = planned_staged_output(&plan);
             let stage = workspace
-                .join(plan.stage_directory_name.as_ref().unwrap())
-                .join(plan.stage_file_name.as_ref().unwrap());
+                .join(
+                    plan.publication_authority()
+                        .stage_directory_name
+                        .as_ref()
+                        .unwrap(),
+                )
+                .join(
+                    plan.publication_authority()
+                        .stage_file_name
+                        .as_ref()
+                        .unwrap(),
+                );
             let mut changed = None;
             let result = execute_with_producer_and_checkpoint(
                 plan,
@@ -16438,11 +16767,17 @@ mod tests {
         let (_root, destination, workspace, plan) = xci_fixture_plan();
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned stage directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned stage file"),
+            );
         let mut corrupted = false;
         let result = execute_with_producer_and_checkpoint(
             plan,
@@ -16497,11 +16832,17 @@ mod tests {
         let (_root, destination, workspace, plan) = xci_control_fixture_plan();
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned stage directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned stage file"),
+            );
         let mut corrupted = false;
         let result = execute_with_producer_and_checkpoint(
             plan,

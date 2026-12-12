@@ -895,9 +895,11 @@ pub(super) fn execute(
     cancellation: Option<CancellationHandle>,
 ) -> OperationResult {
     let output = super::output_paths_from_snapshot(&plan.snapshot, None);
-    let mut admission = match session
-        .admit_with_cancellation(cancellation.as_ref(), Some(plan.snapshot.source.size()))
-    {
+    let mut admission = match session.admit_with_cancellation(
+        cancellation.as_ref(),
+        Some(plan.snapshot.source.size()),
+        crate::operation::PublicationApplicability::Publishing,
+    ) {
         Ok(admission) => admission,
         Err(code) => {
             return OperationResult::split_failure(

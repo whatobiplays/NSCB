@@ -1514,11 +1514,12 @@ fn failed_item_retry_preserves_qualified_split_preflight_without_copying_parts()
             .as_u64()
             .is_some_and(|size| size > 0)
     );
-    assert!(
-        provenance["split_qualification"]
-            .get("original_sha256")
-            .is_none(),
-        "private original image hash must not persist in item provenance"
+    assert_eq!(
+        provenance["split_qualification"]["original_sha256"]
+            .as_str()
+            .map(str::len),
+        Some(64),
+        "publishing retry provenance retains its qualified source hash"
     );
     assert_eq!(
         provenance["split_qualification"]["manifest_sha256"]

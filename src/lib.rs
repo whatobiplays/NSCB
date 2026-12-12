@@ -138,7 +138,8 @@ pub use operation::{
     OperationKind, OperationMilestone, OperationOutcome, OperationPlan, OperationPlanSnapshot,
     OperationPublicationSnapshot, OperationResult, OperationSession, OperationSessionPhase,
     OperationSessionSnapshot, OperationSessionStatus, PlannedArtifact, PlannedContentGroup,
-    PlannedContentMember, PlannedEffect, PlannedSource, RepackRequest, StagingStrategy,
+    PlannedContentMember, PlannedEffect, PlannedSource, PublicationApplicability, RepackRequest,
+    StagingStrategy,
 };
 pub use split_manifest::SplitLayout;
 pub use split_operation::{

@@ -104,6 +104,49 @@ pub(super) const V5_REQUIRED_TRIGGERS: &[(&str, &str)] = &[
     ),
 ];
 
+pub(super) const V6_ARTIFACT_ON_INSERT: &str = r#"CREATE TRIGGER job_artifact_publication_guard_on_insert
+BEFORE INSERT ON job_artifacts
+WHEN EXISTS (
+    SELECT 1 FROM jobs
+    WHERE job_id = NEW.job_id AND publication_state = 'not_applicable'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'no-publication Job cannot own artifacts');
+END;"#;
+
+const V6_ARTIFACT_ON_REPARENT: &str = r#"CREATE TRIGGER job_artifact_publication_guard_on_reparent
+BEFORE UPDATE OF job_id ON job_artifacts
+WHEN EXISTS (
+    SELECT 1 FROM jobs
+    WHERE job_id = NEW.job_id AND publication_state = 'not_applicable'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'no-publication Job cannot own artifacts');
+END;"#;
+
+const V6_JOB_PUBLICATION_STATE_GUARD: &str = r#"CREATE TRIGGER job_publication_state_artifact_guard
+BEFORE UPDATE OF publication_state ON jobs
+WHEN NEW.publication_state = 'not_applicable'
+ AND EXISTS (SELECT 1 FROM job_artifacts WHERE job_id = NEW.job_id)
+BEGIN
+    SELECT RAISE(ABORT, 'Job with artifacts cannot become no-publication');
+END;"#;
+
+const V6_REQUIRED_TRIGGERS: &[(&str, &str)] = &[
+    (
+        "job_artifact_publication_guard_on_insert",
+        V6_ARTIFACT_ON_INSERT,
+    ),
+    (
+        "job_artifact_publication_guard_on_reparent",
+        V6_ARTIFACT_ON_REPARENT,
+    ),
+    (
+        "job_publication_state_artifact_guard",
+        V6_JOB_PUBLICATION_STATE_GUARD,
+    ),
+];
+
 pub(crate) fn create_schema(connection: &mut Connection) -> Result<(), HistoryError> {
     connection
         .execute_batch(&format!(
@@ -317,6 +360,9 @@ END;
 {V5_CHECKPOINT_OWNER_ON_INSERT}
 {V5_CHECKPOINT_OWNER_ON_UPDATE}
 {V5_JOB_CHECKPOINT_OWNER_ON_UPDATE}
+{V6_ARTIFACT_ON_INSERT}
+{V6_ARTIFACT_ON_REPARENT}
+{V6_JOB_PUBLICATION_STATE_GUARD}
 CREATE INDEX jobs_history_order
     ON jobs(state, terminal_at DESC, admitted_at DESC, job_id DESC);
 CREATE INDEX jobs_parent ON jobs(parent_job_id);
@@ -1032,7 +1078,7 @@ fn migrate_v5_to_v6_with_options(
         )?;
         for name in V6_CROSS_TABLE_TRIGGERS_TO_RECREATE {
             transaction
-                .execute_batch(&format!("DROP TRIGGER \"{name}\";"))
+                .execute_batch(&format!("DROP TRIGGER IF EXISTS \"{name}\";"))
                 .map_err(|_| HistoryError::MigrationFailed)?;
         }
         transaction
@@ -1111,7 +1157,11 @@ fn migrate_v5_to_v6_with_options(
                     .map_err(|_| HistoryError::MigrationFailed)?;
             }
         }
-        for (_, definition) in V4_REQUIRED_TRIGGERS.iter().chain(V5_REQUIRED_TRIGGERS) {
+        for (_, definition) in V4_REQUIRED_TRIGGERS
+            .iter()
+            .chain(V5_REQUIRED_TRIGGERS)
+            .chain(V6_REQUIRED_TRIGGERS)
+        {
             transaction
                 .execute_batch(definition)
                 .map_err(|_| HistoryError::MigrationFailed)?;
@@ -1165,6 +1215,9 @@ const V6_CROSS_TABLE_TRIGGERS_TO_RECREATE: &[&str] = &[
     "batch_artifact_owner_on_update",
     "batch_item_checkpoint_owner_on_insert",
     "batch_item_checkpoint_owner_on_update",
+    "job_artifact_publication_guard_on_insert",
+    "job_artifact_publication_guard_on_reparent",
+    "job_publication_state_artifact_guard",
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1372,6 +1425,13 @@ impl MigrationSchemaSnapshot {
             .ok_or(HistoryError::MigrationFailed)?;
         let old_jobs_check_count = actual.job_checks.len().saturating_sub(1);
         actual.job_checks.retain(|check| check != &added_check);
+        // V6 triggers are checked against their versioned SQL definitions above.
+        actual.inherited_objects.retain(|(kind, name, _, _)| {
+            !(kind == "trigger"
+                && V6_REQUIRED_TRIGGERS
+                    .iter()
+                    .any(|(added_name, _)| *added_name == name))
+        });
         if actual.job_checks.len() != old_jobs_check_count
             || actual.inherited_objects != self.inherited_objects
             || actual.job_columns != self.job_columns
@@ -2438,8 +2498,30 @@ fn validate_v6_integrity(connection: &Connection) -> Result<(), HistoryError> {
     validate_v5_integrity(connection)?;
     validate_v6_publication_contract(connection)?;
     validate_required_column_definitions(connection, V6_REQUIRED_COLUMN_DEFINITIONS)?;
+    validate_required_sqlite_definitions_preserving_literals(
+        connection,
+        "trigger",
+        V6_REQUIRED_TRIGGERS,
+    )?;
+    validate_no_publication_artifact_ownership(connection)?;
     validate_exact_versioned_object_names(connection)?;
     validate_foreign_key_count(connection)
+}
+
+fn validate_no_publication_artifact_ownership(connection: &Connection) -> Result<(), HistoryError> {
+    let invalid_rows = connection
+        .query_row(
+            "SELECT COUNT(*) FROM job_artifacts AS artifact
+             JOIN jobs AS job ON job.job_id = artifact.job_id
+             WHERE job.publication_state = 'not_applicable'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    if invalid_rows != 0 {
+        return Err(HistoryError::Corrupt);
+    }
+    Ok(())
 }
 
 const V6_REQUIRED_COLUMN_DEFINITIONS: &[RequiredColumnDefinition] = &[
@@ -2542,6 +2624,7 @@ fn validate_exact_versioned_object_names(connection: &Connection) -> Result<(), 
     let mut expected_triggers = V4_REQUIRED_TRIGGERS
         .iter()
         .chain(V5_REQUIRED_TRIGGERS)
+        .chain(V6_REQUIRED_TRIGGERS)
         .map(|(name, _)| (*name).to_owned())
         .collect::<Vec<_>>();
     expected_triggers.sort();

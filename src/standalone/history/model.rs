@@ -1,6 +1,8 @@
 //! Typed Job-history records and their stable serialized representations.
 
-use nscb::{JobState, OperationOutcome, Sha256Digest, SplitQualification};
+use nscb::{
+    JobState, OperationOutcome, PublicationApplicability, Sha256Digest, SplitQualification,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -104,6 +106,17 @@ pub(crate) enum WorkspaceSelection {
     HostDefault,
 }
 
+/// Standalone selection and policy provenance required for publication Jobs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PublicationMetadata {
+    pub(crate) destination: PathBuf,
+    pub(crate) destination_selection: DestinationSelection,
+    pub(crate) workspace: PathBuf,
+    pub(crate) workspace_selection: WorkspaceSelection,
+    pub(crate) conflict_policy: ConflictPolicyRecord,
+    pub(crate) conflict_policy_provenance: ConflictPolicyProvenance,
+}
+
 impl WorkspaceSelection {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -195,6 +208,7 @@ pub(crate) struct AdmissionItem {
     pub(crate) source: PathBuf,
     pub(crate) destination: Option<PathBuf>,
     pub(crate) provenance: Option<serde_json::Value>,
+    pub(crate) evidence: Option<serde_json::Value>,
     pub(crate) split_qualification: Option<SplitQualification>,
     pub(crate) split_manifest_sha256: Option<Sha256Digest>,
 }
@@ -376,12 +390,8 @@ pub(crate) struct AdmissionInput {
     pub(crate) submission_kind: SubmissionKind,
     pub(crate) invocation_cwd: PathBuf,
     pub(crate) source: AdmissionSource,
-    pub(crate) destination: PathBuf,
-    pub(crate) destination_selection: DestinationSelection,
-    pub(crate) workspace: PathBuf,
-    pub(crate) workspace_selection: WorkspaceSelection,
-    pub(crate) conflict_policy: ConflictPolicyRecord,
-    pub(crate) conflict_policy_provenance: ConflictPolicyProvenance,
+    pub(crate) publication_applicability: PublicationApplicability,
+    pub(crate) publication: Option<PublicationMetadata>,
     pub(crate) parent_conflict_policy: Option<ConflictPolicyRecord>,
     pub(crate) parent_conflict_policy_provenance: Option<ConflictPolicyProvenance>,
     pub(crate) parent_job_id: Option<String>,

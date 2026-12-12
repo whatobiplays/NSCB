@@ -16,7 +16,7 @@ use crate::standalone::paths;
 use nscb::{
     CopyBatchCompletion, CopyBatchItemCheckpoint, CopyBatchItemState, CopyBatchResult,
     OperationArtifact, OperationArtifactRole, OperationCompletion, OperationFailureCode,
-    Sha256Digest, SplitQualification,
+    PublicationApplicability, Sha256Digest, SplitQualification,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -62,52 +62,50 @@ fn artifact_projection_rows<'a>(
 }
 
 fn serialize_persisted_evidence(value: &impl Serialize) -> Result<String, HistoryError> {
+    serde_json::to_string(value).map_err(|_| HistoryError::CompletionFailed)
+}
+
+fn serialize_private_no_publication_evidence(
+    value: &impl Serialize,
+) -> Result<String, HistoryError> {
     let mut value = serde_json::to_value(value).map_err(|_| HistoryError::CompletionFailed)?;
-    redact_private_image_hashes(&mut value);
+    redact_private_plan_content_hashes(&mut value);
     serde_json::to_string(&value).map_err(|_| HistoryError::CompletionFailed)
 }
 
-/// Removes image-content hashes from typed artifact and local Split evidence.
-fn redact_private_image_hashes(value: &mut serde_json::Value) {
+/// Removes only content hashes from private Engine plan snapshots.
+fn redact_private_plan_content_hashes(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Array(values) => {
             for value in values {
-                redact_private_image_hashes(value);
+                redact_private_plan_content_hashes(value);
             }
         }
         serde_json::Value::Object(object) => {
-            let is_operation_artifact = object.contains_key("artifact_id")
-                && object.contains_key("role")
-                && object.contains_key("path")
-                && object.contains_key("retained");
-            if is_operation_artifact {
-                object.remove("sha256");
-                object.remove("recorded_sha256");
-            }
-            let is_local_split_qualification =
-                object.get("kind").and_then(serde_json::Value::as_str)
-                    == Some("local_split_receipt")
-                    && object.contains_key("manifest_schema_version")
-                    && object.contains_key("original_size_bytes");
-            if is_local_split_qualification {
-                object.remove("original_sha256");
+            if object.get("kind").and_then(serde_json::Value::as_str) == Some("operation_plan") {
+                if let Some(source) = object
+                    .get_mut("source")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    source.remove("sha256");
+                }
+                if let Some(sources) = object
+                    .get_mut("sources")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for source in sources {
+                        if let Some(source) = source.as_object_mut() {
+                            source.remove("sha256");
+                        }
+                    }
+                }
             }
             for value in object.values_mut() {
-                redact_private_image_hashes(value);
+                redact_private_plan_content_hashes(value);
             }
         }
         _ => {}
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PublicationMetadata {
-    destination: PathBuf,
-    destination_selection: DestinationSelection,
-    workspace: PathBuf,
-    workspace_selection: WorkspaceSelection,
-    conflict_policy: ConflictPolicyRecord,
-    conflict_policy_provenance: ConflictPolicyProvenance,
 }
 
 struct AdmissionRequest {
@@ -115,6 +113,7 @@ struct AdmissionRequest {
     submission_kind: SubmissionKind,
     invocation_cwd: PathBuf,
     source: AdmissionSource,
+    publication_applicability: PublicationApplicability,
     publication: Option<PublicationMetadata>,
     parent_conflict_policy: Option<ConflictPolicyRecord>,
     parent_conflict_policy_provenance: Option<ConflictPolicyProvenance>,
@@ -133,14 +132,8 @@ impl From<AdmissionInput> for AdmissionRequest {
             submission_kind: input.submission_kind,
             invocation_cwd: input.invocation_cwd,
             source: input.source,
-            publication: Some(PublicationMetadata {
-                destination: input.destination,
-                destination_selection: input.destination_selection,
-                workspace: input.workspace,
-                workspace_selection: input.workspace_selection,
-                conflict_policy: input.conflict_policy,
-                conflict_policy_provenance: input.conflict_policy_provenance,
-            }),
+            publication_applicability: input.publication_applicability,
+            publication: input.publication,
             parent_conflict_policy: input.parent_conflict_policy,
             parent_conflict_policy_provenance: input.parent_conflict_policy_provenance,
             parent_job_id: input.parent_job_id,
@@ -177,8 +170,8 @@ impl AdmissionRequest {
         {
             return Err(HistoryError::AdmissionFailed);
         }
-        match &self.publication {
-            Some(publication) => {
+        match (self.publication_applicability, &self.publication) {
+            (PublicationApplicability::Publishing, Some(publication)) => {
                 if !publication
                     .conflict_policy
                     .matches_provenance(publication.conflict_policy_provenance)
@@ -186,7 +179,7 @@ impl AdmissionRequest {
                     return Err(HistoryError::AdmissionFailed);
                 }
             }
-            None => {
+            (PublicationApplicability::NotApplicable, None) => {
                 if is_batch
                     || self.parent_job_id.is_some()
                     || self.parent_conflict_policy.is_some()
@@ -197,6 +190,7 @@ impl AdmissionRequest {
                     || self.items.iter().any(|item| {
                         item.destination.is_some()
                             || item.provenance.is_some()
+                            || item.evidence.is_none()
                             || item.split_qualification.is_some()
                             || item.split_manifest_sha256.is_some()
                     })
@@ -204,56 +198,14 @@ impl AdmissionRequest {
                     return Err(HistoryError::AdmissionFailed);
                 }
             }
+            _ => return Err(HistoryError::AdmissionFailed),
         }
         Ok(())
     }
 }
 
-/// Minimal test-only planning input for exercising the no-publication history
-/// path without adding a synthetic operation to production interfaces.
-#[cfg(test)]
-pub(super) struct NoPublicationTestPlan {
-    pub(super) invocation_cwd: PathBuf,
-    pub(super) source: PathBuf,
-}
-
-#[cfg(test)]
-impl From<NoPublicationTestPlan> for AdmissionRequest {
-    fn from(plan: NoPublicationTestPlan) -> Self {
-        let item_source = plan.source.clone();
-        Self {
-            kind: JobKind::CopyThrough,
-            submission_kind: SubmissionKind::Single,
-            invocation_cwd: plan.invocation_cwd,
-            source: AdmissionSource::Single(plan.source),
-            publication: None,
-            parent_conflict_policy: None,
-            parent_conflict_policy_provenance: None,
-            parent_job_id: None,
-            retry_scope: RetryScope::All,
-            required_providers: Vec::new(),
-            required_keys: Vec::new(),
-            items: vec![AdmissionItem {
-                item_key: "history-no-publication".to_owned(),
-                source: item_source,
-                destination: None,
-                provenance: None,
-                split_qualification: None,
-                split_manifest_sha256: None,
-            }],
-            batch_intent: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CompletionAuthority {
-    Publishing,
-    NotApplicable,
-}
-
 struct HistoryCompletion {
-    authority: CompletionAuthority,
+    authority: PublicationApplicability,
     state: &'static str,
     outcome: Option<String>,
     failure_code: Option<String>,
@@ -264,6 +216,14 @@ struct HistoryCompletion {
     snapshot_json: String,
     item_evidence_json: String,
     artifact_rows: Vec<ArtifactProjectionRow>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NoPublicationTestTerminal {
+    Succeeded,
+    Failed,
+    Cancelled,
 }
 
 impl HistoryCompletion {
@@ -277,98 +237,66 @@ impl HistoryCompletion {
         let cleanup_warning_code = result
             .cleanup_warning()
             .map(|failure| failure.code().as_str().to_owned());
-        let publication_state = classify_publication(
-            result.outcome().is_some(),
-            result.failure().map(|failure| failure.code()),
-            result.artifacts().iter().map(|artifact| artifact.role()),
-        );
+        let authority = completion.publication_applicability();
+        let publication_state = match authority {
+            PublicationApplicability::Publishing => classify_publication(
+                result.outcome().is_some(),
+                result.failure().map(|failure| failure.code()),
+                result.artifacts().iter().map(|artifact| artifact.role()),
+            ),
+            PublicationApplicability::NotApplicable
+                if result.outcome().is_none()
+                    && result.artifacts().is_empty()
+                    && result.split_output_paths().is_none()
+                    && result.split_receipt_commit_state().is_none()
+                    && result.split_publication_state().is_none()
+                    && result.split_receipt_attribution().is_none()
+                    && result.split_archive_attribute_status().is_none() =>
+            {
+                "not_applicable"
+            }
+            PublicationApplicability::NotApplicable => return Err(HistoryError::CompletionFailed),
+            _ => return Err(HistoryError::CompletionFailed),
+        };
         let artifact_retained = result.cleanup_artifact_retained()
             || result
                 .artifacts()
                 .iter()
                 .any(|artifact| artifact.retained());
         let snapshot = completion.snapshot();
+        let (result_json, snapshot_json, item_evidence_json) = match authority {
+            PublicationApplicability::Publishing => (
+                serialize_persisted_evidence(result)?,
+                serialize_persisted_evidence(&snapshot)?,
+                serialize_persisted_evidence(&serde_json::json!({
+                    "sequence": completion.sequence(),
+                    "snapshot": snapshot,
+                }))?,
+            ),
+            PublicationApplicability::NotApplicable => (
+                serialize_private_no_publication_evidence(result)?,
+                serialize_private_no_publication_evidence(&snapshot)?,
+                serialize_private_no_publication_evidence(&serde_json::json!({
+                    "sequence": completion.sequence(),
+                    "snapshot": snapshot,
+                }))?,
+            ),
+            _ => return Err(HistoryError::CompletionFailed),
+        };
         Ok(Self {
-            authority: CompletionAuthority::Publishing,
+            authority,
             state,
             outcome,
             failure_code,
             cleanup_warning_code,
             publication_state,
             pruneable: completion_entry_is_pruneable(state, publication_state, artifact_retained),
-            result_json: serialize_persisted_evidence(result)?,
-            snapshot_json: serialize_persisted_evidence(&snapshot)?,
-            item_evidence_json: serialize_persisted_evidence(&serde_json::json!({
-                "sequence": completion.sequence(),
-                "snapshot": snapshot,
-            }))?,
+            result_json,
+            snapshot_json,
+            item_evidence_json,
             artifact_rows: artifact_projection_rows(result.artifacts())?,
         })
     }
-
-    #[cfg(test)]
-    fn no_publication(completion: NoPublicationTestCompletion) -> Self {
-        let (state, failure_code) = match completion {
-            NoPublicationTestCompletion::Succeeded => ("succeeded", None),
-            NoPublicationTestCompletion::Failed => ("failed", Some("test_failure")),
-            NoPublicationTestCompletion::Cancelled => ("cancelled", Some("cancelled")),
-        };
-        let result = serde_json::json!({
-            "kind": "internal_history_completion_fixture",
-            "state": state,
-            "qualification": {
-                "kind": "local_split_receipt",
-                "manifest_schema_version": 1,
-                "original_size_bytes": 1,
-                "original_sha256": "fixture-result-digest",
-                "manifest_sha256": "fixture-manifest-digest",
-            },
-        });
-        let snapshot = serde_json::json!({
-            "state": state,
-            "qualification": {
-                "kind": "local_split_receipt",
-                "manifest_schema_version": 1,
-                "original_size_bytes": 1,
-                "original_sha256": "fixture-snapshot-digest",
-                "manifest_sha256": "fixture-snapshot-manifest-digest",
-            },
-        });
-        Self {
-            authority: CompletionAuthority::NotApplicable,
-            state,
-            outcome: None,
-            failure_code: failure_code.map(str::to_owned),
-            cleanup_warning_code: None,
-            publication_state: "not_applicable",
-            pruneable: completion_entry_is_pruneable(state, "not_applicable", false),
-            result_json: serialize_persisted_evidence(&result)
-                .expect("test completion fixture serializes"),
-            snapshot_json: serialize_persisted_evidence(&snapshot)
-                .expect("test completion snapshot serializes"),
-            item_evidence_json: serialize_persisted_evidence(&serde_json::json!({
-                "sequence": 0,
-                "snapshot": snapshot,
-                "split_qualification": {
-                    "kind": "local_split_receipt",
-                    "manifest_schema_version": 1,
-                    "original_size_bytes": 1,
-                    "original_sha256": "fixture-item-digest",
-                    "manifest_sha256": "fixture-item-manifest-digest",
-                },
-            }))
-            .expect("test completion evidence serializes"),
-            artifact_rows: Vec::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum NoPublicationTestCompletion {
-    Succeeded,
-    Failed,
-    Cancelled,
 }
 
 fn insert_artifact_projection(
@@ -599,14 +527,6 @@ impl HistoryStore {
         self.begin_admission_request(input.into())
     }
 
-    #[cfg(test)]
-    pub(super) fn begin_no_publication_test_admission(
-        self,
-        plan: NoPublicationTestPlan,
-    ) -> Result<PendingAdmission, HistoryError> {
-        self.begin_admission_request(plan.into())
-    }
-
     fn begin_admission_request(
         self,
         input: AdmissionRequest,
@@ -633,10 +553,10 @@ impl HistoryStore {
         if is_independent_batch && input.items.iter().any(|item| item.provenance.is_none()) {
             return Err(HistoryError::AdmissionFailed);
         }
-        let publication_state = if input.publication.is_some() {
-            "not_started"
-        } else {
-            "not_applicable"
+        let publication_state = match input.publication_applicability {
+            PublicationApplicability::Publishing => "not_started",
+            PublicationApplicability::NotApplicable => "not_applicable",
+            _ => return Err(HistoryError::AdmissionFailed),
         };
         let publication_fields = input
             .publication
@@ -702,12 +622,26 @@ impl HistoryStore {
                     .map(serialize_persisted_evidence)
                     .transpose()
                     .map_err(|_| HistoryError::AdmissionFailed)?;
+                let evidence =
+                    item.evidence
+                        .as_ref()
+                        .map(|value| match input.publication_applicability {
+                            PublicationApplicability::Publishing => serde_json::to_string(value)
+                                .map_err(|_| HistoryError::AdmissionFailed),
+                            PublicationApplicability::NotApplicable => {
+                                serialize_private_no_publication_evidence(value)
+                                    .map_err(|_| HistoryError::AdmissionFailed)
+                            }
+                            _ => Err(HistoryError::AdmissionFailed),
+                        })
+                        .transpose()?;
                 Ok((
                     item.item_key.clone(),
                     item_source,
                     item_destination,
                     destination_assigned,
                     provenance,
+                    evidence,
                 ))
             })
             .collect::<Result<Vec<_>, HistoryError>>()?;
@@ -785,7 +719,7 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::AdmissionFailed);
         }
-        for (ordinal, (item_key, item_source, item_destination, assigned, provenance)) in
+        for (ordinal, (item_key, item_source, item_destination, assigned, provenance, evidence)) in
             encoded_items.iter().enumerate()
         {
             if self
@@ -793,8 +727,8 @@ impl HistoryStore {
                 .execute(
                     "INSERT INTO job_items (
                         job_id, ordinal, item_key, kind, source, destination,
-                        destination_assigned, state, provenance_json
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'planned', ?8)",
+                        destination_assigned, state, provenance_json, evidence_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'planned', ?8, ?9)",
                     params![
                         job_id,
                         ordinal as i64,
@@ -804,6 +738,7 @@ impl HistoryStore {
                         item_destination,
                         assigned,
                         provenance,
+                        evidence,
                     ],
                 )
                 .is_err()
@@ -1195,7 +1130,7 @@ impl HistoryStore {
                     .transpose()?;
                 let (split_qualification, split_manifest_sha256) = match split_evidence {
                     Some((qualification, manifest_sha256)) => {
-                        (qualification, Some(manifest_sha256))
+                        (Some(qualification), Some(manifest_sha256))
                     }
                     None => (None, None),
                 };
@@ -1204,6 +1139,7 @@ impl HistoryStore {
                     source,
                     destination: Some(destination),
                     provenance: Some(provenance),
+                    evidence: None,
                     split_qualification,
                     split_manifest_sha256,
                 })
@@ -1322,9 +1258,47 @@ impl HistoryStore {
     pub(super) fn complete_no_publication_for_test(
         &mut self,
         job_id: &str,
-        completion: NoPublicationTestCompletion,
+        terminal: NoPublicationTestTerminal,
     ) -> Result<(), HistoryError> {
-        self.complete_with_history(job_id, HistoryCompletion::no_publication(completion))
+        let (state, failure_code) = match terminal {
+            NoPublicationTestTerminal::Succeeded => ("succeeded", None),
+            NoPublicationTestTerminal::Failed => ("failed", Some("validation_failed")),
+            NoPublicationTestTerminal::Cancelled => ("cancelled", None),
+        };
+        let plan = serde_json::json!({
+            "kind": "operation_plan",
+            "source": {
+                "path": "/private/test-source.nsp",
+                "sha256": format!("{:064x}", 1),
+            },
+            "sources": [{
+                "path": "/private/test-source.nsp",
+                "sha256": format!("{:064x}", 2),
+            }],
+        });
+        let result = serde_json::json!({ "state": state, "operation_plan": plan });
+        let snapshot = serde_json::json!({ "state": state, "plan": plan });
+        let item_evidence = serde_json::json!({
+            "sequence": 1,
+            "snapshot": { "state": state, "plan": plan },
+        });
+        let result_json = serialize_private_no_publication_evidence(&result)?;
+        let snapshot_json = serialize_private_no_publication_evidence(&snapshot)?;
+        let item_evidence_json = serialize_private_no_publication_evidence(&item_evidence)?;
+        let completion = HistoryCompletion {
+            authority: PublicationApplicability::NotApplicable,
+            state,
+            outcome: None,
+            failure_code: failure_code.map(str::to_owned),
+            cleanup_warning_code: None,
+            publication_state: "not_applicable",
+            pruneable: completion_entry_is_pruneable(state, "not_applicable", false),
+            result_json,
+            snapshot_json,
+            item_evidence_json,
+            artifact_rows: Vec::new(),
+        };
+        self.complete_with_history(job_id, completion)
     }
 
     fn complete_with_history(
@@ -1406,12 +1380,12 @@ impl HistoryStore {
             artifact_count,
         ) = shape;
         let contract_valid = match completion.authority {
-            CompletionAuthority::Publishing => {
+            PublicationApplicability::Publishing => {
                 submission_kind == "single"
                     && admission_publication_state != "not_applicable"
                     && metadata_present
             }
-            CompletionAuthority::NotApplicable => {
+            PublicationApplicability::NotApplicable => {
                 submission_kind == "single"
                     && admission_publication_state == "not_applicable"
                     && metadata_absent
@@ -1427,6 +1401,7 @@ impl HistoryStore {
                     && artifact_count == 0
                     && completion.artifact_rows.is_empty()
             }
+            _ => false,
         };
         if !contract_valid {
             let _ = self.connection.execute_batch("ROLLBACK");
@@ -1457,6 +1432,27 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
+        let mut item_evidence_json = completion.item_evidence_json.clone();
+        if completion.authority == PublicationApplicability::NotApplicable {
+            let admission_evidence = self
+                .connection
+                .query_row(
+                    "SELECT evidence_json FROM job_items WHERE job_id = ?1",
+                    [job_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .map_err(|_| HistoryError::CompletionFailed)?;
+            let admission_evidence = admission_evidence
+                .map(|text| serde_json::from_str(&text))
+                .transpose()
+                .map_err(|_| HistoryError::CompletionFailed)?;
+            let mut item_evidence: serde_json::Value = serde_json::from_str(&item_evidence_json)
+                .map_err(|_| HistoryError::CompletionFailed)?;
+            if let Some(admission_evidence) = admission_evidence {
+                item_evidence["admission_evidence"] = admission_evidence;
+            }
+            item_evidence_json = serialize_private_no_publication_evidence(&item_evidence)?;
+        }
         if self
             .connection
             .execute(
@@ -1468,7 +1464,7 @@ impl HistoryStore {
                     item_state(completion.state),
                     completion.outcome,
                     completion.failure_code,
-                    completion.item_evidence_json,
+                    item_evidence_json,
                 ],
             )
             .is_err()
@@ -1482,7 +1478,7 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
-        let claim_state = if completion.authority == CompletionAuthority::NotApplicable
+        let claim_state = if completion.authority == PublicationApplicability::NotApplicable
             || matches!(completion.publication_state, "completed" | "not_completed")
         {
             "released"
@@ -2437,8 +2433,7 @@ struct FailedItemsRetrySplitQualificationRecord {
     kind: FailedItemsRetrySplitQualificationKind,
     manifest_schema_version: u16,
     original_size_bytes: u64,
-    #[serde(default)]
-    original_sha256: Option<String>,
+    original_sha256: String,
     manifest_sha256: String,
 }
 
@@ -2449,29 +2444,23 @@ enum FailedItemsRetrySplitQualificationKind {
 }
 
 impl FailedItemsRetrySplitQualificationRecord {
-    fn to_runtime(&self) -> Result<(Option<SplitQualification>, Sha256Digest), HistoryError> {
+    fn to_runtime(&self) -> Result<(SplitQualification, Sha256Digest), HistoryError> {
         if self.kind != FailedItemsRetrySplitQualificationKind::LocalSplitReceipt
             || self.manifest_schema_version != 1
             || self.original_size_bytes == 0
         {
             return Err(HistoryError::UnsupportedFailedItems);
         }
-        let original_sha256 = self
-            .original_sha256
-            .as_deref()
-            .map(Sha256Digest::parse_hex)
-            .transpose()
+        let original_sha256 = Sha256Digest::parse_hex(&self.original_sha256)
             .map_err(|_| HistoryError::UnsupportedFailedItems)?;
         let manifest_sha256 = Sha256Digest::parse_hex(&self.manifest_sha256)
             .map_err(|_| HistoryError::UnsupportedFailedItems)?;
         Ok((
-            original_sha256.map(|original_sha256| {
-                SplitQualification::local_receipt(
-                    self.manifest_schema_version,
-                    self.original_size_bytes,
-                    original_sha256,
-                )
-            }),
+            SplitQualification::local_receipt(
+                self.manifest_schema_version,
+                self.original_size_bytes,
+                original_sha256,
+            ),
             manifest_sha256,
         ))
     }
