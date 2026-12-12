@@ -22,6 +22,59 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+const V5_CHECKPOINT_OWNER_ON_INSERT: &str = r#"CREATE TRIGGER batch_item_checkpoint_owner_on_insert
+BEFORE INSERT ON batch_item_checkpoints
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM job_items AS item
+    JOIN jobs AS job ON job.job_id = item.job_id
+    WHERE item.job_id = NEW.job_id
+      AND item.item_key = NEW.item_key
+      AND job.submission_kind = 'independent_batch'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'batch checkpoint owner is not an independent batch');
+END;"#;
+
+const V5_CHECKPOINT_OWNER_ON_UPDATE: &str = r#"CREATE TRIGGER batch_item_checkpoint_owner_on_update
+BEFORE UPDATE ON batch_item_checkpoints
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM job_items AS item
+    JOIN jobs AS job ON job.job_id = item.job_id
+    WHERE item.job_id = NEW.job_id
+      AND item.item_key = NEW.item_key
+      AND job.submission_kind = 'independent_batch'
+)
+BEGIN
+    SELECT RAISE(ABORT, 'batch checkpoint owner is not an independent batch');
+END;"#;
+
+const V5_JOB_CHECKPOINT_OWNER_ON_UPDATE: &str = r#"CREATE TRIGGER job_batch_checkpoint_owner_on_update
+BEFORE UPDATE OF submission_kind ON jobs
+WHEN NEW.submission_kind != 'independent_batch'
+ AND EXISTS (
+     SELECT 1 FROM batch_item_checkpoints WHERE job_id = OLD.job_id
+ )
+BEGIN
+    SELECT RAISE(ABORT, 'Job cannot change kind while batch checkpoints remain');
+END;"#;
+
+pub(super) const V5_REQUIRED_TRIGGERS: &[(&str, &str)] = &[
+    (
+        "batch_item_checkpoint_owner_on_insert",
+        V5_CHECKPOINT_OWNER_ON_INSERT,
+    ),
+    (
+        "batch_item_checkpoint_owner_on_update",
+        V5_CHECKPOINT_OWNER_ON_UPDATE,
+    ),
+    (
+        "job_batch_checkpoint_owner_on_update",
+        V5_JOB_CHECKPOINT_OWNER_ON_UPDATE,
+    ),
+];
+
 pub(crate) fn create_schema(connection: &mut Connection) -> Result<(), HistoryError> {
     connection
         .execute_batch(&format!(
@@ -231,6 +284,9 @@ WHEN (
 BEGIN
     SELECT RAISE(ABORT, 'artifact owner does not match the Job submission kind');
 END;
+{V5_CHECKPOINT_OWNER_ON_INSERT}
+{V5_CHECKPOINT_OWNER_ON_UPDATE}
+{V5_JOB_CHECKPOINT_OWNER_ON_UPDATE}
 CREATE INDEX jobs_history_order
     ON jobs(state, terminal_at DESC, admitted_at DESC, job_id DESC);
 CREATE INDEX jobs_parent ON jobs(parent_job_id);
@@ -272,6 +328,7 @@ INSERT INTO lease_slots(slot_id, slot_key, ordinal)
 SELECT lower(hex(randomblob(16))),
        printf('lease-slot-%03d.lock', ordinal), ordinal
 FROM slot_ord;
+PRAGMA user_version = {CURRENT_SCHEMA_VERSION};
 COMMIT;"#
         ))
         .map_err(|error| {
@@ -798,6 +855,78 @@ PRAGMA user_version = 4;"#,
     migration
 }
 
+/// Adds checkpoint ownership enforcement to a validated v4 database.
+///
+/// The existing v4 rows are left untouched. The immediate transaction keeps
+/// validation, backup creation, trigger installation, and version advancement
+/// under one SQLite writer reservation.
+pub(crate) fn migrate_v4_to_v5(
+    connection: &mut Connection,
+    path: &Path,
+) -> Result<(), HistoryError> {
+    migrate_v4_to_v5_with_parent_sync(connection, path, sync_parent_directory_durably)
+}
+
+/// Applies v4→v5 using the supplied recovery-backup directory sync operation.
+///
+/// Tests inject a sync failure here to verify that the backup must be durable
+/// before any schema change commits.
+pub(super) fn migrate_v4_to_v5_with_parent_sync(
+    connection: &mut Connection,
+    path: &Path,
+    sync_parent: impl Fn(&Path) -> io::Result<ParentDirectorySyncOutcome>,
+) -> Result<(), HistoryError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| HistoryError::MigrationFailed)?;
+    let source_marker = transaction
+        .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        .map_err(|_| HistoryError::MigrationFailed)?;
+    if !matches!(source_marker, 0 | 4) {
+        return Err(HistoryError::MigrationFailed);
+    }
+    let registry_ready = validate_registry_row(&transaction)?;
+    if source_marker == 0 && registry_ready != 0 {
+        return Err(HistoryError::Corrupt);
+    }
+    if source_marker == 0 {
+        validate_legacy_v4_pending_schema(&transaction)?;
+    } else {
+        validate_v4_schema(&transaction, registry_ready == 1)?;
+    }
+    validate_checkpoint_ownership_rows(&transaction)?;
+
+    create_recovery_backup_with_parent_sync_for_marker(
+        &transaction,
+        path,
+        4,
+        source_marker,
+        &sync_parent,
+    )?;
+    for (_, definition) in V5_REQUIRED_TRIGGERS {
+        transaction
+            .execute_batch(definition)
+            .map_err(|_| HistoryError::MigrationFailed)?;
+    }
+    transaction
+        .execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
+        .map_err(|_| HistoryError::MigrationFailed)?;
+    validate_v5_schema(&transaction, registry_ready == 1)?;
+
+    #[cfg(test)]
+    if let Some(marker) = std::env::var_os("NSCB_TEST_V4_MIGRATION_DDL_REACHED") {
+        std::fs::write(marker, b"ddl-applied")
+            .expect("test v4 migration crash marker could not be written");
+        loop {
+            std::thread::park();
+        }
+    }
+
+    transaction
+        .commit()
+        .map_err(|_| HistoryError::MigrationFailed)
+}
+
 fn acquire_legacy_active_job_locks(
     database_path: &Path,
     connection: &Connection,
@@ -933,6 +1062,22 @@ fn create_recovery_backup_with_parent_sync(
     source_version: i64,
     sync_parent: &dyn Fn(&Path) -> io::Result<ParentDirectorySyncOutcome>,
 ) -> Result<PathBuf, HistoryError> {
+    create_recovery_backup_with_parent_sync_for_marker(
+        connection,
+        path,
+        source_version,
+        source_version,
+        sync_parent,
+    )
+}
+
+fn create_recovery_backup_with_parent_sync_for_marker(
+    connection: &Connection,
+    path: &Path,
+    source_version: i64,
+    source_marker: i64,
+    sync_parent: &dyn Fn(&Path) -> io::Result<ParentDirectorySyncOutcome>,
+) -> Result<PathBuf, HistoryError> {
     let database_path = canonical_file_path(path).map_err(|_| HistoryError::BackupFailed)?;
     let backup = database_path.with_extension(format!("sqlite3.v{source_version}.bak"));
     #[cfg(unix)]
@@ -969,8 +1114,8 @@ fn create_recovery_backup_with_parent_sync(
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| HistoryError::BackupFailed)?;
-        let backup_snapshot = recovery_snapshot(&backup_connection, source_version)?;
-        let source_snapshot = recovery_snapshot(connection, source_version)?;
+        let backup_snapshot = recovery_snapshot(&backup_connection, source_marker)?;
+        let source_snapshot = recovery_snapshot(connection, source_marker)?;
         if backup_snapshot != source_snapshot {
             return Err(HistoryError::BackupFailed);
         }
@@ -1003,8 +1148,8 @@ fn create_recovery_backup_with_parent_sync(
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|_| HistoryError::BackupFailed)?;
-    if recovery_snapshot(&backup_connection, source_version)?
-        != recovery_snapshot(connection, source_version)?
+    if recovery_snapshot(&backup_connection, source_marker)?
+        != recovery_snapshot(connection, source_marker)?
     {
         return Err(HistoryError::BackupFailed);
     }
@@ -1083,7 +1228,7 @@ fn recovery_snapshot(
     connection: &Connection,
     expected_version: i64,
 ) -> Result<RecoverySnapshot, HistoryError> {
-    verify_database_health(connection).map_err(|_| HistoryError::BackupFailed)?;
+    verify_database_health_for_open(connection).map_err(|_| HistoryError::BackupFailed)?;
     let application_id = connection
         .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
         .map_err(|_| HistoryError::BackupFailed)?;
@@ -1214,7 +1359,7 @@ fn verify_database_health_state(
             {
                 return Err(HistoryError::Corrupt);
             }
-            validate_current_schema(connection, false)
+            validate_legacy_v4_pending_schema(connection)
         }
         1 => {
             if application_id != APPLICATION_ID {
@@ -1242,19 +1387,19 @@ fn verify_database_health_state(
             if application_id != APPLICATION_ID {
                 return Err(HistoryError::Corrupt);
             }
-            if allow_pending_finalization
-                && connection
-                    .query_row(
-                        "SELECT ready FROM history_registry WHERE singleton = 1",
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(|_| HistoryError::Corrupt)?
-                    == 0
-            {
-                return validate_current_schema(connection, false);
+            if allow_pending_finalization && validate_registry_row(connection)? == 0 {
+                return validate_v4_schema(connection, false);
             }
-            validate_current_schema(connection, true)
+            validate_v4_schema(connection, true)
+        }
+        5 => {
+            if application_id != APPLICATION_ID {
+                return Err(HistoryError::Corrupt);
+            }
+            if allow_pending_finalization && validate_registry_row(connection)? == 0 {
+                return validate_v5_schema(connection, false);
+            }
+            validate_v5_schema(connection, true)
         }
         _ => Ok(()),
     }
@@ -1517,13 +1662,33 @@ fn validate_v3_schema(connection: &Connection, allow_finalized: bool) -> Result<
     }
 }
 
-fn validate_current_schema(
-    connection: &Connection,
-    require_ready: bool,
-) -> Result<(), HistoryError> {
+fn validate_v4_schema(connection: &Connection, require_ready: bool) -> Result<(), HistoryError> {
     validate_required_columns(connection, V4_REQUIRED_TABLES, V4_REQUIRED_COLUMNS)?;
     validate_registry_ready(connection, require_ready)?;
     validate_v4_integrity(connection)
+}
+
+fn validate_legacy_v4_pending_schema(connection: &Connection) -> Result<(), HistoryError> {
+    validate_v4_schema(connection, false)?;
+    for (name, _) in V5_REQUIRED_TRIGGERS {
+        let present = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = ?1)",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|_| HistoryError::Corrupt)?;
+        if present {
+            return Err(HistoryError::Corrupt);
+        }
+    }
+    Ok(())
+}
+
+fn validate_v5_schema(connection: &Connection, require_ready: bool) -> Result<(), HistoryError> {
+    validate_required_columns(connection, V4_REQUIRED_TABLES, V4_REQUIRED_COLUMNS)?;
+    validate_registry_ready(connection, require_ready)?;
+    validate_v5_integrity(connection)
 }
 
 fn validate_registry_ready(
@@ -1763,6 +1928,36 @@ fn validate_v4_integrity(connection: &Connection) -> Result<(), HistoryError> {
     validate_foreign_key_integrity(connection)
 }
 
+fn validate_v5_integrity(connection: &Connection) -> Result<(), HistoryError> {
+    validate_v4_integrity(connection)?;
+    validate_required_sqlite_definitions_preserving_literals(
+        connection,
+        "trigger",
+        V5_REQUIRED_TRIGGERS,
+    )?;
+    validate_checkpoint_ownership_rows(connection)
+}
+
+fn validate_checkpoint_ownership_rows(connection: &Connection) -> Result<(), HistoryError> {
+    let invalid = connection
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1
+                 FROM batch_item_checkpoints AS checkpoint
+                 LEFT JOIN jobs AS job ON job.job_id = checkpoint.job_id
+                 WHERE job.job_id IS NULL
+                    OR job.submission_kind != 'independent_batch'
+             )",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|_| HistoryError::Corrupt)?;
+    if invalid {
+        return Err(HistoryError::Corrupt);
+    }
+    Ok(())
+}
+
 fn validate_required_column_definitions(
     connection: &Connection,
     required: &[RequiredColumnDefinition],
@@ -1816,6 +2011,40 @@ fn validate_required_sqlite_definitions(
             )
             .map_err(|_| HistoryError::Corrupt)?;
         if normalize_sql_definition(&definition) != normalize_sql_definition(expected) {
+            return Err(HistoryError::Corrupt);
+        }
+    }
+    Ok(())
+}
+
+/// Compares v5 trigger SQL without folding case inside string literals.
+///
+/// The submission-kind literals are case-sensitive in SQLite. A final
+/// semicolon is ignored because SQLite may store it differently from the
+/// schema source; all other tokens, including literal contents, must match.
+fn validate_required_sqlite_definitions_preserving_literals(
+    connection: &Connection,
+    object_type: &str,
+    required: &[(&str, &str)],
+) -> Result<(), HistoryError> {
+    for (name, expected) in required {
+        let definition = connection
+            .query_row(
+                "SELECT COALESCE(sql, '') FROM sqlite_schema WHERE type = ?1 AND name = ?2",
+                rusqlite::params![object_type, name],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|_| HistoryError::Corrupt)?;
+        let mut actual_tokens =
+            tokenize_sql_expression(&definition).ok_or(HistoryError::Corrupt)?;
+        let mut expected_tokens = tokenize_sql_expression(expected).ok_or(HistoryError::Corrupt)?;
+        if matches!(actual_tokens.last(), Some(SqlToken::Symbol(';'))) {
+            actual_tokens.pop();
+        }
+        if matches!(expected_tokens.last(), Some(SqlToken::Symbol(';'))) {
+            expected_tokens.pop();
+        }
+        if actual_tokens != expected_tokens {
             return Err(HistoryError::Corrupt);
         }
     }

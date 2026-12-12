@@ -85,7 +85,7 @@ a bounded busy timeout. A cross-process schema-initialization lock serializes
 first use and migration. It prevents two processes from racing while creating
 the database, changing journal mode, or applying a schema migration.
 
-The current schema is version 4. A single Copy keeps its filesystem path in
+The current schema is version 5. A single Copy keeps its filesystem path in
 `jobs.source`; an independent batch leaves that column `NULL`. A tagged
 `batch_intents` row stores the ordered batch plan. The separate tagged
 `batch_source_intents` row stores each item's source path and selection
@@ -101,7 +101,10 @@ evidence. Checks constrain intent schema and kind, item states, publication
 states, and checkpoint sequence. Composite foreign keys bind checkpoints and
 artifacts to their ordered Job items. Owner triggers reject batch intent or
 source intent on a single-Copy Job and reject artifacts whose owner type does
-not match the submission kind.
+not match the submission kind. Three v5 triggers require every checkpoint to
+belong to an `independent_batch` Job, including direct inserts, checkpoint
+updates, and changes to a checkpoint-owning Job's submission kind. Health
+validation checks both the trigger definitions and existing checkpoint owners.
 
 After planning succeeds, the process locks one persistent entry in the fixed
 slot registry before opening the admission writer transaction. The admission
@@ -180,16 +183,47 @@ For a nontrivial history migration, NSCB writes and verifies a recovery copy
 before applying schema changes. The v2-to-v3 migration opens an immediate
 transaction to coordinate writers and check legacy owners, then creates or
 validates its backup before executing schema statements in that transaction.
-The v3-to-v4 migration opens an immediate transaction and creates or verifies
-`jobs.sqlite3.v3.bak` against the committed v3 database before running schema
-statements. Verification runs SQLite integrity checks, confirms the NSCB
-application ID and v3 schema version, and compares the schema definitions and
-every table's rows with the source. If NSCB cannot create or verify the backup,
-migration stops before changing the schema. If the schema transaction fails,
-SQLite rolls it back and leaves the v3 database readable; the verified backup
-remains a recovery snapshot. An older binary that supports only schema v3
-rejects a v4 database. Running that binary requires an operator to restore the
-v3 snapshot, returning history to the point it captured.
+The v3-to-v4 migration still creates or verifies `jobs.sqlite3.v3.bak` against
+the committed v3 database before running its schema statements. Verification
+checks SQLite integrity, the NSCB application ID and schema version, schema
+definitions, and every table's rows.
+
+The v4-to-v5 migration holds an immediate writer transaction across validation,
+backup, trigger installation, and the version change. It rejects existing
+cross-kind checkpoint rows without deleting or reclassifying them. Before the
+DDL runs, NSCB creates or verifies `jobs.sqlite3.v4.bak` against the v4 schema
+and all logical rows. A pending v4 database created by an older binary can
+still have `user_version = 0`; NSCB accepts that marker only for a complete
+pending v4 schema without v5 triggers. Its backup keeps marker 0 while using
+the `.v4.bak` name. Fresh v5 schema creation commits `user_version = 5` with
+the schema, before lease-slot initialization. The registry remains pending
+until slot initialization finishes. Both ready and pending v5 databases carry
+marker 5, so a v4 binary rejects them.
+
+Backup verification compares the schema and logical table rows. SQLite may
+create or update journal, WAL, and SHM files during ordinary database work;
+those sidecar changes are not evidence that the logical rows changed.
+
+If backup creation, backup verification, or directory synchronization fails,
+the migration stops before committing schema changes. A DDL or transaction
+failure rolls back the triggers and version marker; SQLite leaves the v4
+database readable, and the verified backup remains available. A process crash
+before commit has the same schema result. On restart, NSCB validates the
+database's version and registry state, then retries migration or finishes
+pending lease-slot initialization.
+
+The v4 backup is a snapshot from before migration, not a lossless downgrade.
+Restoring it after v5 has accepted new history can discard those later writes;
+reconcile that activity before resuming. Stop all NSCB processes first. Keep
+the current `jobs.sqlite3` and any matching `-wal` and `-shm` files together as
+a retained set. Do not place those v5 sidecars beside the restored v4 file,
+where SQLite could replay the v5 WAL into it. Preserve the persistent lease
+slot registry and its files; do not regenerate slot IDs, clear claims, or
+reset lease authority. Before reopening history, reconcile the restored claim
+rows with the preserved slot mapping and files. Leave the database offline if
+any claim is unresolved or the mapping does not agree. A v3 binary rejects v4
+and v5 databases; a v4 binary rejects v5. Restoring a matching pre-migration
+snapshot is required before using an older binary.
 
 On Unix, directory creation, lock-file opens, and database or backup preflight
 opens use directory descriptors and no-follow opens for path components. The
