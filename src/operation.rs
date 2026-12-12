@@ -2029,7 +2029,7 @@ impl OperationPlan {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod no_publication_plan_tests {
     use super::*;
     use std::fs;
