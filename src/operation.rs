@@ -1942,12 +1942,14 @@ impl OperationPlan {
         &self.snapshot
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn publication_snapshot(&self) -> &OperationPublicationSnapshot {
         self.snapshot
             .publication()
             .expect("publishing plan has publication details")
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn publication_snapshot_mut(&mut self) -> &mut OperationPublicationSnapshot {
         self.snapshot
             .publication
@@ -1955,12 +1957,14 @@ impl OperationPlan {
             .expect("publishing plan has publication details")
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn push_planned_publication_artifact(&mut self, artifact: PlannedArtifact) {
         self.publication_snapshot_mut()
             .planned_artifacts
             .push(artifact);
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn try_reserve_planned_publication_artifacts(
         &mut self,
         additional: usize,
@@ -1970,10 +1974,12 @@ impl OperationPlan {
             .try_reserve(additional)
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn planned_publication_artifacts_mut(&mut self) -> &mut [PlannedArtifact] {
         &mut self.publication_snapshot_mut().planned_artifacts
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn extend_planned_publication_artifacts(
         &mut self,
         artifacts: impl IntoIterator<Item = PlannedArtifact>,
@@ -1983,6 +1989,7 @@ impl OperationPlan {
             .extend(artifacts);
     }
 
+    #[cfg(any(feature = "standalone-job-history", target_os = "macos", test))]
     pub(crate) fn set_publication_output_paths(&mut self, paths: Vec<PathBuf>) {
         self.publication_snapshot_mut().output_paths = paths;
     }
