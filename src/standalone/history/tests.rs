@@ -35,6 +35,10 @@ const CHILD_V1_MIGRATION_DATABASE: &str = "NSCB_TEST_V1_MIGRATION_DATABASE";
 const CHILD_V1_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V1_MIGRATION_DDL_REACHED";
 const CHILD_V3_MIGRATION_DATABASE: &str = "NSCB_TEST_V3_MIGRATION_DATABASE";
 const CHILD_V3_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V3_MIGRATION_DDL_REACHED";
+const CHILD_V4_MIGRATION_DATABASE: &str = "NSCB_TEST_V4_MIGRATION_DATABASE";
+const CHILD_V4_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V4_MIGRATION_DDL_REACHED";
+#[cfg(target_os = "macos")]
+const BASELINE_V4_EXECUTABLE: &str = "NSCB_TEST_BASELINE_V4_EXECUTABLE";
 #[cfg(target_os = "macos")]
 const CHILD_DIRECT_SPLIT_HISTORY_DATABASE: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_DATABASE";
 #[cfg(target_os = "macos")]
@@ -215,7 +219,7 @@ fn fresh_pending_schema_finishes_slot_initialization_after_restart() {
         connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        0
+        CURRENT_SCHEMA_VERSION
     );
     assert_eq!(
         connection
@@ -270,7 +274,7 @@ fn pending_registry_rejects_partial_slot_identity_without_resolving_claim() {
 
     let connection = Connection::open(&path).unwrap();
     connection
-        .execute_batch("UPDATE history_registry SET ready = 0; PRAGMA user_version = 0;")
+        .execute_batch("UPDATE history_registry SET ready = 0; PRAGMA user_version = 5;")
         .unwrap();
     drop(connection);
     fs::write(&slot_path, partial_identity).unwrap();
@@ -288,7 +292,7 @@ fn pending_registry_rejects_partial_slot_identity_without_resolving_claim() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(ready, 0);
-    assert_eq!(version, 0);
+    assert_eq!(version, 5);
 
     let (job_state, item_state): (String, String) = connection
         .query_row(
@@ -1278,6 +1282,13 @@ fn batch_source_intent_ownership_is_enforced_when_submission_kind_changes() {
     store
         .connection
         .execute("DELETE FROM batch_intents WHERE job_id = 'batch'", [])
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "DELETE FROM batch_item_checkpoints WHERE job_id = 'batch'",
+            [],
+        )
         .unwrap();
     assert!(store.connection.execute(update, []).is_err());
 
@@ -2357,7 +2368,7 @@ fn recovery_backup_comparison_covers_source_submission_contract_as_a_pair() {
     let source = Connection::open(&path).unwrap();
     create_recovery_backup(&source, &path, CURRENT_SCHEMA_VERSION).unwrap();
 
-    let backup = path.with_extension("sqlite3.v4.bak");
+    let backup = path.with_extension(format!("sqlite3.v{CURRENT_SCHEMA_VERSION}.bak"));
     let backup_connection = Connection::open(&backup).unwrap();
     backup_connection
         .execute_batch("PRAGMA foreign_keys = OFF;")
@@ -3076,8 +3087,12 @@ fn valid_failed_batch_store() -> HistoryStore {
     let root = tempfile::tempdir().unwrap();
     let path = root.keep().join("jobs.sqlite3");
     let store = HistoryStore::open_at(&path).unwrap();
+    insert_valid_failed_batch_records(&store.connection);
     store
-        .connection
+}
+
+fn insert_valid_failed_batch_records(connection: &Connection) {
+    connection
         .execute(
             "INSERT INTO jobs
              (job_id, parent_job_id, kind, submission_kind, invocation_cwd, source,
@@ -3091,23 +3106,20 @@ fn valid_failed_batch_store() -> HistoryStore {
             [],
         )
         .unwrap();
-    let slot_id = store
-        .connection
+    let slot_id = connection
         .query_row(
             "SELECT slot_id FROM lease_slots ORDER BY ordinal LIMIT 1",
             [],
             |row| row.get::<_, String>(0),
         )
         .unwrap();
-    store
-        .connection
+    connection
         .execute(
             "UPDATE jobs SET lease_slot_id = ?1 WHERE job_id = 'batch'",
             [&slot_id],
         )
         .unwrap();
-    store
-        .connection
+    connection
         .execute(
             "INSERT INTO job_lease_claims
              (claim_id, job_id, slot_id, claim_token, state, created_at, resolved_at)
@@ -3117,8 +3129,7 @@ fn valid_failed_batch_store() -> HistoryStore {
         )
         .unwrap();
     let intent = valid_failed_batch_intent();
-    store
-        .connection
+    connection
         .execute(
             "INSERT INTO batch_intents (job_id, schema_version, kind, intent_json)
              VALUES ('batch', 1, 'nscb.copy_batch_intent', ?1)",
@@ -3156,8 +3167,7 @@ fn valid_failed_batch_store() -> HistoryStore {
             outcome,
             failure_code,
         );
-        store
-            .connection
+        connection
             .execute(
                 "INSERT INTO job_items
                  (job_id, ordinal, item_key, kind, source, destination, state,
@@ -3208,8 +3218,7 @@ fn valid_failed_batch_store() -> HistoryStore {
             outcome,
             failure_code,
         );
-        store
-            .connection
+        connection
             .execute(
                 "INSERT INTO batch_item_checkpoints
                  (job_id, item_key, sequence, item_state, outcome, failure_code,
@@ -3229,8 +3238,7 @@ fn valid_failed_batch_store() -> HistoryStore {
             .unwrap();
     }
     let source_intent = batch_source_intent_for_retry(&intent);
-    store
-        .connection
+    connection
         .execute(
             "INSERT INTO batch_source_intents
              (job_id, schema_version, kind, intent_json)
@@ -3238,7 +3246,6 @@ fn valid_failed_batch_store() -> HistoryStore {
             [source_intent.to_string()],
         )
         .unwrap();
-    store
 }
 
 fn parent_v4_unversioned_batch_store() -> HistoryStore {
@@ -5047,6 +5054,18 @@ fn v3_database_for_migration(path: &Path) -> Connection {
     connection
 }
 
+fn v4_database_for_migration(path: &Path) -> Connection {
+    let mut connection = v3_database_for_migration(path);
+    super::storage::migrate_v3_to_v4(&mut connection, path).unwrap();
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    connection
+}
+
 fn populate_v3_migration_evidence(connection: &Connection) -> (String, String) {
     let (slot_id, slot_key) = connection
         .query_row(
@@ -5519,15 +5538,10 @@ fn failed_v3_to_v4_migration_rolls_back_schema_and_retains_recovery_copy() {
 fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("jobs.sqlite3");
-    drop(v3_database_for_migration(&path));
-    let store = HistoryStore::open_at(&path).unwrap();
-    store
-        .connection
-        .execute_batch("PRAGMA foreign_keys = ON;")
-        .unwrap();
+    let store = v4_database_for_migration(&path);
+    store.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     assert!(
         store
-            .connection
             .execute(
                 "INSERT INTO batch_intents (job_id, schema_version, kind, intent_json)
              VALUES ('migration-job', 2, 'nscb.copy_batch_intent', '{}')",
@@ -5537,7 +5551,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
     );
     for (ordinal, item_key) in [(0, "item"), (1, "second-item")] {
         store
-            .connection
             .execute(
                 "INSERT INTO job_items
                  (job_id, ordinal, item_key, kind, source, destination, state,
@@ -5550,7 +5563,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
     }
     assert!(
         store
-            .connection
             .execute(
                 "INSERT INTO batch_item_checkpoints
              (job_id, item_key, sequence, item_state, publication_state,
@@ -5563,7 +5575,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
     );
     assert!(
         store
-            .connection
             .execute(
                 "INSERT INTO batch_item_checkpoints
              (job_id, item_key, sequence, item_state, publication_state,
@@ -5575,7 +5586,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
             .is_err()
     );
     store
-        .connection
         .execute(
             "INSERT INTO batch_item_checkpoints
              (job_id, item_key, sequence, item_state, publication_state,
@@ -5587,7 +5597,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
         .unwrap();
     assert!(
         store
-            .connection
             .execute(
                 "INSERT INTO batch_item_checkpoints
              (job_id, item_key, sequence, item_state, publication_state,
@@ -5599,7 +5608,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
             .is_err()
     );
     store
-        .connection
         .execute(
             "UPDATE jobs SET submission_kind = 'independent_batch', source = NULL,
          state = 'running'
@@ -5609,7 +5617,6 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
         .unwrap();
     assert!(
         store
-            .connection
             .execute(
                 "UPDATE jobs SET state = 'succeeded'
              WHERE job_id = 'migration-job'",
@@ -5617,4 +5624,986 @@ fn v4_constraints_reject_malformed_batch_intent_checkpoint_and_terminal_state() 
             )
             .is_err()
     );
+}
+
+fn insert_checkpoint_test_item(
+    connection: &Connection,
+    job_id: &str,
+    ordinal: i64,
+    item_key: &str,
+) {
+    connection
+        .execute(
+            "INSERT INTO job_items
+             (job_id, ordinal, item_key, kind, source, destination, state,
+              evidence_json, provenance_json)
+             VALUES (?1, ?2, ?3, 'copy_through', '/source', '/destination',
+                     'planned', '{}', '{}')",
+            params![job_id, ordinal, item_key],
+        )
+        .unwrap();
+}
+
+fn insert_checkpoint_test_row(
+    connection: &Connection,
+    job_id: &str,
+    item_key: &str,
+    sequence: i64,
+    item_state: &str,
+    publication_state: &str,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "INSERT INTO batch_item_checkpoints
+         (job_id, item_key, sequence, item_state, publication_state,
+          evidence_json, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, '{}', '2026-01-01T00:00:00Z')",
+        params![job_id, item_key, sequence, item_state, publication_state],
+    )
+}
+
+fn current_single_job_with_item() -> (tempfile::TempDir, HistoryStore, String, String) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let admitted = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let job_id = admitted.job_id.clone();
+    drop(admitted);
+    let store = HistoryStore::open_at(&path).unwrap();
+    let item_key = store
+        .connection
+        .query_row(
+            "SELECT item_key FROM job_items WHERE job_id = ?1 ORDER BY ordinal LIMIT 1",
+            [&job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    (root, store, job_id, item_key)
+}
+
+#[test]
+fn v5_checkpoint_owner_triggers_reject_insert_reparent_and_parent_transition() {
+    let (_root, store, single_job_id, single_item_key) = current_single_job_with_item();
+    let insert_error = insert_checkpoint_test_row(
+        &store.connection,
+        &single_job_id,
+        &single_item_key,
+        0,
+        "succeeded",
+        "completed",
+    )
+    .unwrap_err();
+    assert!(
+        insert_error
+            .to_string()
+            .contains("batch checkpoint owner is not an independent batch")
+    );
+
+    let reparent_store = valid_failed_batch_store();
+    let database_path: String = reparent_store
+        .connection
+        .query_row("PRAGMA database_list", [], |row| row.get(2))
+        .unwrap();
+    let admitted = HistoryStore::open_at(&database_path)
+        .unwrap()
+        .begin_admission(admission())
+        .unwrap()
+        .commit()
+        .unwrap();
+    let single_job_id = admitted.job_id.clone();
+    drop(admitted);
+    let single_item_key = reparent_store
+        .connection
+        .query_row(
+            "SELECT item_key FROM job_items WHERE job_id = ?1 ORDER BY ordinal LIMIT 1",
+            [&single_job_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap();
+    let reparent_error = reparent_store
+        .connection
+        .execute(
+            "UPDATE batch_item_checkpoints
+             SET job_id = ?1, item_key = ?2
+             WHERE job_id = 'batch' AND item_key = 'failed-item'",
+            params![single_job_id, single_item_key],
+        )
+        .unwrap_err();
+    assert!(
+        reparent_error
+            .to_string()
+            .contains("batch checkpoint owner is not an independent batch")
+    );
+
+    let (_root, transition_store, job_id, item_key) = current_single_job_with_item();
+    transition_store
+        .connection
+        .execute(
+            "UPDATE jobs
+             SET submission_kind = 'independent_batch', source = NULL
+             WHERE job_id = ?1",
+            [&job_id],
+        )
+        .unwrap();
+    insert_checkpoint_test_row(
+        &transition_store.connection,
+        &job_id,
+        &item_key,
+        0,
+        "succeeded",
+        "completed",
+    )
+    .unwrap();
+    assert_eq!(
+        transition_store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM batch_intents WHERE job_id = ?1",
+                [&job_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0,
+        "the parent-transition case must not depend on batch-intent guards"
+    );
+    let transition_error = transition_store
+        .connection
+        .execute(
+            "UPDATE jobs
+             SET submission_kind = 'single', source = '/source'
+             WHERE job_id = ?1",
+            [&job_id],
+        )
+        .unwrap_err();
+    assert!(
+        transition_error
+            .to_string()
+            .contains("Job cannot change kind while batch checkpoints remain")
+    );
+}
+
+#[test]
+fn v5_checkpoint_constraints_and_job_cascade_remain_independent() {
+    let store = valid_failed_batch_store();
+    assert_eq!(
+        store
+            .connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    insert_checkpoint_test_item(&store.connection, "batch", 2, "third-item");
+    insert_checkpoint_test_item(&store.connection, "batch", 3, "fourth-item");
+
+    let state_error = insert_checkpoint_test_row(
+        &store.connection,
+        "batch",
+        "third-item",
+        2,
+        "future_state",
+        "completed",
+    )
+    .unwrap_err();
+    assert!(state_error.to_string().contains("CHECK constraint failed"));
+
+    insert_checkpoint_test_row(
+        &store.connection,
+        "batch",
+        "third-item",
+        2,
+        "succeeded",
+        "completed",
+    )
+    .unwrap();
+    let sequence_error = insert_checkpoint_test_row(
+        &store.connection,
+        "batch",
+        "fourth-item",
+        2,
+        "failed",
+        "not_completed",
+    )
+    .unwrap_err();
+    assert!(
+        sequence_error
+            .to_string()
+            .contains("UNIQUE constraint failed")
+    );
+
+    store
+        .connection
+        .execute_batch("DROP TRIGGER batch_item_checkpoint_owner_on_insert;")
+        .unwrap();
+    let foreign_key_error = insert_checkpoint_test_row(
+        &store.connection,
+        "batch",
+        "missing-item",
+        3,
+        "succeeded",
+        "completed",
+    )
+    .unwrap_err();
+    assert!(
+        foreign_key_error
+            .to_string()
+            .contains("FOREIGN KEY constraint failed")
+    );
+    store
+        .connection
+        .execute_batch(super::storage::V5_REQUIRED_TRIGGERS[0].1)
+        .unwrap();
+
+    store
+        .connection
+        .execute("DELETE FROM jobs WHERE job_id = 'batch'", [])
+        .unwrap();
+    assert_eq!(
+        store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM batch_item_checkpoints WHERE job_id = 'batch'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0,
+        "deleting the parent Job must continue to cascade its checkpoints"
+    );
+}
+
+#[test]
+fn v5_health_rejects_missing_inert_and_case_altered_ownership_triggers() {
+    for (name, expected) in super::storage::V5_REQUIRED_TRIGGERS {
+        for alteration in ["missing", "inert", "case"] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("jobs.sqlite3");
+            let store = HistoryStore::open_at(&path).unwrap();
+            store
+                .connection
+                .execute_batch(&format!("DROP TRIGGER {name};"))
+                .unwrap();
+            if alteration != "missing" {
+                let replacement = match alteration {
+                    "inert" => {
+                        let body_start = expected.find("BEGIN").unwrap() + "BEGIN".len();
+                        let body_end = expected.rfind("END;").unwrap();
+                        format!(
+                            "{}\n    SELECT 1;\n{}",
+                            &expected[..body_start],
+                            &expected[body_end..]
+                        )
+                    }
+                    "case" => expected.replace("'independent_batch'", "'INDEPENDENT_BATCH'"),
+                    _ => unreachable!(),
+                };
+                store.connection.execute_batch(&replacement).unwrap();
+            }
+            assert_eq!(
+                super::storage::verify_database_health_for_open(&store.connection),
+                Err(HistoryError::Corrupt),
+                "health validation accepted {alteration} trigger {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn v5_health_rejects_existing_cross_kind_checkpoint_rows() {
+    let (_root, store, job_id, item_key) = current_single_job_with_item();
+    store
+        .connection
+        .execute_batch("DROP TRIGGER batch_item_checkpoint_owner_on_insert;")
+        .unwrap();
+    insert_checkpoint_test_row(
+        &store.connection,
+        &job_id,
+        &item_key,
+        0,
+        "succeeded",
+        "completed",
+    )
+    .unwrap();
+    store
+        .connection
+        .execute_batch(super::storage::V5_REQUIRED_TRIGGERS[0].1)
+        .unwrap();
+
+    assert_eq!(
+        super::storage::verify_database_health_for_open(&store.connection),
+        Err(HistoryError::Corrupt)
+    );
+}
+
+#[test]
+fn v4_migration_rejects_cross_kind_checkpoint_without_changing_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = v4_database_for_migration(&path);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    insert_checkpoint_test_item(&connection, "migration-job", 0, "single-item");
+    insert_checkpoint_test_row(
+        &connection,
+        "migration-job",
+        "single-item",
+        0,
+        "succeeded",
+        "completed",
+    )
+    .unwrap();
+    let old_schema = query_rows_for_test(
+        &connection,
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    );
+    let old_checkpoint = query_rows_for_test(
+        &connection,
+        "SELECT * FROM batch_item_checkpoints ORDER BY sequence",
+    );
+
+    assert_eq!(
+        super::storage::migrate_v4_to_v5(&mut connection, &path),
+        Err(HistoryError::Corrupt)
+    );
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        ),
+        old_schema
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM batch_item_checkpoints ORDER BY sequence",
+        ),
+        old_checkpoint
+    );
+    assert!(!path.with_extension("sqlite3.v4.bak").exists());
+}
+
+#[test]
+fn v4_to_v5_preserves_ready_and_pending_registry_states_in_recovery_backups() {
+    for ready in [0_i64, 1_i64] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let mut connection = v4_database_for_migration(&path);
+        connection
+            .execute("UPDATE history_registry SET ready = ?1", [ready])
+            .unwrap();
+        let old_schema = query_rows_for_test(
+            &connection,
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        );
+        let old_registry =
+            query_rows_for_test(&connection, "SELECT * FROM history_registry ORDER BY rowid");
+        let old_jobs = query_rows_for_test(&connection, "SELECT * FROM jobs ORDER BY rowid");
+
+        super::storage::migrate_v4_to_v5_with_parent_sync(&mut connection, &path, |_| {
+            Ok(super::storage::ParentDirectorySyncOutcome::Unsupported)
+        })
+        .unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            connection
+                .query_row("SELECT ready FROM history_registry", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            ready
+        );
+
+        let backup = Connection::open_with_flags(
+            path.with_extension("sqlite3.v4.bak"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            backup
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            query_rows_for_test(
+                &backup,
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema
+                 WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+            ),
+            old_schema
+        );
+        assert_eq!(
+            query_rows_for_test(&backup, "SELECT * FROM history_registry ORDER BY rowid"),
+            old_registry
+        );
+        assert_eq!(
+            query_rows_for_test(&backup, "SELECT * FROM jobs ORDER BY rowid"),
+            old_jobs
+        );
+        drop(backup);
+        drop(connection);
+
+        if ready == 0 {
+            let finalized = HistoryStore::open_at(&path).unwrap();
+            assert_eq!(finalized.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+            assert_eq!(
+                finalized
+                    .connection
+                    .query_row("SELECT ready FROM history_registry", [], |row| row
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn fresh_and_migrated_v5_schemas_use_identical_ownership_triggers() {
+    let fresh_root = tempfile::tempdir().unwrap();
+    let fresh_path = fresh_root.path().join("jobs.sqlite3");
+    let fresh = HistoryStore::open_at(&fresh_path).unwrap();
+    let fresh_triggers = query_rows_for_test(
+        &fresh.connection,
+        "SELECT name, sql FROM sqlite_schema
+         WHERE type = 'trigger' AND name IN (
+             'batch_item_checkpoint_owner_on_insert',
+             'batch_item_checkpoint_owner_on_update',
+             'job_batch_checkpoint_owner_on_update'
+         ) ORDER BY name",
+    );
+
+    let migrated_root = tempfile::tempdir().unwrap();
+    let migrated_path = migrated_root.path().join("jobs.sqlite3");
+    let mut migrated = v4_database_for_migration(&migrated_path);
+    super::storage::migrate_v4_to_v5(&mut migrated, &migrated_path).unwrap();
+    let migrated_triggers = query_rows_for_test(
+        &migrated,
+        "SELECT name, sql FROM sqlite_schema
+         WHERE type = 'trigger' AND name IN (
+             'batch_item_checkpoint_owner_on_insert',
+             'batch_item_checkpoint_owner_on_update',
+             'job_batch_checkpoint_owner_on_update'
+         ) ORDER BY name",
+    );
+
+    assert_eq!(
+        fresh_triggers.len(),
+        super::storage::V5_REQUIRED_TRIGGERS.len()
+    );
+    assert_eq!(migrated_triggers, fresh_triggers);
+}
+
+#[test]
+fn legacy_marker_zero_pending_v4_migrates_before_registry_finalization() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let connection = v4_database_for_migration(&path);
+    connection
+        .execute_batch("UPDATE history_registry SET ready = 0; PRAGMA user_version = 0;")
+        .unwrap();
+    drop(connection);
+
+    let store = HistoryStore::open_at(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT ready FROM history_registry", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let backup = Connection::open_with_flags(
+        path.with_extension("sqlite3.v4.bak"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        backup
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        backup
+            .query_row("SELECT ready FROM history_registry", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        backup
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+                 AND name IN ('batch_item_checkpoint_owner_on_insert',
+                              'batch_item_checkpoint_owner_on_update',
+                              'job_batch_checkpoint_owner_on_update')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn marker_zero_v5_schema_is_not_reclassified_as_a_legacy_pending_database() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = Connection::open(&path).unwrap();
+    super::storage::create_schema(&mut connection).unwrap();
+    connection
+        .execute_batch("PRAGMA user_version = 0;")
+        .unwrap();
+    drop(connection);
+
+    assert_eq!(
+        HistoryStore::open_at(&path).unwrap_err(),
+        HistoryError::Corrupt
+    );
+    let connection = Connection::open(&path).unwrap();
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn v4_migration_does_not_change_rows_when_backup_parent_sync_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = v4_database_for_migration(&path);
+    let old_schema = query_rows_for_test(
+        &connection,
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    );
+    let old_jobs = query_rows_for_test(&connection, "SELECT * FROM jobs ORDER BY rowid");
+    let sync_called = std::cell::Cell::new(false);
+
+    let result = super::storage::migrate_v4_to_v5_with_parent_sync(&mut connection, &path, |_| {
+        sync_called.set(true);
+        Err(std::io::Error::other(
+            "injected parent directory sync failure",
+        ))
+    });
+
+    assert_eq!(result, Err(HistoryError::BackupFailed));
+    assert!(sync_called.get());
+    assert!(path.with_extension("sqlite3.v4.bak").is_file());
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        ),
+        old_schema
+    );
+    assert_eq!(
+        query_rows_for_test(&connection, "SELECT * FROM jobs ORDER BY rowid"),
+        old_jobs
+    );
+    let backup = Connection::open_with_flags(
+        path.with_extension("sqlite3.v4.bak"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        backup
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+}
+
+#[test]
+fn v4_migration_excludes_writers_after_validation_and_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut migration = v4_database_for_migration(&path);
+    let writer = Connection::open(&path).unwrap();
+    writer.busy_timeout(Duration::from_millis(25)).unwrap();
+    let sync_called = std::cell::Cell::new(false);
+
+    super::storage::migrate_v4_to_v5_with_parent_sync(&mut migration, &path, |_| {
+        sync_called.set(true);
+        let result = writer.execute_batch("BEGIN IMMEDIATE;");
+        assert!(
+            result.is_err(),
+            "another writer acquired the database between backup and schema commit"
+        );
+        Ok(super::storage::ParentDirectorySyncOutcome::Unsupported)
+    })
+    .unwrap();
+    assert!(sync_called.get());
+    assert!(path.with_extension("sqlite3.v4.bak").is_file());
+    writer.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+}
+
+#[test]
+fn v4_migration_ddl_failure_rolls_back_independently_of_process_crash() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut connection = v4_database_for_migration(&path);
+    connection
+        .execute_batch(
+            "CREATE TRIGGER job_batch_checkpoint_owner_on_update
+             BEFORE UPDATE OF submission_kind ON jobs
+             BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    let old_schema = query_rows_for_test(
+        &connection,
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    );
+
+    assert_eq!(
+        super::storage::migrate_v4_to_v5(&mut connection, &path),
+        Err(HistoryError::MigrationFailed)
+    );
+    assert!(path.with_extension("sqlite3.v4.bak").is_file());
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &connection,
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        ),
+        old_schema
+    );
+    for (name, _) in &super::storage::V5_REQUIRED_TRIGGERS[..2] {
+        let present: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = ?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!present, "partial DDL left trigger {name} behind");
+    }
+}
+
+#[test]
+fn v4_migration_rejects_incomplete_or_changed_existing_backups() {
+    for altered_backup in ["incomplete", "changed"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let mut connection = v4_database_for_migration(&path);
+        let original_invocation_cwd: Option<String> = connection
+            .query_row(
+                "SELECT invocation_cwd FROM jobs WHERE job_id = 'migration-job'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let backup_path = path.with_extension("sqlite3.v4.bak");
+        if altered_backup == "incomplete" {
+            fs::write(&backup_path, b"incomplete recovery database").unwrap();
+        } else {
+            super::storage::create_recovery_backup(&connection, &path, 4).unwrap();
+            let backup = Connection::open(&backup_path).unwrap();
+            let source_ready: i64 = connection
+                .query_row("SELECT ready FROM history_registry", [], |row| row.get(0))
+                .unwrap();
+            backup
+                .execute("UPDATE history_registry SET ready = ?1", [1 - source_ready])
+                .unwrap();
+        }
+
+        assert_eq!(
+            super::storage::migrate_v4_to_v5(&mut connection, &path),
+            Err(HistoryError::BackupFailed),
+            "migration accepted {altered_backup} recovery backup"
+        );
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT invocation_cwd FROM jobs WHERE job_id = 'migration-job'",
+                    [],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .unwrap(),
+            original_invocation_cwd
+        );
+    }
+}
+
+#[test]
+fn valid_v4_batch_migration_preserves_checkpoints_artifacts_claims_and_retry_authority() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let connection = v4_database_for_migration(&path);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+    insert_valid_failed_batch_records(&connection);
+    connection
+        .execute(
+            "INSERT INTO job_artifacts
+             (job_id, ordinal, role, path, retained, identity_known, content_known, evidence_json)
+             VALUES ('migration-job', 0, 'workspace', '/work', 1, 1, 1, '{\"fixture\":true}')",
+            [],
+        )
+        .unwrap();
+    let before = [
+        query_rows_for_test(&connection, "SELECT * FROM jobs WHERE job_id = 'batch'"),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM job_items WHERE job_id = 'batch' ORDER BY ordinal",
+        ),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM job_artifacts ORDER BY job_id, ordinal",
+        ),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM job_lease_claims WHERE job_id = 'batch' ORDER BY claim_id",
+        ),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM batch_intents WHERE job_id = 'batch'",
+        ),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM batch_source_intents WHERE job_id = 'batch'",
+        ),
+        query_rows_for_test(
+            &connection,
+            "SELECT * FROM batch_item_checkpoints WHERE job_id = 'batch' ORDER BY sequence",
+        ),
+    ];
+    drop(connection);
+
+    let migrated = HistoryStore::open_at(&path).unwrap();
+    let after = [
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM jobs WHERE job_id = 'batch'",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM job_items WHERE job_id = 'batch' ORDER BY ordinal",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM job_artifacts ORDER BY job_id, ordinal",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM job_lease_claims WHERE job_id = 'batch' ORDER BY claim_id",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM batch_intents WHERE job_id = 'batch'",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM batch_source_intents WHERE job_id = 'batch'",
+        ),
+        query_rows_for_test(
+            &migrated.connection,
+            "SELECT * FROM batch_item_checkpoints WHERE job_id = 'batch' ORDER BY sequence",
+        ),
+    ];
+    assert_eq!(after, before);
+    let _retry_intent = migrated.failed_items_retry_intent("batch").unwrap();
+
+    let backup = Connection::open_with_flags(
+        path.with_extension("sqlite3.v4.bak"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        query_rows_for_test(
+            &backup,
+            "SELECT * FROM batch_item_checkpoints WHERE job_id = 'batch' ORDER BY sequence",
+        ),
+        before[6]
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &backup,
+            "SELECT * FROM job_artifacts ORDER BY job_id, ordinal"
+        ),
+        before[2]
+    );
+}
+
+#[test]
+fn child_v4_migration_crash_injection() {
+    let Some(path) = std::env::var_os(CHILD_V4_MIGRATION_DATABASE) else {
+        return;
+    };
+    drop(HistoryStore::open_at(path).unwrap());
+}
+
+#[test]
+fn v4_migration_process_crash_rolls_back_ddl_and_reopens_safely() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let original = v4_database_for_migration(&path);
+    original.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    insert_valid_failed_batch_records(&original);
+    let old_schema = query_rows_for_test(
+        &original,
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema
+         WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    );
+    let old_jobs = query_rows_for_test(&original, "SELECT * FROM jobs ORDER BY rowid");
+    let old_checkpoints = query_rows_for_test(
+        &original,
+        "SELECT * FROM batch_item_checkpoints ORDER BY job_id, sequence",
+    );
+    drop(original);
+
+    let crash_marker = root.path().join("v4-migration-ddl-reached");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "standalone::history::tests::child_v4_migration_crash_injection",
+            "--nocapture",
+        ])
+        .env(CHILD_V4_MIGRATION_DATABASE, &path)
+        .env(CHILD_V4_MIGRATION_DDL_REACHED, &crash_marker)
+        .current_dir(root.path())
+        .spawn()
+        .unwrap();
+    await_migration_crash_marker(&mut child, &crash_marker);
+    child
+        .kill()
+        .expect("v4 migration child could not be killed at DDL marker");
+    assert!(
+        !child
+            .wait()
+            .expect("v4 migration child could not be reaped")
+            .success(),
+        "v4 migration child unexpectedly exited after DDL marker"
+    );
+
+    let rolled_back = Connection::open(&path).unwrap();
+    assert_eq!(
+        rolled_back
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &rolled_back,
+            "SELECT type, name, tbl_name, sql FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        ),
+        old_schema
+    );
+    assert_eq!(
+        query_rows_for_test(&rolled_back, "SELECT * FROM jobs ORDER BY rowid"),
+        old_jobs
+    );
+    assert_eq!(
+        query_rows_for_test(
+            &rolled_back,
+            "SELECT * FROM batch_item_checkpoints ORDER BY job_id, sequence",
+        ),
+        old_checkpoints
+    );
+    assert!(path.with_extension("sqlite3.v4.bak").is_file());
+    drop(rolled_back);
+
+    let reopened = HistoryStore::open_at(&path).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let _retry_intent = reopened.failed_items_retry_intent("batch").unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the captured baseline v4 executable; run during native Mac qualification"]
+fn baseline_v4_executable_rejects_ready_and_pending_v5_databases() {
+    let executable = std::env::var_os(BASELINE_V4_EXECUTABLE)
+        .expect("native Mac qualification must provide the captured v4 executable");
+
+    for pending in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .join("Library/Application Support/NSCB/jobs.sqlite3");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if pending {
+            let mut connection = Connection::open(&path).unwrap();
+            super::storage::create_schema(&mut connection).unwrap();
+        } else {
+            drop(HistoryStore::open_at(&path).unwrap());
+        }
+        let expected_ready = i64::from(!pending);
+
+        let output = Command::new(&executable)
+            .args(["jobs", "list", "--json"])
+            .env("HOME", root.path())
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success() && output.status.code().is_some(),
+            "the v4 executable did not reject a {pending:?} v5 database cleanly: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let error: JsonValue = serde_json::from_slice(&output.stdout).unwrap_or_else(|parse_error| {
+            panic!(
+                "the v4 executable did not report a JSON compatibility error: {parse_error}; stdout: {}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        });
+        assert_eq!(error["kind"], "error");
+        assert_eq!(error["error"]["code"], "job_history_version_unsupported");
+
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            connection
+                .query_row("SELECT ready FROM history_registry", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            expected_ready
+        );
+    }
 }

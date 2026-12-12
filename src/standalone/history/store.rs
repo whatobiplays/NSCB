@@ -8,7 +8,7 @@ use super::model::*;
 use super::storage::{
     canonical_file_path, create_schema, database_has_table, database_has_tables,
     ensure_private_directory, map_open_error, mark_registry_ready, migrate_v1_to_v2,
-    migrate_v2_to_v3, migrate_v3_to_v4, path_text, prepare_private_database_file,
+    migrate_v2_to_v3, migrate_v3_to_v4, migrate_v4_to_v5, path_text, prepare_private_database_file,
     verify_database_health, verify_database_health_for_open,
 };
 use super::{APPLICATION_ID, BUSY_TIMEOUT_MILLIS, CURRENT_SCHEMA_VERSION, RETENTION_LIMIT};
@@ -1628,8 +1628,36 @@ impl HistoryStore {
 
     fn initialize_or_migrate(&mut self) -> Result<(), HistoryError> {
         let mut version = self.schema_version()?;
+        let mut application_id = self
+            .connection
+            .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
+            .map_err(|_| HistoryError::Corrupt)?;
+        if version == 0 {
+            if application_id == 0 && !database_has_tables(&self.connection)? {
+                create_schema(&mut self.connection)?;
+                version = self.schema_version()?;
+                application_id = self
+                    .connection
+                    .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
+                    .map_err(|_| HistoryError::Corrupt)?;
+            } else if application_id != APPLICATION_ID
+                || !database_has_table(&self.connection, "history_registry")?
+            {
+                return Err(HistoryError::Corrupt);
+            } else {
+                // Open-time health validation classified this marker-0 schema
+                // as a pending v4 database. It must pass through v4→v5.
+                version = 4;
+            }
+        }
+        if application_id != APPLICATION_ID {
+            return Err(HistoryError::Corrupt);
+        }
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(HistoryError::VersionUnsupported);
+        }
         let needs_registry_finalize = matches!(version, 0..=2)
-            || (matches!(version, 3 | 4)
+            || (matches!(version, 3..=5)
                 && database_has_table(&self.connection, "history_registry")?
                 && self
                     .connection
@@ -1640,29 +1668,6 @@ impl HistoryStore {
                     )
                     .map_err(|_| HistoryError::Corrupt)?
                     == 0);
-        let mut application_id = self
-            .connection
-            .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
-            .map_err(|_| HistoryError::Corrupt)?;
-        if version == 0 {
-            if application_id == 0 && !database_has_tables(&self.connection)? {
-                create_schema(&mut self.connection)?;
-                application_id = self
-                    .connection
-                    .pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))
-                    .map_err(|_| HistoryError::Corrupt)?;
-            } else if application_id != APPLICATION_ID
-                || !database_has_table(&self.connection, "history_registry")?
-            {
-                return Err(HistoryError::Corrupt);
-            }
-        }
-        if application_id != APPLICATION_ID {
-            return Err(HistoryError::Corrupt);
-        }
-        if version > CURRENT_SCHEMA_VERSION {
-            return Err(HistoryError::VersionUnsupported);
-        }
         if version == 1 {
             migrate_v1_to_v2(&mut self.connection, &self.path)?;
             version = self.schema_version()?;
@@ -1678,6 +1683,10 @@ impl HistoryStore {
         }
         if version == 3 {
             migrate_v3_to_v4(&mut self.connection, &self.path)?;
+            version = self.schema_version()?;
+        }
+        if version == 4 {
+            migrate_v4_to_v5(&mut self.connection, &self.path)?;
             version = self.schema_version()?;
         }
         if needs_registry_finalize {
