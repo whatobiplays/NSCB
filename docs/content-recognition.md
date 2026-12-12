@@ -71,6 +71,23 @@ consists of a 16-byte header, 64-byte records, and names. Entries have checked
 ordered/nonoverlapping immediate-parent spans, UTF-8 terminated names, and
 hash-target offset plus hashed size within the member. The 64-bit field at entry
 offset 0x18 is a hash-target offset, not reserved padding.
+
+An empty HFS0 normally declares zero string bytes. Some version-0 cards count
+the alignment padding in the `normal` partition as a string table. Recognition
+accepts this encoding only for the unique, direct `normal` child of an ordinary
+XCI. Its aligned parent span must be exactly 512 bytes. The 16-byte HFS0 header
+must declare zero entries and 496 string bytes, with a zero reserved field.
+Every table byte must be zero. An NCZ member anywhere in the card rules out
+this encoding, regardless of partition order. The version check at 0x10E
+applies only to this encoding.
+
+Conversion inspection checks the table again at the same offset and verifies
+the required HFS0 prefix hashes. Each operation still applies its own input
+rules. XCI-to-XCZ compression requires canonical empty auxiliary partitions
+with zero declared string bytes. Only the private XCZ reader accepts a
+one-byte empty string table containing a single NUL. Reconstruction checks
+the staged output against the planned length and digest before publication.
+
 RomAreaStartPageAddress at 0x104 uses 0x200-byte pages. For ordinary XCI, it
 must equal the secure partition's file offset divided by 0x200, measured from
 the first serialized byte. The older page value that adds 0x1000 bytes before
@@ -86,7 +103,7 @@ whichever way the end field counts its final page, and an undocumented RomSize
 code cannot establish card geometry; both are rejected as unsupported. The
 bounds follow the per-card declaration rather than a universal maximum card
 size.
-Signatures, hashes, and key material are never verified. There is no generic
+Recognition does not verify signatures, hashes or key material. There is no generic
 recursive discovery.
 
 Readable NCA recognition currently supports NCA3 only, a full 0xC00 header,

@@ -244,6 +244,31 @@ struct Parser<'a, R> {
     reader: &'a mut R,
     budget: Budget,
 }
+
+/// Only the card parser knows which empty-table encoding a partition may use.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EmptyTablePolicy {
+    Strict,
+    VersionZeroNormal,
+    UpstreamXcz,
+}
+
+impl EmptyTablePolicy {
+    fn partition(self, version: u8, name: &str) -> Self {
+        match self {
+            Self::UpstreamXcz => Self::UpstreamXcz,
+            Self::Strict if version == 0 && name == "normal" => Self::VersionZeroNormal,
+            _ => Self::Strict,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum CardLayout {
+    Ordinary { padded_normal: Option<u64> },
+    Compressed,
+}
+
 /// One validated HFS0 member table.
 struct Members {
     /// Calculated header size in bytes before any writer alignment padding.
@@ -255,6 +280,13 @@ struct Members {
     #[cfg(target_os = "macos")]
     /// Stored prefix-hash fields for each member in table order.
     hashes: Vec<HfsHashFields>,
+}
+
+impl Members {
+    /// A canonical empty table has a 16-byte header even in a 512-byte partition.
+    fn has_padded_empty_table(&self) -> bool {
+        self.spans.is_empty() && self.header_size == 0x200
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -373,7 +405,7 @@ impl<R: Read + Seek> Parser<'_, R> {
     /// Validates a table, names, hash-target spans, and immediate-parent bounds.
     /// Returns the calculated header size, and each member's span and name in
     /// table order.
-    fn hfs(&mut self, start: u64, end: u64, allow_upstream_empty_table: bool) -> Result<Members> {
+    fn hfs(&mut self, start: u64, end: u64, policy: EmptyTablePolicy) -> Result<Members> {
         let h = self.read(start, end, 16)?;
         if &h[..4] != b"HFS0" || h[12..].iter().any(|b| *b != 0) {
             return Err(err(MalformedInput));
@@ -381,8 +413,18 @@ impl<R: Read + Seek> Parser<'_, R> {
         let count = u32le(&h[4..8]);
         self.members(count)?;
         let names = u32le(&h[8..12]);
-        let upstream_empty_table = allow_upstream_empty_table && count == 0 && names == 1;
-        if names > META_LIMIT || ((count == 0) != (names == 0) && !upstream_empty_table) {
+        let valid_names = match (count, names) {
+            (0, 0) => true,
+            (0, 1) => policy == EmptyTablePolicy::UpstreamXcz,
+            (0, 496) => {
+                policy == EmptyTablePolicy::VersionZeroNormal
+                    && start.is_multiple_of(0x200)
+                    && end.checked_sub(start) == Some(0x200)
+            }
+            (0, _) | (_, 0) => false,
+            _ => names <= META_LIMIT,
+        };
+        if !valid_names {
             return Err(err(MalformedInput));
         }
         let table = count.checked_mul(64).ok_or(err(MalformedInput))?;
@@ -394,8 +436,9 @@ impl<R: Read + Seek> Parser<'_, R> {
             usize::try_from(add(table, names)?).map_err(|_| err(LimitExceeded))?,
         )?;
         let strings = &b[table as usize..];
-        if !strings.is_empty()
-            && (strings.last() != Some(&0) || std::str::from_utf8(strings).is_err())
+        if (count == 0 && strings.iter().any(|&byte| byte != 0))
+            || (!strings.is_empty()
+                && (strings.last() != Some(&0) || std::str::from_utf8(strings).is_err()))
         {
             return Err(err(MalformedInput));
         }
@@ -478,7 +521,7 @@ impl<R: Read + Seek> Parser<'_, R> {
     /// inside the capacity declared by its documented RomSize code and no
     /// later than the declared valid-data end, and keep that valid-data end
     /// within the same capacity.
-    fn xci(&mut self, end: u64, allow_upstream_empty_table: bool) -> Result<bool> {
+    fn xci(&mut self, end: u64, policy: EmptyTablePolicy) -> Result<CardLayout> {
         let h = self.read(0, end, 0x200)?;
         let page = u32le(&h[0x104..0x108]);
         let root = u64le(&h[0x130..0x138]);
@@ -489,7 +532,7 @@ impl<R: Read + Seek> Parser<'_, R> {
         if declared < 16 || add(root, declared)? > end {
             return Err(err(MalformedInput));
         }
-        let members = self.hfs(root, end, allow_upstream_empty_table)?;
+        let members = self.hfs(root, end, policy)?;
         if members.header_size > declared || members.spans.is_empty() {
             return Err(err(MalformedInput));
         }
@@ -507,6 +550,7 @@ impl<R: Read + Seek> Parser<'_, R> {
             return Err(err(UnsupportedStructure));
         }
         let mut compressed = false;
+        let mut padded_normal = None;
         let mut secure_start = 0;
         for (name, &(start, stop)) in members.names.iter().zip(&members.spans) {
             if start < add(root, declared)? || !start.is_multiple_of(0x200) {
@@ -515,7 +559,10 @@ impl<R: Read + Seek> Parser<'_, R> {
             if name == "secure" {
                 secure_start = start;
             }
-            let partition = self.hfs(start, stop, allow_upstream_empty_table)?;
+            let partition = self.hfs(start, stop, policy.partition(h[0x10e], name))?;
+            if partition.has_padded_empty_table() {
+                padded_normal = Some(start);
+            }
             for (begin, finish) in partition.spans {
                 let ncz = self.ncz(begin, finish)?;
                 compressed |= ncz;
@@ -526,6 +573,10 @@ impl<R: Read + Seek> Parser<'_, R> {
         }
         // Ordinary XCI pages count from byte zero of the serialized file.
         if compressed {
+            // A compressed leaf can precede or follow the normal partition.
+            if padded_normal.is_some() {
+                return Err(err(MalformedInput));
+            }
             let minimum_page = (ROOT_PLACEMENT + 0x1000) / 0x200;
             if page < minimum_page {
                 return Err(err(UnsupportedStructure));
@@ -539,33 +590,29 @@ impl<R: Read + Seek> Parser<'_, R> {
             if page >= capacity || valid_end > capacity || page > valid_end {
                 return Err(err(UnsupportedStructure));
             }
-        } else if page != secure_start / 0x200 {
+            return Ok(CardLayout::Compressed);
+        }
+        if page != secure_start / 0x200 {
             return Err(err(UnsupportedStructure));
         }
-        Ok(compressed)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn xci_conversion_source(&mut self, end: u64) -> Result<XciConversionSource> {
-        self.conversion_source_with_hash_policy(end, false, false)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn xcz_conversion_source(&mut self, end: u64) -> Result<XciConversionSource> {
-        self.conversion_source_with_hash_policy(end, true, true)
+        Ok(CardLayout::Ordinary { padded_normal })
     }
 
     #[cfg(target_os = "macos")]
     fn conversion_source_with_hash_policy(
         &mut self,
         end: u64,
-        allow_absent_hashes: bool,
-        allow_upstream_empty_table: bool,
+        layout: CardLayout,
     ) -> Result<XciConversionSource> {
+        let (policy, expected_normal) = match layout {
+            CardLayout::Ordinary { padded_normal } => (EmptyTablePolicy::Strict, padded_normal),
+            CardLayout::Compressed => (EmptyTablePolicy::UpstreamXcz, None),
+        };
+        let allow_absent_hashes = layout == CardLayout::Compressed;
         let header = self.read(0, end, 0x200)?;
         let root = u64le(&header[0x130..0x138]);
         let root_header_size = u64le(&header[0x138..0x140]);
-        let root_members = self.hfs(root, end, allow_upstream_empty_table)?;
+        let root_members = self.hfs(root, end, policy)?;
         let root_entries = Self::conversion_hfs_entries(&root_members)?;
         let mut all_hfs_entry_hashes_absent = allow_absent_hashes;
         if allow_absent_hashes {
@@ -581,6 +628,7 @@ impl<R: Read + Seek> Parser<'_, R> {
         let mut secure_members = Vec::new();
         let mut update_seen = false;
         let mut normal_seen = false;
+        let mut padded_normal = None;
         let mut secure_seen = false;
         let mut logo_seen = false;
         let mut secure_partition_offset = 0;
@@ -588,7 +636,13 @@ impl<R: Read + Seek> Parser<'_, R> {
         let mut secure_hfs0_table_size = 0;
         let mut secure_entries = Vec::new();
         for (name, &(start, stop)) in root_members.names.iter().zip(&root_members.spans) {
-            let partition = self.hfs(start, stop, allow_upstream_empty_table)?;
+            let partition_policy = match policy.partition(header[0x10e], name) {
+                EmptyTablePolicy::VersionZeroNormal if expected_normal != Some(start) => {
+                    EmptyTablePolicy::Strict
+                }
+                other => other,
+            };
+            let partition = self.hfs(start, stop, partition_policy)?;
             if allow_absent_hashes {
                 self.verify_hfs_hashes_with_policy(
                     &partition,
@@ -610,6 +664,9 @@ impl<R: Read + Seek> Parser<'_, R> {
                         return Err(err(UnsupportedStructure));
                     }
                     normal_seen = true;
+                    if partition.has_padded_empty_table() {
+                        padded_normal = Some(start);
+                    }
                 }
                 "logo" => {
                     if logo_seen || !partition.spans.is_empty() {
@@ -647,6 +704,10 @@ impl<R: Read + Seek> Parser<'_, R> {
                 }
                 _ => return Err(err(UnsupportedStructure)),
             }
+        }
+        // Both passes must observe the same encoding at the same location.
+        if padded_normal != expected_normal {
+            return Err(err(MalformedInput));
         }
         if !update_seen || !normal_seen || !secure_seen || !matches!(secure_members.len(), 2 | 3) {
             return Err(err(UnsupportedStructure));
@@ -1064,7 +1125,7 @@ pub(crate) fn inspect_xci_for_conversion<R: Read + Seek>(
     reader: &mut R,
     length: u64,
 ) -> Result<XciConversionSource> {
-    let compressed = {
+    let layout = {
         let mut parser = Parser {
             reader,
             budget: Budget::default(),
@@ -1072,16 +1133,16 @@ pub(crate) fn inspect_xci_for_conversion<R: Read + Seek>(
         if !parser.marker(0, length, 0x100, b"HEAD")? {
             return Err(err(UnsupportedStructure));
         }
-        parser.xci(length, false)?
+        parser.xci(length, EmptyTablePolicy::Strict)?
     };
-    if compressed {
+    if layout == CardLayout::Compressed {
         return Err(err(UnsupportedStructure));
     }
     let mut parser = Parser {
         reader,
         budget: Budget::default(),
     };
-    parser.xci_conversion_source(length)
+    parser.conversion_source_with_hash_policy(length, layout)
 }
 
 /// Qualifies an XCZ source for the bounded XCZ-to-XCI profile.
@@ -1097,7 +1158,7 @@ pub(crate) fn inspect_xcz_for_conversion<R: Read + Seek>(
     reader: &mut R,
     length: u64,
 ) -> Result<XciConversionSource> {
-    let compressed = {
+    let layout = {
         let mut parser = Parser {
             reader,
             budget: Budget::default(),
@@ -1105,16 +1166,16 @@ pub(crate) fn inspect_xcz_for_conversion<R: Read + Seek>(
         if !parser.marker(0, length, 0x100, b"HEAD")? {
             return Err(err(UnsupportedStructure));
         }
-        parser.xci(length, true)?
+        parser.xci(length, EmptyTablePolicy::UpstreamXcz)?
     };
-    if !compressed {
+    if layout != CardLayout::Compressed {
         return Err(err(UnsupportedStructure));
     }
     let mut parser = Parser {
         reader,
         budget: Budget::default(),
     };
-    parser.xcz_conversion_source(length)
+    parser.conversion_source_with_hash_policy(length, layout)
 }
 
 pub(crate) fn recognize<R: Read + Seek>(
@@ -1157,7 +1218,7 @@ pub(crate) fn recognize<R: Read + Seek>(
         claims.push((RecognizedFamily::Pfs0, compressed));
     }
     if p.marker(0, size, 0x100, b"HEAD")? {
-        let compressed = p.xci(size, false)?;
+        let compressed = p.xci(size, EmptyTablePolicy::Strict)? == CardLayout::Compressed;
         claims.push((RecognizedFamily::Xci, compressed));
     }
     let ncz = p.ncz(0, size)?;
@@ -1456,7 +1517,11 @@ mod tests {
             .zip(images.iter())
             .map(|((name, _), image)| (*name, image.as_slice()))
             .collect();
-        let (root_image, header_size) = hfs_image(&owned);
+        card_from_partitions(&owned, root, rom_page)
+    }
+
+    fn card_from_partitions(parts: &[(&str, &[u8])], root: u64, rom_page: Option<u64>) -> Vec<u8> {
+        let (root_image, header_size) = hfs_image(parts);
         let mut b = vec![0u8; usize::try_from(root).expect("test placement fits usize")];
         if b.len() < 0x200 {
             b.resize(0x200, 0);
@@ -1468,8 +1533,8 @@ mod tests {
         b.extend_from_slice(&root_image);
         let mut offset = root + header_size;
         let mut secure = None;
-        for ((name, _), image) in parts.iter().zip(images.iter()) {
-            if *name == "secure" {
+        for &(name, image) in parts {
+            if name == "secure" {
                 secure = Some(offset);
             }
             offset += image.len() as u64;
@@ -1756,7 +1821,7 @@ mod tests {
         };
         assert_eq!(
             parser
-                .hfs(0, direct.len() as u64, false)
+                .hfs(0, direct.len() as u64, EmptyTablePolicy::Strict)
                 .err()
                 .unwrap()
                 .code(),
@@ -1817,6 +1882,315 @@ mod tests {
             parse(bytes, "a.xci").unwrap_err().code(),
             UnsupportedStructure
         );
+    }
+
+    #[test]
+    fn xci_padded_normal_is_ordinary_and_structurally_eligible() {
+        use crate::test_synthetic_xci::{valid, with_padded_normal};
+        let canonical = valid().image;
+        let fixture = with_padded_normal(valid());
+        assert_eq!(canonical.len(), fixture.image.len());
+        for (offset, (before, after)) in canonical.iter().zip(&fixture.image).enumerate() {
+            if before != after {
+                assert!(
+                    (0x140..0x160).contains(&offset)
+                        || (0xf070..0xf090).contains(&offset)
+                        || (0xf408..0xf40c).contains(&offset)
+                );
+            }
+        }
+        // The root, update and normal headers occupy one page each.
+        assert_eq!(&fixture.image[0x104..0x108], &0x7b_u32.to_le_bytes());
+        let normal = &fixture.image[0xf400..0xf600];
+        assert_eq!(&normal[..12], b"HFS0\0\0\0\0\xf0\x01\0\0");
+        assert_eq!(&normal[12..], &[0; 500]);
+        let result = parse(fixture.image.clone(), "card.xci").unwrap();
+        assert_eq!(
+            result.recognition,
+            RecognitionOutcome::Recognized {
+                family: RecognizedFamily::Xci,
+                compression_variant: CompressionVariant::NotEstablished,
+            }
+        );
+        assert_eq!(
+            result.package_structure_eligibility,
+            StructuralEligibility::Eligible
+        );
+        for (name, observation) in [
+            ("renamed.bin", ExtensionObservation::Unrecognized),
+            ("renamed.nsp", ExtensionObservation::Mismatch),
+            ("renamed.xcz", ExtensionObservation::NotEstablished),
+        ] {
+            let renamed = parse(fixture.image.clone(), name).unwrap();
+            assert_eq!(renamed.recognition, result.recognition);
+            assert_eq!(renamed.extension_observation, observation);
+        }
+        let legacy = crate::test_synthetic_xci::with_legacy_rom_area_page(fixture);
+        assert_eq!(
+            parse(legacy.image, "card.xci").unwrap_err().code(),
+            UnsupportedStructure
+        );
+    }
+
+    #[test]
+    fn padded_normal_requires_version_zero_and_the_direct_normal_partition() {
+        let (padded, _) = hfs_image(&[]);
+        let populated = partition(&[0; 8]);
+        let mut parts = [
+            ("secure", populated.as_slice()),
+            ("logo", &populated),
+            ("normal", &populated),
+            ("update", &populated),
+        ];
+        let build = |parts: &[(&str, &[u8])]| card_from_partitions(parts, 0xf000, None);
+        for i in 0..parts.len() {
+            parts[i].1 = &padded;
+            let result = parse(build(&parts), "input.xci");
+            if parts[i].0 == "normal" {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().code(), MalformedInput);
+            }
+            parts[i].1 = &populated;
+        }
+        let mut canonical = padded.clone();
+        canonical[8..12].fill(0);
+        for version in [1, 2, 0xff] {
+            for normal in [&canonical, &populated, &padded] {
+                parts[2].1 = normal;
+                let mut bytes = build(&parts);
+                bytes[0x10e] = version;
+                let result = parse(bytes, "input.xci");
+                if normal == &padded {
+                    assert_eq!(result.unwrap_err().code(), MalformedInput);
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+        for name in ["normal", "other"] {
+            parts[1].0 = name;
+            assert_eq!(
+                parse(build(&parts), "input.xci").unwrap_err().code(),
+                UnsupportedStructure
+            );
+        }
+        assert_eq!(
+            parse(build(&parts[2..]), "input.xci").unwrap_err().code(),
+            UnsupportedStructure
+        );
+        let root = build(&[]);
+        assert_eq!(
+            parse(root.clone(), "input.xci").unwrap_err().code(),
+            MalformedInput
+        );
+        let mut reader = Cursor::new(&root[0xf000..]);
+        let mut parser = Parser {
+            reader: &mut reader,
+            budget: Budget::default(),
+        };
+        assert!(
+            matches!(parser.hfs(0, 512, EmptyTablePolicy::Strict), Err(e) if e.code() == MalformedInput)
+        );
+        assert_eq!(reader.position(), 16);
+    }
+
+    #[test]
+    fn padded_normal_rejects_malformed_headers_and_parent_spans() {
+        let (table, _) = hfs_image(&[]);
+        let other = partition(&[]);
+        let build = |normal: &[u8]| {
+            card_from_partitions(
+                &[("update", &other), ("normal", normal), ("secure", &other)],
+                0xf000,
+                None,
+            )
+        };
+        let base = build(&table);
+        parse(base.clone(), "card.xci").unwrap();
+        let reject =
+            |bytes| assert_eq!(parse(bytes, "card.xci").unwrap_err().code(), MalformedInput);
+        // A declared entry needs another 64 bytes beyond the immediate parent.
+        let mut with_entry = table.clone();
+        with_entry[4..8].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(
+            parse(build(&with_entry), "card.xci").unwrap_err().code(),
+            TruncatedInput
+        );
+        for (offset, value) in [(8, 1), (8, 495), (8, 497), (8, u32::MAX), (12, 1)] {
+            let mut bad = table.clone();
+            bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            reject(build(&bad));
+        }
+        for offset in [0, 16, 263, 511] {
+            let mut bad = table.clone();
+            bad[offset] = b'x';
+            reject(build(&bad));
+        }
+        // The short parent has readable bytes after its end. The longer one
+        // has a full extra page and does not overlap the next partition.
+        let mut short = base.clone();
+        short[0xf058..0xf060].copy_from_slice(&511_u64.to_le_bytes());
+        reject(short);
+        reject(build(&[table.as_slice(), &[0; 512]].concat()));
+        for offset in [0_u64, u64::MAX] {
+            let mut bad = base.clone();
+            bad[0xf050..0xf058].copy_from_slice(&offset.to_le_bytes());
+            reject(bad);
+        }
+        let mut truncated = card_from_partitions(
+            &[("update", &other), ("secure", &other), ("normal", &table)],
+            0xf000,
+            None,
+        );
+        let mut misaligned = truncated.clone();
+        misaligned.insert(0xf600, 0);
+        misaligned[0xf090..0xf098].copy_from_slice(&1025_u64.to_le_bytes());
+        reject(misaligned);
+        truncated.pop();
+        assert_eq!(
+            parse(truncated, "card.xci").unwrap_err().code(),
+            TruncatedInput
+        );
+    }
+
+    #[test]
+    fn compressed_members_exclude_padded_normal_in_either_order() {
+        let (mut empty, _) = hfs_image(&[]);
+        empty[8..12].fill(0);
+        let program = ncz(false);
+        assert!(matches!(
+            parse(program.clone(), "program.ncz").unwrap().recognition,
+            RecognitionOutcome::Recognized {
+                family: RecognizedFamily::Ncz,
+                ..
+            }
+        ));
+        let (mut secure, _) = hfs_image(&[("meta.nca", &nca()), ("program.ncz", &program)]);
+        secure.resize(secure.len().next_multiple_of(512), 0);
+        for secure_first in [false, true] {
+            let mut parts = [
+                ("normal", empty.as_slice()),
+                ("secure", &secure),
+                ("update", &empty),
+            ];
+            if secure_first {
+                parts.swap(0, 1);
+            }
+            let mut card = card_from_partitions(&parts, 0xf000, Some(0x80));
+            assert_eq!(
+                parse(card.clone(), "input.xcz").unwrap().recognition,
+                RecognitionOutcome::Recognized {
+                    family: RecognizedFamily::Xci,
+                    compression_variant: CompressionVariant::Ncz,
+                }
+            );
+            #[cfg(target_os = "macos")]
+            inspect_xcz(&card).unwrap();
+            // Keep both members, their bounds and the copied card page intact.
+            let start = 0xf200 + if secure_first { secure.len() } else { 0 };
+            assert_eq!(&card[start..start + 512], empty.as_slice());
+            card[start + 8..start + 12].copy_from_slice(&496_u32.to_le_bytes());
+            #[cfg(target_os = "macos")]
+            assert_eq!(inspect_xcz(&card).unwrap_err().code(), MalformedInput);
+            assert_eq!(parse(card, "input.xcz").unwrap_err().code(), MalformedInput);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn padded_normal_charges_the_complete_header_once_within_both_limits() {
+        for (metadata, reads) in [(512, 512), (511, 512), (512, 511)] {
+            let mut reader = CountingReader::new(Cursor::new(hfs_image(&[]).0));
+            let mut parser = Parser {
+                reader: &mut reader,
+                budget: Budget {
+                    metadata: META_LIMIT - metadata,
+                    reads: READ_LIMIT - reads,
+                    ..Budget::default()
+                },
+            };
+            let result = parser.hfs(0, 512, EmptyTablePolicy::VersionZeroNormal);
+            if metadata == 512 && reads == 512 {
+                let members = result.unwrap();
+                assert!(members.has_padded_empty_table() && members.names.is_empty());
+                assert_eq!(parser.budget.metadata, META_LIMIT);
+                assert_eq!(parser.budget.reads, READ_LIMIT);
+                assert_eq!(parser.reader.bytes_read, 512);
+            } else {
+                assert!(matches!(result, Err(e) if e.code() == LimitExceeded));
+                assert_eq!(parser.reader.bytes_read, 16);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn conversion_requires_the_same_padded_normal_on_both_passes() {
+        use crate::test_synthetic_xci::{expand_root_header_padding, valid, with_padded_normal};
+        let canonical = valid().image;
+        let padded = with_padded_normal(valid()).image;
+        let relocated = expand_root_header_padding(with_padded_normal(valid())).image;
+        for bytes in [&canonical, &padded, &relocated] {
+            inspect_xci_for_conversion(&mut Cursor::new(bytes), bytes.len() as u64).unwrap();
+        }
+        for (first, second) in [
+            (&canonical, &padded),
+            (&padded, &canonical),
+            (&padded, &relocated),
+        ] {
+            let layout = Parser {
+                reader: &mut Cursor::new(first),
+                budget: Budget::default(),
+            }
+            .xci(first.len() as u64, EmptyTablePolicy::Strict)
+            .unwrap();
+            let result = Parser {
+                reader: &mut Cursor::new(second),
+                budget: Budget::default(),
+            }
+            .conversion_source_with_hash_policy(second.len() as u64, layout);
+            assert_eq!(result.unwrap_err().code(), MalformedInput);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn padded_normal_does_not_bypass_conversion_integrity_checks() {
+        use crate::test_synthetic_xci::{valid, with_padded_normal};
+        let mut fixture = with_padded_normal(valid());
+        let normal = fixture.root_entries[1];
+        let original = fixture.image.clone();
+        for field in ["digest", "absent", "oversized", "reserved", "padding"] {
+            fixture.image.clone_from(&original);
+            match field {
+                "digest" => fixture.corrupt_digest(normal),
+                "absent" => {
+                    fixture.set_hashed_size(normal, 0);
+                    fixture.image[0xf070..0xf090].fill(0);
+                }
+                "oversized" => fixture.set_hashed_size(normal, 513),
+                "reserved" => {
+                    fixture.set_prefix_hash(normal, 511);
+                    fixture.set_reserved(normal, 1_u64.to_le_bytes());
+                }
+                _ => {
+                    fixture.image[normal.data_offset + 17] = 1;
+                    fixture.set_prefix_hash(normal, 512);
+                }
+            }
+            set_xci_root_hash(&mut fixture.image);
+            if matches!(field, "digest" | "absent" | "reserved") {
+                parse(fixture.image.clone(), "card.xci").unwrap();
+            }
+            let length = fixture.image.len() as u64;
+            assert_eq!(
+                inspect_xci_for_conversion(&mut Cursor::new(&fixture.image), length)
+                    .unwrap_err()
+                    .code(),
+                MalformedInput
+            );
+        }
     }
 
     #[test]
@@ -2280,7 +2654,9 @@ mod tests {
             reader: &mut reader,
             budget: Budget::default(),
         };
-        parser.xci(bytes.len() as u64, false).unwrap();
+        parser
+            .xci(bytes.len() as u64, EmptyTablePolicy::Strict)
+            .unwrap();
         // Both nested archives share the one cumulative counter.
         assert_eq!(parser.budget.work, 6);
         let mut reader = Cursor::new(&bytes);
@@ -2291,7 +2667,11 @@ mod tests {
                 ..Budget::default()
             },
         };
-        assert!(parser.xci(bytes.len() as u64, false).is_ok());
+        assert!(
+            parser
+                .xci(bytes.len() as u64, EmptyTablePolicy::Strict)
+                .is_ok()
+        );
         let mut reader = Cursor::new(&bytes);
         let mut parser = Parser {
             reader: &mut reader,
@@ -2301,7 +2681,10 @@ mod tests {
             },
         };
         assert_eq!(
-            parser.xci(bytes.len() as u64, false).unwrap_err().code(),
+            parser
+                .xci(bytes.len() as u64, EmptyTablePolicy::Strict)
+                .unwrap_err()
+                .code(),
             LimitExceeded
         );
     }

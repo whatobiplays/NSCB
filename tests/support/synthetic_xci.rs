@@ -66,6 +66,30 @@ pub fn xci(meta_nca: &[u8], program_nca: &[u8], package: &[u8], key_file: &[u8])
     )
 }
 
+/// Counts the normal partition's alignment bytes as its empty HFS0 string table.
+/// Keep the partition in place and refresh both digests that cover the change.
+pub fn with_padded_normal(mut fixture: Fixture) -> Fixture {
+    let normal = fixture.root_entries[1];
+    let names = ROOT_OFFSET + 16 + 64 * fixture.root_entries.len();
+    let name = normal.table_offset + 16;
+    let offset = u32::from_le_bytes(fixture.image[name..name + 4].try_into().unwrap()) as usize;
+    assert_eq!(
+        &fixture.image[names + offset..names + offset + 7],
+        b"normal\0"
+    );
+    let start = normal.data_offset;
+    assert_eq!(
+        &fixture.image[start..start + normal.data_len],
+        &padded_empty_partition()
+    );
+    fixture.image[start + 8..start + 12].copy_from_slice(&496_u32.to_le_bytes());
+    fixture.set_prefix_hash(normal, normal.data_len);
+    let size = u64::from_le_bytes(fixture.image[0x138..0x140].try_into().unwrap()) as usize;
+    let digest = Sha256::digest(&fixture.image[ROOT_OFFSET..ROOT_OFFSET + size]);
+    fixture.image[0x140..0x160].copy_from_slice(&digest);
+    fixture
+}
+
 /// Adds the historical eight-page offset used by copied card headers.
 pub fn with_legacy_rom_area_page(mut fixture: Fixture) -> Fixture {
     let page = u32::from_le_bytes(

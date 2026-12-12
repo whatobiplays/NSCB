@@ -114,23 +114,14 @@ fn plan_with_policy(
 #[test]
 fn converts_synthetic_rights_free_application_and_preserves_member_bytes() {
     let fixture = synthetic_xci::valid();
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let files = write_fixture(directory.path(), &fixture);
-    let source_before = fs::read(&files.source).expect("source baseline");
-    let engine = Engine::new();
-    let operation_plan = plan(&files).expect("eligible synthetic XCI plans");
-    let result = engine.execute_operation(operation_plan, &Default::default());
+    assert_two_member_conversion(&fixture);
+    assert_two_member_conversion(&synthetic_xci::with_padded_normal(fixture));
+}
 
-    assert_eq!(result.state(), JobState::Succeeded);
-    assert_eq!(result.outcome(), Some(OperationOutcome::Converted));
-    assert_eq!(
-        fs::read(&files.destination).expect("NSP output"),
-        fixture.package
-    );
-    assert_eq!(
-        fs::read(&files.source).expect("source after conversion"),
-        source_before
-    );
+#[cfg(target_os = "macos")]
+fn assert_two_member_conversion(fixture: &synthetic_xci::Fixture) {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let files = assert_conversion(directory.path(), fixture);
 
     let qualified = Engine::new()
         .qualify_nsp_semantics(NspSemanticQualificationRequest::new(
@@ -148,23 +139,24 @@ fn converts_synthetic_rights_free_application_and_preserves_member_bytes() {
 #[test]
 fn converts_three_member_application_with_qualified_control_and_preserves_member_bytes() {
     let fixture = valid_control_fixture();
-    let directory = tempfile::tempdir().expect("temporary directory");
-    let files = write_fixture(directory.path(), &fixture);
-    let source_before = fs::read(&files.source).expect("source baseline");
-    let operation_plan = plan(&files).expect("qualified three-member XCI plans");
+    let canonical = tempfile::tempdir().expect("canonical directory");
+    assert_conversion(canonical.path(), &fixture);
+    let padded = tempfile::tempdir().expect("padded directory");
+    assert_conversion(padded.path(), &synthetic_xci::with_padded_normal(fixture));
+}
 
+#[cfg(target_os = "macos")]
+fn assert_conversion(directory: &Path, fixture: &synthetic_xci::Fixture) -> TestFiles {
+    let files = write_fixture(directory, fixture);
+    let operation_plan = plan(&files).expect("eligible synthetic XCI plans");
     let result = Engine::new().execute_operation(operation_plan, &OperationSession::new());
 
     assert_eq!(result.state(), JobState::Succeeded);
     assert_eq!(result.outcome(), Some(OperationOutcome::Converted));
-    assert_eq!(
-        fs::read(&files.destination).expect("NSP output"),
-        fixture.package
-    );
-    assert_eq!(
-        fs::read(&files.source).expect("source after conversion"),
-        source_before
-    );
+    assert!(fs::read(&files.destination).expect("NSP output") == fixture.package);
+    assert!(fs::read(&files.source).expect("source after conversion") == fixture.image);
+    assert!(fs::read(&files.keys).expect("keys after conversion") == fixture.key_file);
+    files
 }
 
 #[cfg(target_os = "macos")]
