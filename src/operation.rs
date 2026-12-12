@@ -1969,6 +1969,7 @@ impl OperationPlan {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn publication_authority(&self) -> &OperationPublicationAuthority {
         self.publication
             .as_ref()
@@ -2031,6 +2032,7 @@ impl OperationPlan {
 #[cfg(test)]
 mod no_publication_plan_tests {
     use super::*;
+    use std::fs;
 
     fn no_publication_plan(root: &Path) -> (OperationPlan, PathBuf, PathBuf, PathBuf) {
         let source = root.join("source.nsp");
