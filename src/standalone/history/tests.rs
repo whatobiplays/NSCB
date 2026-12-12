@@ -37,6 +37,7 @@ const CHILD_V3_MIGRATION_DATABASE: &str = "NSCB_TEST_V3_MIGRATION_DATABASE";
 const CHILD_V3_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V3_MIGRATION_DDL_REACHED";
 const CHILD_V4_MIGRATION_DATABASE: &str = "NSCB_TEST_V4_MIGRATION_DATABASE";
 const CHILD_V4_MIGRATION_DDL_REACHED: &str = "NSCB_TEST_V4_MIGRATION_DDL_REACHED";
+#[cfg(target_os = "macos")]
 const BASELINE_V4_EXECUTABLE: &str = "NSCB_TEST_BASELINE_V4_EXECUTABLE";
 #[cfg(target_os = "macos")]
 const CHILD_DIRECT_SPLIT_HISTORY_DATABASE: &str = "NSCB_TEST_DIRECT_SPLIT_HISTORY_DATABASE";
@@ -6552,11 +6553,10 @@ fn v4_migration_process_crash_rolls_back_ddl_and_reopens_safely() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "requires the captured baseline v4 executable; run during native Mac qualification"]
 fn baseline_v4_executable_rejects_ready_and_pending_v5_databases() {
-    let Some(executable) = std::env::var_os(BASELINE_V4_EXECUTABLE) else {
-        eprintln!("skipping: native qualification did not provide the captured v4 executable");
-        return;
-    };
+    let executable = std::env::var_os(BASELINE_V4_EXECUTABLE)
+        .expect("native Mac qualification must provide the captured v4 executable");
 
     for pending in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -6582,6 +6582,14 @@ fn baseline_v4_executable_rejects_ready_and_pending_v5_databases() {
             "the v4 executable did not reject a {pending:?} v5 database cleanly: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let error: JsonValue = serde_json::from_slice(&output.stdout).unwrap_or_else(|parse_error| {
+            panic!(
+                "the v4 executable did not report a JSON compatibility error: {parse_error}; stdout: {}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        });
+        assert_eq!(error["kind"], "error");
+        assert_eq!(error["error"]["code"], "job_history_version_unsupported");
 
         let connection = Connection::open(&path).unwrap();
         assert_eq!(
