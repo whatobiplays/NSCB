@@ -142,7 +142,19 @@ fn xci_trim_cli_rejects_synthetic_identity_without_disclosing_paths() {
                 || diagnostic.contains("does not match the required verification identity")
         );
         #[cfg(not(target_os = "macos"))]
-        assert!(diagnostic.contains("unsupported_capability"));
+        if output_mode.is_some() {
+            assert!(
+                diagnostic.contains("unsupported_capability"),
+                "{output_mode:?} returned {diagnostic:?}"
+            );
+        } else {
+            assert!(
+                diagnostic.contains(
+                    "This host filesystem cannot provide the required publication guarantees."
+                ),
+                "human output returned {diagnostic:?}"
+            );
+        }
 
         assert!(!diagnostic.contains(source.to_string_lossy().as_ref()));
         assert!(!diagnostic.contains(key_path.to_string_lossy().as_ref()));
