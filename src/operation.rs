@@ -190,7 +190,7 @@ mod xci_trim_tests {
     use rsa::Pkcs1v15Sign;
     use sha2::{Digest, Sha256};
     use std::fs;
-    use std::io::{Seek, SeekFrom, Write};
+    use std::io::{Read, Seek, SeekFrom, Write};
 
     fn authenticated_xci(suffix_length: usize) -> (Vec<u8>, usize) {
         let mut image = crate::test_synthetic_xci::valid().image;
@@ -453,6 +453,72 @@ mod xci_trim_tests {
             completion.publication_applicability(),
             PublicationApplicability::Publishing
         );
+    }
+
+    #[test]
+    fn cancellation_during_final_trim_source_or_stage_hash_prevents_promotion() {
+        for target in [
+            super::ExecutionCheckpoint::XciTrimFinalStagedHashChunk,
+            super::ExecutionCheckpoint::XciTrimFinalSourceHashChunk,
+        ] {
+            let root = tempfile::tempdir().expect("create synthetic trim root");
+            let suffix_length = 0x1800;
+            let (image, endpoint) = authenticated_xci(suffix_length);
+            let source_path = root.path().join("source.xci");
+            let destination = root.path().join("output.xci");
+            let workspace = root.path().join("workspace");
+            fs::create_dir(&workspace).expect("create publication workspace");
+            fs::write(&source_path, &image).expect("write authenticated XCI with suffix");
+            let plan = plan_xci_trim_with_key(
+                XciTrimRequest::new(&source_path, &destination, &workspace, "unused-key-path"),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .expect("plan authenticated trim");
+            let cancellation = CancellationHandle::new();
+            let mut reached_target = false;
+
+            let result = super::execute_with_producer_and_checkpoint_and_cancellation(
+                plan,
+                &OperationSession::new(),
+                |source, stage, _session| {
+                    source
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|_| super::OperationFailureCode::SourceUnavailable)?;
+                    let mut prefix = source.take(endpoint as u64);
+                    let copied = std::io::copy(&mut prefix, stage)
+                        .map_err(|_| super::OperationFailureCode::WriteFailed)?;
+                    if copied != endpoint as u64 {
+                        return Err(super::OperationFailureCode::SourceChanged);
+                    }
+                    Ok(())
+                },
+                |checkpoint| {
+                    if checkpoint == target {
+                        reached_target = true;
+                        cancellation.cancel();
+                    }
+                },
+                &cancellation,
+            );
+
+            assert!(reached_target, "expected final hash checkpoint {target:?}");
+            assert_eq!(result.state(), crate::JobState::Cancelled);
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(super::OperationFailureCode::Cancelled)
+            );
+            assert!(
+                !result
+                    .milestones()
+                    .contains(&crate::OperationMilestone::Published)
+            );
+            assert_eq!(
+                fs::read(&source_path).expect("read source after cancellation"),
+                image
+            );
+            assert!(!destination.exists());
+        }
     }
 
     #[test]
@@ -3441,6 +3507,8 @@ enum ExecutionCheckpoint {
     )]
     NspNszSemanticVerification,
     FinalValidationHashChunk,
+    XciTrimFinalStagedHashChunk,
+    XciTrimFinalSourceHashChunk,
     AfterFinalDestinationValidation,
     AfterFinalSourceValidation,
     BeforeFinalization,
@@ -8398,6 +8466,57 @@ fn verify_file_evidence(
 }
 
 #[cfg(target_os = "macos")]
+fn verify_file_evidence_for_execution(
+    plan: &OperationPlan,
+    file: &mut File,
+    expected: &FileEvidence,
+    session: Option<&OperationSession>,
+    failure: OperationFailureCode,
+    mut checkpoint: impl FnMut(),
+) -> Result<(), OperationFailureCode> {
+    if plan.xci_trim.is_some() {
+        verify_file_evidence_with_fallible_checkpoint(file, expected, || {
+            checkpoint();
+            session.map_or(Ok(()), check_cancelled)
+        })
+        .map_err(|error| {
+            if error == OperationFailureCode::Cancelled {
+                error
+            } else {
+                failure
+            }
+        })
+    } else {
+        verify_file_evidence_with_checkpoint(file, expected, checkpoint).map_err(|_| failure)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_file_for_execution(
+    plan: &OperationPlan,
+    file: &mut File,
+    session: &OperationSession,
+    failure: OperationFailureCode,
+    mut checkpoint: impl FnMut(),
+) -> Result<FileEvidence, OperationFailureCode> {
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        inspect_file_with_length_and_fallible_checkpoint(file, trim.endpoint, || {
+            checkpoint();
+            check_cancelled(session)
+        })
+        .map_err(|error| {
+            if error == OperationFailureCode::Cancelled {
+                error
+            } else {
+                failure
+            }
+        })
+    } else {
+        inspect_file_with_checkpoint(file, checkpoint).map_err(|_| failure)
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn validate_file_route(
     file: &ResolvedFile,
     runtime_parent_identity: Option<FileIdentity>,
@@ -11271,8 +11390,14 @@ where
         if handle_identity(&guard.file) != Some(plan.source_baseline.identity) {
             return Err(OperationFailureCode::SourceChanged);
         }
-        verify_file_evidence(&mut guard.file, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut guard.file,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
         let current = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
         if handle_identity(&current) != Some(plan.source_baseline.identity)
@@ -11284,8 +11409,14 @@ where
     } else {
         let mut source_file = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceUnavailable)?;
-        verify_file_evidence(&mut source_file, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut source_file,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
         let guard = source_lock.insert(SourceLockGuard { file: source_file });
         acquire_source_lock(&guard.file, &source_directory, plan, session, checkpoint)?;
         guard
@@ -11298,8 +11429,14 @@ where
         }
     }
     let source_file = &mut source_guard.file;
-    verify_file_evidence(source_file, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    verify_file_evidence_for_execution(
+        plan,
+        source_file,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )?;
     verify_conversion_key_identity(plan)?;
     let mut destination_directory = destination_anchor_directory;
     if plan
@@ -11356,7 +11493,7 @@ where
     }
     if plan.publication_authority().skipped && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none()
     {
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         verify_conversion_key_identity(plan)?;
         validate_plan_routes(
             plan,
@@ -11398,7 +11535,7 @@ where
         workspace_runtime_identity,
         Some(destination_parent_identity),
     )?;
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     verify_conversion_key_identity(plan)?;
     if nsp_nsz(plan).is_none()
@@ -11417,7 +11554,7 @@ where
             || xcz_to_xci(plan).is_some()
             || plan.program_repack.is_some())
     {
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         validate_plan_routes(
             plan,
             workspace_runtime_identity,
@@ -11447,7 +11584,7 @@ where
                 session,
                 checkpoint,
             )?;
-            verify_source_entry(plan, &source_directory)?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
                 &plan.publication_authority().destination.name,
@@ -11463,7 +11600,7 @@ where
                 session,
                 checkpoint,
             )?;
-            verify_source_entry(plan, &source_directory)?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
                 &plan.publication_authority().destination.name,
@@ -11476,7 +11613,7 @@ where
                 repack,
                 session,
             )?;
-            verify_source_entry(plan, &source_directory)?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
                 &plan.publication_authority().destination.name,
@@ -11508,8 +11645,14 @@ where
         )?;
         let mut current_source = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
-        verify_file_evidence(&mut current_source, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut current_source,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
         let mut current_destination = open_file_at(
             &destination_directory,
             &plan.publication_authority().destination.name,
@@ -11540,8 +11683,14 @@ where
         check_cancelled(session)?;
         let mut final_source = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
-        verify_file_evidence(&mut final_source, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut final_source,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
         verify_destination_entry(
             &destination_directory,
             &plan.publication_authority().destination.name,
@@ -11752,7 +11901,16 @@ where
     } else {
         producer(source_file, &mut stage_file, session)
     };
-    let stage_after_production = inspect_file(&mut stage_file);
+    let stage_after_production = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    );
+    if matches!(stage_after_production, Err(OperationFailureCode::Cancelled)) {
+        return Err(OperationFailureCode::Cancelled);
+    }
     match &stage_after_production {
         Ok(observed) => update_artifact_evidence(
             artifacts,
@@ -11821,8 +11979,13 @@ where
     verify_source_entry_during_execution_with_checkpoint(plan, &source_directory, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk)
     })?;
-    let mut staged =
-        inspect_file(&mut stage_file).map_err(|_| OperationFailureCode::ValidationFailed)?;
+    let mut staged = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     if staged.snapshot.len != expected_stage_length || staged.sha256 != expected_stage_sha256 {
         return Err(OperationFailureCode::ValidationFailed);
     }
@@ -11854,8 +12017,14 @@ where
     {
         return Err(OperationFailureCode::ValidationFailed);
     }
-    verify_source_entry(plan, &source_directory)?;
-    staged = inspect_file(&mut stage_file).map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
+    staged = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     if staged.snapshot.len != expected_stage_length
         || staged.sha256 != expected_stage_sha256
         || staged.identity != stage_identity
@@ -11881,7 +12050,7 @@ where
             session,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if xci_to_xcz(plan).is_some() {
         let mut conversion_stage = ConversionStageContext {
@@ -11899,7 +12068,7 @@ where
             &mut conversion_stage,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if xcz_to_xci(plan).is_some() {
         validate_xcz_to_xci_package(
@@ -11910,7 +12079,7 @@ where
             session,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if nsp_nsz(plan).is_some() {
         let mut nsp_nsz_stage = ConversionStageContext {
@@ -11927,11 +12096,11 @@ where
             &mut nsp_nsz_stage,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if let Some(trim) = plan.xci_trim.as_ref() {
         validate_xci_trim_staged_output(&mut stage_file, trim, session)?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     update_artifact_evidence(
         artifacts,
@@ -11943,8 +12112,14 @@ where
     );
     let mut staged_path = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut staged_path, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut staged_path,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     milestones.push(OperationMilestone::Validated);
     session.record_milestone(OperationMilestone::Validated);
 
@@ -11969,11 +12144,17 @@ where
                 staged.snapshot.len,
                 session,
             )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         verify_conversion_key_identity(plan)?;
         ensure_destination_baseline(plan, &destination_directory)?;
-        verify_file_evidence(&mut staged_path, &staged)
-            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut staged_path,
+            &staged,
+            Some(session),
+            OperationFailureCode::ValidationFailed,
+            || {},
+        )?;
         if identical {
             verify_destination_entry(
                 &destination_directory,
@@ -12020,13 +12201,25 @@ where
     )?;
     let mut current_source = open_file_at(&source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceChanged)?;
-    verify_file_evidence(&mut current_source, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_source,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )?;
     ensure_destination_baseline(plan, &destination_directory)?;
     let mut current_stage = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut current_stage, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
 
     let backup_name = if replacing_existing_destination {
         let name = plan
@@ -12055,16 +12248,22 @@ where
         workspace_runtime_identity,
         Some(destination_parent_identity),
     )?;
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     verify_conversion_key_identity(plan)?;
     let mut current_stage = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut current_stage, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
 
     checkpoint(ExecutionCheckpoint::BeforePromotion);
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     verify_conversion_key_identity(plan)?;
     let destination_artifact_directory = destination_directory
         .try_clone()
@@ -13136,8 +13335,14 @@ fn acquire_source_lock(
     if handle_identity(&current_source) != Some(expected_identity) {
         return Err(OperationFailureCode::SourceChanged);
     }
-    verify_file_evidence(&mut current_source, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_source,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -14419,7 +14624,11 @@ fn revalidate_before_promotion(
         Some(destination_parent_identity),
     )?;
     verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
+        checkpoint(if plan.xci_trim.is_some() {
+            ExecutionCheckpoint::XciTrimFinalSourceHashChunk
+        } else {
+            ExecutionCheckpoint::FinalValidationHashChunk
+        });
     })?;
     ensure_destination_baseline_with_checkpoint(plan, destination_directory, || {
         checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
@@ -14442,10 +14651,19 @@ fn revalidate_before_promotion(
     }
     let mut current_stage = open_file_at(stage_directory, stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    let observed = inspect_file_with_checkpoint(&mut current_stage, || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
-    })
-    .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    let observed = inspect_file_for_execution(
+        plan,
+        &mut current_stage,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {
+            checkpoint(if plan.xci_trim.is_some() {
+                ExecutionCheckpoint::XciTrimFinalStagedHashChunk
+            } else {
+                ExecutionCheckpoint::FinalValidationHashChunk
+            });
+        },
+    )?;
     if observed.identity != stage_identity
         || observed.snapshot.len != staged.snapshot.len
         || observed.sha256 != staged.sha256
@@ -14930,14 +15148,28 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     })?;
     let mut current_stage = open_file_at(stage_directory, stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence_with_checkpoint(&mut current_stage, staged, || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
-    })
-    .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {
+            checkpoint(if plan.xci_trim.is_some() {
+                ExecutionCheckpoint::XciTrimFinalStagedHashChunk
+            } else {
+                ExecutionCheckpoint::FinalValidationHashChunk
+            });
+        },
+    )?;
     checkpoint(ExecutionCheckpoint::AfterFinalDestinationValidation);
     check_cancelled(session)?;
     verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
+        checkpoint(if plan.xci_trim.is_some() {
+            ExecutionCheckpoint::XciTrimFinalSourceHashChunk
+        } else {
+            ExecutionCheckpoint::FinalValidationHashChunk
+        });
     })?;
     checkpoint(ExecutionCheckpoint::AfterFinalSourceValidation);
     validate_destination_lock(
@@ -15445,6 +15677,19 @@ fn verify_source_entry(
 }
 
 #[cfg(target_os = "macos")]
+fn verify_source_entry_for_execution(
+    plan: &OperationPlan,
+    source_directory: &File,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    if plan.xci_trim.is_some() {
+        verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {})
+    } else {
+        verify_source_entry(plan, source_directory)
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn verify_source_entry_with_checkpoint(
     plan: &OperationPlan,
     source_directory: &File,
@@ -15463,8 +15708,14 @@ fn verify_source_entry_with_checkpoint(
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
     let mut source = open_file_at(source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceChanged)?;
-    verify_file_evidence_with_checkpoint(&mut source, &plan.source_baseline, checkpoint)
-        .map_err(|_| OperationFailureCode::SourceChanged)
+    verify_file_evidence_for_execution(
+        plan,
+        &mut source,
+        &plan.source_baseline,
+        session,
+        OperationFailureCode::SourceChanged,
+        checkpoint,
+    )
 }
 
 #[cfg(target_os = "macos")]

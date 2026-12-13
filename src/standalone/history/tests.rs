@@ -2,15 +2,16 @@
 
 use super::storage::create_recovery_backup;
 use super::store::{
-    CompletionTestInput, NoPublicationTestTerminal, classify_publication,
-    completion_entry_is_pruneable, serialize_artifact_projection_evidence,
-    serialize_operation_evidence, xci_trim_operation_result_shape_is_valid,
+    CompletionTestInput, NoPublicationTestTerminal, artifact_projection_rows, classify_publication,
+    completion_entry_is_pruneable, published_destination_artifact_for_test,
+    serialize_artifact_projection_evidence, serialize_operation_evidence,
+    xci_trim_operation_result_shape_is_valid,
 };
 use super::*;
 #[cfg(unix)]
 use fs2::FileExt;
 #[cfg(target_os = "macos")]
-use nscb::JobState;
+use nscb::{CopyThroughRequest, Engine, JobState, OperationSession};
 use nscb::{OperationArtifactRole, OperationKind};
 use rusqlite::{Connection, OpenFlags, params, types::Value};
 #[cfg(target_os = "macos")]
@@ -454,6 +455,17 @@ fn xci_trim_store_item_evidence_redacts_terminal_and_admission_hashes() {
                     authority,
                     publication_state,
                     item_evidence: &terminal_evidence,
+                    artifact_rows: if outcome == Some("trimmed") {
+                        vec![published_destination_artifact_for_test(
+                            "/fixture/trimmed.xci",
+                            true,
+                            true,
+                            true,
+                            Some(true),
+                        )]
+                    } else {
+                        Vec::new()
+                    },
                 },
             )
             .unwrap();
@@ -659,6 +671,229 @@ fn xci_trim_completion_accepts_only_matching_success_contracts() {
             "accepted mismatched terminal contract: {admission_kind:?} {operation_kind:?} {state} {outcome:?} {authority:?}",
         );
     }
+}
+
+#[test]
+fn trimmed_completion_rejects_missing_or_mismatched_publication_artifacts_atomically() {
+    for artifact_rows in [
+        Vec::new(),
+        vec![published_destination_artifact_for_test(
+            "/fixture/other-output.xci",
+            true,
+            true,
+            true,
+            Some(true),
+        )],
+        vec![published_destination_artifact_for_test(
+            "/fixture/trimmed.xci",
+            false,
+            true,
+            true,
+            Some(true),
+        )],
+        vec![published_destination_artifact_for_test(
+            "/fixture/trimmed.xci",
+            true,
+            false,
+            true,
+            Some(true),
+        )],
+        vec![published_destination_artifact_for_test(
+            "/fixture/trimmed.xci",
+            true,
+            false,
+            false,
+            Some(false),
+        )],
+        vec![published_destination_artifact_for_test(
+            "/fixture/trimmed.xci",
+            true,
+            true,
+            true,
+            Some(false),
+        )],
+        vec![published_destination_artifact_for_test(
+            "/fixture/trimmed.xci",
+            true,
+            true,
+            true,
+            None,
+        )],
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(xci_trim_admission(
+                nscb::PublicationApplicability::Publishing,
+            ))
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        let _admitted = pending.commit().unwrap();
+        let mut store = HistoryStore::open_at(&path).unwrap();
+        store.begin_running(&job_id).unwrap();
+        let before = store.load(&job_id).unwrap();
+
+        assert_eq!(
+            store.complete_terminal_with_evidence_for_test(
+                &job_id,
+                CompletionTestInput {
+                    operation_kind: OperationKind::XciTrim,
+                    state: "succeeded",
+                    outcome: Some("trimmed"),
+                    authority: nscb::PublicationApplicability::Publishing,
+                    publication_state: "completed",
+                    item_evidence: &serde_json::json!({"terminal": true}),
+                    artifact_rows,
+                },
+            ),
+            Err(HistoryError::CompletionFailed)
+        );
+
+        let after = store.load(&job_id).unwrap();
+        assert_eq!(after, before);
+        let (artifact_count, claim_state, resolved_at): (i64, String, Option<String>) = store
+            .connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM job_artifacts WHERE job_id = ?1),
+                        state, resolved_at
+                 FROM job_lease_claims WHERE job_id = ?1",
+                [&job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(artifact_count, 0);
+        assert_eq!(claim_state, "outstanding");
+        assert_eq!(resolved_at, None);
+        assert_eq!(
+            store
+                .connection
+                .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trimmed_completion_persists_typed_published_destination_identity_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source.xci");
+    let destination = root.path().join("trimmed.xci");
+    let workspace = root.path().join("workspace");
+    fs::write(&source, b"synthetic source bytes").unwrap();
+    fs::create_dir(&workspace).unwrap();
+
+    let engine = Engine::new();
+    let plan = engine
+        .plan_copy_through(CopyThroughRequest::new(&source, &destination, &workspace))
+        .unwrap();
+    let result = engine.execute_operation(plan, &OperationSession::new());
+    assert_eq!(result.state(), JobState::Succeeded, "{result:?}");
+    let published_artifact = result
+        .artifacts()
+        .iter()
+        .find(|artifact| artifact.role() == OperationArtifactRole::PublishedDestination)
+        .expect("the operation result contains a published destination artifact");
+    let destination = published_artifact.path().to_path_buf();
+    assert_eq!(published_artifact.path(), destination);
+    assert!(published_artifact.retained());
+    assert!(published_artifact.device().is_some() && published_artifact.inode().is_some());
+    assert_eq!(published_artifact.path_identity_matches(), Some(true));
+    let serialized_evidence: JsonValue = serde_json::from_str(
+        &serialize_artifact_projection_evidence(published_artifact, OperationKind::XciTrim)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(serialized_evidence["path_identity_matches"], true);
+    let artifact_rows = artifact_projection_rows(result.artifacts(), OperationKind::XciTrim)
+        .expect("project the typed published artifact through the history serializer");
+
+    let database_path = root.path().join("jobs.sqlite3");
+    let mut input = xci_trim_admission(nscb::PublicationApplicability::Publishing);
+    input.source = AdmissionSource::Single(source.clone());
+    input.items[0].source = source;
+    input.items[0].destination = Some(destination.clone());
+    let publication = input.publication.as_mut().unwrap();
+    publication.destination = destination.clone();
+    publication.workspace = workspace;
+    let pending = HistoryStore::open_at(&database_path)
+        .unwrap()
+        .begin_admission(input)
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let _admitted = pending.commit().unwrap();
+
+    let mut store = HistoryStore::open_at(&database_path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    let (job_kind, job_state, publication_state, job_destination): (
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = store
+        .connection
+        .query_row(
+            "SELECT kind, state, publication_state, destination FROM jobs WHERE job_id = ?1",
+            [&job_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(job_kind, "xci_trim");
+    assert_eq!(job_state, "running");
+    assert_eq!(publication_state, "not_started");
+    assert_eq!(job_destination.as_deref(), destination.to_str());
+    let item_destination: Option<String> = store
+        .connection
+        .query_row(
+            "SELECT destination FROM job_items WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(item_destination.as_deref(), destination.to_str());
+    let item_evidence = serde_json::json!({"terminal": true});
+    store
+        .complete_terminal_with_evidence_for_test(
+            &job_id,
+            CompletionTestInput {
+                operation_kind: OperationKind::XciTrim,
+                state: "succeeded",
+                outcome: Some("trimmed"),
+                authority: nscb::PublicationApplicability::Publishing,
+                publication_state: "completed",
+                item_evidence: &item_evidence,
+                artifact_rows,
+            },
+        )
+        .expect("complete the Job with the typed published artifact evidence");
+
+    let published_artifact_count: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM job_artifacts
+             WHERE job_id = ?1 AND role = 'published_destination'",
+            [&job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(published_artifact_count, 1);
+    let (artifact_path, retained, identity_known, evidence_json): (String, i64, i64, String) =
+        store
+            .connection
+            .query_row(
+                "SELECT path, retained, identity_known, evidence_json FROM job_artifacts
+             WHERE job_id = ?1 AND role = 'published_destination'",
+                [&job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+    assert_eq!(artifact_path, destination.to_str().unwrap());
+    assert_eq!(retained, 1);
+    assert_eq!(identity_known, 1);
+    let evidence: JsonValue = serde_json::from_str(&evidence_json).unwrap();
+    assert_eq!(evidence["path_identity_matches"], true);
 }
 
 #[test]
@@ -1661,6 +1896,17 @@ fn xci_trim_success_is_not_retryable_for_either_disposition() {
                     authority,
                     publication_state,
                     item_evidence: &serde_json::json!({}),
+                    artifact_rows: if outcome == "trimmed" {
+                        vec![published_destination_artifact_for_test(
+                            "/fixture/trimmed.xci",
+                            true,
+                            true,
+                            true,
+                            Some(true),
+                        )]
+                    } else {
+                        Vec::new()
+                    },
                 },
             )
             .unwrap();

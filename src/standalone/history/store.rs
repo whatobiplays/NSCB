@@ -25,16 +25,40 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ArtifactProjectionRow {
+pub(super) struct ArtifactProjectionRow {
     role: String,
     path: String,
     retained: bool,
     identity_known: bool,
+    path_identity_matches: bool,
     content_known: bool,
     evidence: String,
 }
 
-fn artifact_projection_rows<'a>(
+#[cfg(test)]
+pub(super) fn published_destination_artifact_for_test(
+    path: &str,
+    identity_known: bool,
+    retained: bool,
+    path_identity_matches: bool,
+    persisted_path_identity_matches: Option<bool>,
+) -> ArtifactProjectionRow {
+    let evidence = persisted_path_identity_matches.map_or_else(
+        || "{}".to_owned(),
+        |matches| serde_json::json!({"path_identity_matches": matches}).to_string(),
+    );
+    ArtifactProjectionRow {
+        role: "published_destination".to_owned(),
+        path: path.to_owned(),
+        retained,
+        identity_known,
+        path_identity_matches,
+        content_known: false,
+        evidence,
+    }
+}
+
+pub(super) fn artifact_projection_rows<'a>(
     artifacts: impl IntoIterator<Item = &'a OperationArtifact>,
     operation_kind: OperationKind,
 ) -> Result<Vec<ArtifactProjectionRow>, HistoryError> {
@@ -56,12 +80,24 @@ fn artifact_projection_rows<'a>(
                 path,
                 retained: artifact.retained(),
                 identity_known: artifact.device().is_some() && artifact.inode().is_some(),
+                path_identity_matches: artifact.path_identity_matches() == Some(true),
                 content_known: operation_kind != OperationKind::XciTrim
                     && (artifact.sha256().is_some() || artifact.recorded_sha256().is_some()),
                 evidence,
             })
         })
         .collect()
+}
+
+fn persisted_path_identity_matches(evidence: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(evidence)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("path_identity_matches")
+                .and_then(serde_json::Value::as_bool)
+        })
+        == Some(true)
 }
 
 fn serialize_persisted_evidence(value: &impl Serialize) -> Result<String, HistoryError> {
@@ -385,6 +421,7 @@ pub(super) struct CompletionTestInput<'a> {
     pub(super) authority: PublicationApplicability,
     pub(super) publication_state: &'static str,
     pub(super) item_evidence: &'a serde_json::Value,
+    pub(super) artifact_rows: Vec<ArtifactProjectionRow>,
 }
 
 impl HistoryCompletion {
@@ -507,27 +544,36 @@ pub(super) fn xci_trim_operation_result_shape_is_valid(
 }
 
 /// Matches each XCI trim outcome to its admitted kind and publication metadata.
-fn xci_trim_history_contract_is_valid(
-    job_kind: &str,
-    current_state: &str,
-    admission_publication_state: &str,
-    completion: &HistoryCompletion,
+/// Admission and item data used to validate XCI trim completion.
+struct XciTrimHistoryContext<'a> {
+    job_kind: &'a str,
+    current_state: &'a str,
+    admission_publication_state: &'a str,
+    destination: Option<&'a str>,
+    item_destination: Option<&'a str>,
+    item_count: i64,
+    assigned_destination_count: i64,
     metadata_absent: bool,
     metadata_present: bool,
+}
+
+fn xci_trim_history_contract_is_valid(
+    context: &XciTrimHistoryContext<'_>,
+    completion: &HistoryCompletion,
 ) -> bool {
     let has_xci_trim_outcome = matches!(
         completion.outcome.as_deref(),
         Some("trimmed" | "already_trimmed")
     );
-    let involves_xci_trim = job_kind == "xci_trim"
+    let involves_xci_trim = context.job_kind == "xci_trim"
         || completion.operation_kind == OperationKind::XciTrim
         || has_xci_trim_outcome;
     if !involves_xci_trim {
         return true;
     }
-    if job_kind != "xci_trim"
+    if context.job_kind != "xci_trim"
         || completion.operation_kind != OperationKind::XciTrim
-        || !matches!(current_state, "admitted" | "running")
+        || !matches!(context.current_state, "admitted" | "running")
         || !xci_trim_operation_result_shape_is_valid(
             completion.operation_kind,
             completion.state,
@@ -543,16 +589,34 @@ fn xci_trim_history_contract_is_valid(
                 completion.state,
                 "succeeded" | "completed_with_issues" | "failed" | "cancelled"
             ) && completion.authority == PublicationApplicability::Publishing
-                && admission_publication_state == "not_started"
-                && metadata_present
+                && context.admission_publication_state == "not_started"
+                && context.metadata_present
                 && (completion.state != "succeeded" || completion.publication_state == "completed")
+                && (completion.state != "succeeded"
+                    || (context.item_count == 1
+                        && context.assigned_destination_count == 1
+                        && context.destination.is_some_and(|destination| {
+                            context.item_destination == Some(destination) && {
+                                let mut published = completion
+                                    .artifact_rows
+                                    .iter()
+                                    .filter(|artifact| artifact.role == "published_destination");
+                                matches!(published.next(), Some(artifact)
+                                    if artifact.path == destination
+                                        && artifact.retained
+                                        && artifact.identity_known
+                                        && artifact.path_identity_matches
+                                        && persisted_path_identity_matches(&artifact.evidence))
+                                    && published.next().is_none()
+                            }
+                        })))
         }
         Some("already_trimmed") => {
             completion.state == "succeeded"
                 && completion.authority == PublicationApplicability::NotApplicable
-                && admission_publication_state == "not_applicable"
+                && context.admission_publication_state == "not_applicable"
                 && completion.publication_state == "not_applicable"
-                && metadata_absent
+                && context.metadata_absent
                 && completion.artifact_rows.is_empty()
         }
         None => matches!(
@@ -619,13 +683,16 @@ fn load_artifact_projection(
         .map_err(|_| HistoryError::CompletionFailed)?;
     statement
         .query_map(params![job_id, item_key], |row| {
+            let evidence: String = row.get(5)?;
+            let path_identity_matches = persisted_path_identity_matches(&evidence);
             Ok(ArtifactProjectionRow {
                 role: row.get(0)?,
                 path: row.get(1)?,
                 retained: row.get(2)?,
                 identity_known: row.get(3)?,
+                path_identity_matches,
                 content_known: row.get(4)?,
-                evidence: row.get(5)?,
+                evidence,
             })
         })
         .map_err(|_| HistoryError::CompletionFailed)?
@@ -1585,6 +1652,21 @@ impl HistoryStore {
                 authority,
                 publication_state,
                 item_evidence: &item_evidence,
+                artifact_rows: if operation_kind == OperationKind::XciTrim
+                    && state == "succeeded"
+                    && outcome == Some("trimmed")
+                    && authority == PublicationApplicability::Publishing
+                {
+                    vec![published_destination_artifact_for_test(
+                        "/fixture/trimmed.xci",
+                        true,
+                        true,
+                        true,
+                        Some(true),
+                    )]
+                } else {
+                    Vec::new()
+                },
             },
         )
     }
@@ -1614,7 +1696,7 @@ impl HistoryStore {
                     input.operation_kind,
                     input.authority,
                 )?,
-                artifact_rows: Vec::new(),
+                artifact_rows: input.artifact_rows,
             },
         )
     }
@@ -1650,7 +1732,9 @@ impl HistoryStore {
                     (SELECT COUNT(*) FROM job_items
                      WHERE job_id = jobs.job_id AND provenance_json IS NOT NULL),
                     (SELECT COUNT(*) FROM job_artifacts WHERE job_id = jobs.job_id),
-                    kind, state
+             kind, state, jobs.destination,
+             (SELECT destination FROM job_items
+              WHERE job_id = jobs.job_id AND destination_assigned != 0 LIMIT 1)
              FROM jobs WHERE job_id = ?1",
             [job_id],
             |row| {
@@ -1671,6 +1755,8 @@ impl HistoryStore {
                     row.get::<_, i64>(13)?,
                     row.get::<_, String>(14)?,
                     row.get::<_, String>(15)?,
+                    row.get::<_, Option<String>>(16)?,
+                    row.get::<_, Option<String>>(17)?,
                 ))
             },
         );
@@ -1695,14 +1781,22 @@ impl HistoryStore {
             artifact_count,
             job_kind,
             current_state,
+            destination,
+            item_destination,
         ) = shape;
         let xci_trim_contract_valid = xci_trim_history_contract_is_valid(
-            &job_kind,
-            &current_state,
-            &admission_publication_state,
+            &XciTrimHistoryContext {
+                job_kind: &job_kind,
+                current_state: &current_state,
+                admission_publication_state: &admission_publication_state,
+                destination: destination.as_deref(),
+                item_destination: item_destination.as_deref(),
+                item_count,
+                assigned_destination_count,
+                metadata_absent,
+                metadata_present,
+            },
             &completion,
-            metadata_absent,
-            metadata_present,
         );
         let contract_valid = xci_trim_contract_valid
             && match completion.authority {

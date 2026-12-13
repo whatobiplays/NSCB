@@ -387,7 +387,7 @@ impl<'a, R> CancellationReader<'a, R> {
 
     fn check(&self) -> io::Result<()> {
         if self.cancellation.is_cancelled() {
-            Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+            Err(io::Error::other("cancelled"))
         } else {
             Ok(())
         }
@@ -474,6 +474,9 @@ pub(crate) fn hash_prefix<R: Read + Seek>(
     length: u64,
     cancellation: &CancellationHandle,
 ) -> Result<crate::Sha256Digest, OperationFailureCode> {
+    if cancellation.is_cancelled() {
+        return Err(OperationFailureCode::Cancelled);
+    }
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|_| cancelled_or(OperationFailureCode::SourceChanged, cancellation))?;
@@ -489,8 +492,14 @@ pub(crate) fn hash_prefix<R: Read + Seek>(
         reader
             .read_exact(&mut buffer[..count])
             .map_err(|_| cancelled_or(OperationFailureCode::SourceChanged, cancellation))?;
+        if cancellation.is_cancelled() {
+            return Err(OperationFailureCode::Cancelled);
+        }
         hasher.update(&buffer[..count]);
         remaining -= count as u64;
+    }
+    if cancellation.is_cancelled() {
+        return Err(OperationFailureCode::Cancelled);
     }
     Ok(crate::Sha256Digest::from_bytes(hasher.finalize().into()))
 }
@@ -546,9 +555,7 @@ mod tests {
     use rsa::pkcs1::EncodeRsaPublicKey;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
     use sha2::{Digest, Sha256};
-    use std::io::Cursor;
-    #[cfg(target_os = "macos")]
-    use std::io::{self, Read, Seek, SeekFrom};
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
     #[test]
     fn verification_key_reader_does_not_read_past_the_limit() {
@@ -570,26 +577,82 @@ mod tests {
         assert_eq!(reader.position(), 0);
     }
 
-    #[cfg(target_os = "macos")]
     struct CancelAfterRead<'a> {
         inner: Cursor<Vec<u8>>,
         cancellation: &'a CancellationHandle,
+        max_read: usize,
     }
 
-    #[cfg(target_os = "macos")]
     impl Read for CancelAfterRead<'_> {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let count = self.inner.read(buffer)?;
+            let read_length = buffer.len().min(self.max_read);
+            let count = self.inner.read(&mut buffer[..read_length])?;
             self.cancellation.cancel();
             Ok(count)
         }
     }
 
-    #[cfg(target_os = "macos")]
     impl Seek for CancelAfterRead<'_> {
         fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
             self.inner.seek(position)
         }
+    }
+
+    #[test]
+    fn cancellation_reader_returns_a_non_retryable_error_after_a_partial_read() {
+        let cancellation = CancellationHandle::new();
+        let mut inner = CancelAfterRead {
+            inner: Cursor::new(vec![1, 2, 3, 4]),
+            cancellation: &cancellation,
+            max_read: 2,
+        };
+        let mut reader = super::CancellationReader::new(&mut inner, &cancellation);
+        let mut buffer = [0; 4];
+
+        let error = reader
+            .read_exact(&mut buffer)
+            .expect_err("cancellation interrupts fill");
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(&buffer[..2], &[1, 2]);
+        assert_eq!(inner.inner.position(), 2);
+    }
+
+    #[test]
+    fn hash_prefix_observes_cancellation_during_its_final_read() {
+        let cancellation = CancellationHandle::new();
+        let mut reader = CancelAfterRead {
+            inner: Cursor::new(vec![0x5a; 4]),
+            cancellation: &cancellation,
+            max_read: usize::MAX,
+        };
+
+        assert_eq!(
+            super::hash_prefix(&mut reader, 4, &cancellation),
+            Err(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(reader.inner.position(), 4);
+    }
+
+    #[test]
+    fn hash_prefix_observes_cancellation_between_consecutive_reads_without_a_seek() {
+        let chunk_length = 64 * 1024;
+        let cancellation = CancellationHandle::new();
+        let mut reader = CancelAfterRead {
+            inner: Cursor::new(vec![0x5a; chunk_length + 1]),
+            cancellation: &cancellation,
+            max_read: usize::MAX,
+        };
+
+        assert_eq!(
+            super::hash_prefix(
+                &mut reader,
+                u64::try_from(chunk_length + 1).expect("hash length fits u64"),
+                &cancellation,
+            ),
+            Err(OperationFailureCode::Cancelled)
+        );
+        assert_eq!(reader.inner.position(), chunk_length as u64);
     }
 
     fn encoded_forms() -> Vec<Vec<u8>> {
@@ -727,6 +790,7 @@ mod tests {
         let mut reader = CancelAfterRead {
             inner: Cursor::new(image),
             cancellation: &cancellation,
+            max_read: usize::MAX,
         };
         assert_eq!(
             super::validate_profile(&mut reader, length, &cancellation),
