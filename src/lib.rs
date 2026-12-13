@@ -52,6 +52,13 @@ mod verification;
 mod xci_format;
 mod xci_to_nsp;
 mod xci_to_xcz;
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI verification execution is restricted to macOS."
+    )
+)]
 mod xci_trimming;
 mod xcz_to_xci;
 

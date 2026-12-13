@@ -10358,6 +10358,7 @@ mod copy_cli_tests {
         assert_eq!(fs::read(&source).unwrap(), bytes);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn xci_trim_terminal_output_preserves_result_on_history_persistence_failure() {
         let root = tempfile::tempdir().expect("copy result fixture");
@@ -10373,10 +10374,13 @@ mod copy_cli_tests {
                 &workspace,
             ))
             .expect("plan terminal result fixture");
-        let session = OperationSession::new();
-        let result =
-            engine.execute_operation_with_cancellation(plan, &session, CancellationHandle::new());
-        assert_eq!(result.state(), JobState::Succeeded);
+        let session = nscb::OperationSession::new();
+        let result = engine.execute_operation_with_cancellation(
+            plan,
+            &session,
+            nscb::CancellationHandle::new(),
+        );
+        assert_eq!(result.state(), nscb::JobState::Succeeded);
 
         let mut json_stdout = Vec::new();
         let mut json_stderr = Vec::new();

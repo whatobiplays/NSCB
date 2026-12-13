@@ -1228,8 +1228,16 @@ pub enum OperationOutcome {
     /// A standard NSZ artifact was reconstructed as a qualified NSP.
     Decompressed,
     /// The authenticated valid-data prefix was published as a trimmed XCI.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "XCI trim publication is restricted to macOS.")
+    )]
     Trimmed,
     /// The source already ended at its authenticated valid-data endpoint.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "XCI trim inspection is restricted to macOS.")
+    )]
     AlreadyTrimmed,
 }
 
@@ -2307,6 +2315,10 @@ impl PlannedSource {
         }
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "XCI source planning is restricted to macOS.")
+    )]
     fn new_private_image(path: PathBuf, identity: Sha256Digest, size: u64) -> Self {
         Self {
             path,
@@ -2718,11 +2730,25 @@ pub struct OperationPlan {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI trim dispositions are executed only by the macOS publisher."
+    )
+)]
 enum XciTrimDisposition {
     Trimmed,
     AlreadyTrimmed,
 }
 
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI trim plans are executed only by the macOS publisher."
+    )
+)]
 struct XciTrimPlan {
     disposition: XciTrimDisposition,
     endpoint: u64,
