@@ -1,0 +1,18 @@
+{
+  "usage": "Usage: nscb xci-trim --source <path> --output <path> --workspace <path> --xci-verification-key <path> [--json | --jsonl]\n\nVerify an ordinary version-zero XCI and its unused suffix, then publish the retained source prefix. The source stays unchanged. Existing outputs are never replaced. --workspace selects staging storage. --xci-verification-key supplies the public verification key for this run. --json emits one job.result document; --jsonl emits ordered job.event records followed by exactly one job.result record.",
+  "trimmed": "XCI trim succeeded: the verified source prefix was published to a new output file.",
+  "already_trimmed": "The XCI is already trimmed; no output was created.",
+  "cancelled": "XCI trim was cancelled before publication.",
+  "failed": "XCI trim failed: {reason}",
+  "cleanup_warning": "At least one operation-owned artifact was retained or its cleanup could not be proven.",
+  "cleanup_artifacts_heading": "Operation-owned artifacts requiring reconciliation:",
+  "signal_failure": "Signal handling could not be initialized.",
+  "internal_failure": "Execution ended without an authoritative result.",
+  "unknown_error": "An unrecognized XCI trim failure occurred.",
+  "errors": {
+    "xci_verification_key_unavailable": "The public XCI verification key could not be read.",
+    "xci_verification_key_malformed": "The public XCI verification key is malformed or uses unsupported parameters.",
+    "xci_verification_key_identity_mismatch": "The public XCI verification key does not match the required verification identity.",
+    "xci_verification_key_changed": "The public XCI verification key file changed while it was read."
+  }
+}

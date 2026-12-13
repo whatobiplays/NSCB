@@ -179,6 +179,834 @@ mod copy_batch_completion_tests {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod xci_trim_tests {
+    use super::{
+        OperationKind, OperationOutcome, OperationSession, PublicationApplicability,
+        XciTrimDisposition, plan_xci_trim_with_key,
+    };
+    use crate::inspection::CancellationHandle;
+    use crate::xci_trimming::{XciTrimRequest, XciVerificationKey};
+    use rsa::Pkcs1v15Sign;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    fn authenticated_xci(suffix_length: usize) -> (Vec<u8>, usize) {
+        let mut image = crate::test_synthetic_xci::valid().image;
+        assert_eq!(image.len() % 0x200, 0, "fixture ends on an XCI page");
+        let endpoint = image.len();
+        let pages = u32::try_from(endpoint / 0x200).expect("synthetic page count fits u32");
+        image[0x108..0x10c].copy_from_slice(&u32::MAX.to_le_bytes());
+        image[0x10e] = 0;
+        image[0x10f] = 0;
+        image[0x118..0x11c].copy_from_slice(&(pages - 1).to_le_bytes());
+        image[0x11c..0x120].fill(0);
+
+        let root_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("fixed root header length"),
+        ))
+        .expect("synthetic root length fits usize");
+        let root_end = 0xF000_usize
+            .checked_add(root_length)
+            .expect("synthetic root range fits usize");
+        let root_digest = Sha256::digest(&image[0xF000..root_end]);
+        image[0x140..0x160].copy_from_slice(&root_digest);
+
+        resign_card_header(&mut image);
+
+        image.extend(std::iter::repeat_n(0xff, suffix_length));
+        (image, endpoint)
+    }
+
+    fn authenticated_compressed_xci() -> Vec<u8> {
+        let mut image =
+            crate::test_synthetic_xci::with_page_aligned_compressed_secure_member().image;
+        let pages = u32::try_from(image.len() / 0x200).expect("synthetic page count fits u32");
+        image[0x108..0x10c].copy_from_slice(&u32::MAX.to_le_bytes());
+        image[0x10e] = 0;
+        image[0x10f] = 0;
+        image[0x118..0x11c].copy_from_slice(&(pages - 1).to_le_bytes());
+        image[0x11c..0x120].fill(0);
+        let (_, secure_start) = root_member(&image, "secure");
+        image[0x104..0x108]
+            .copy_from_slice(&u32::try_from(secure_start / 0x200).unwrap().to_le_bytes());
+        let root_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("fixed root header length"),
+        ))
+        .expect("synthetic root length fits usize");
+        let root_end = 0xF000_usize
+            .checked_add(root_length)
+            .expect("synthetic root range fits usize");
+        let root_digest = Sha256::digest(&image[0xF000..root_end]);
+        image[0x140..0x160].copy_from_slice(&root_digest);
+        resign_card_header(&mut image);
+        image
+    }
+
+    fn resign_card_header(image: &mut [u8]) {
+        let keys = crate::test_synthetic_verification::keys();
+        let digest = Sha256::digest(&image[0x100..0x200]);
+        let signature = keys
+            .anchor
+            .sign_with_rng(
+                &mut rand::thread_rng(),
+                Pkcs1v15Sign::new::<Sha256>(),
+                &digest,
+            )
+            .expect("sign synthetic XCI card header");
+        assert_eq!(signature.len(), 0x100);
+        image[..0x100].copy_from_slice(&signature);
+    }
+
+    fn test_key() -> XciVerificationKey {
+        XciVerificationKey::for_test(
+            &crate::test_synthetic_verification::keys()
+                .anchor
+                .to_public_key(),
+        )
+    }
+
+    fn root_member(image: &[u8], wanted: &str) -> (usize, usize) {
+        let root = usize::try_from(u64::from_le_bytes(
+            image[0x130..0x138].try_into().expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let count = u32::from_le_bytes(
+            image[root + 4..root + 8]
+                .try_into()
+                .expect("root entry count field"),
+        ) as usize;
+        let names_start = root + 16 + count * 64;
+        let data_start = root
+            + usize::try_from(u64::from_le_bytes(
+                image[0x138..0x140]
+                    .try_into()
+                    .expect("root header size field"),
+            ))
+            .expect("synthetic root header fits usize");
+        for index in 0..count {
+            let record = root + 16 + index * 64;
+            let name_offset = u32::from_le_bytes(
+                image[record + 16..record + 20]
+                    .try_into()
+                    .expect("root name offset field"),
+            ) as usize;
+            let name = names_start + name_offset;
+            let name_end = image[name..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .map(|length| name + length)
+                .expect("root name is terminated");
+            if &image[name..name_end] == wanted.as_bytes() {
+                let member_offset = usize::try_from(u64::from_le_bytes(
+                    image[record..record + 8]
+                        .try_into()
+                        .expect("root member offset field"),
+                ))
+                .expect("synthetic member offset fits usize");
+                return (record, data_start + member_offset);
+            }
+        }
+        panic!("synthetic root has no {wanted} member");
+    }
+
+    fn refresh_root_digest_and_signature(image: &mut [u8]) {
+        let root = usize::try_from(u64::from_le_bytes(
+            image[0x130..0x138].try_into().expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let header_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("root header length field"),
+        ))
+        .expect("synthetic root header fits usize");
+        let digest = Sha256::digest(&image[root..root + header_length]);
+        image[0x140..0x160].copy_from_slice(&digest);
+        resign_card_header(image);
+    }
+
+    fn expect_trim_rejected(image: Vec<u8>, expected: super::OperationFailureCode) {
+        let root = tempfile::tempdir().expect("create invalid-profile test root");
+        let source = root.path().join("source.xci");
+        fs::write(&source, image).expect("write invalid synthetic XCI");
+        let failure = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &source,
+                root.path().join("output.xci"),
+                root.path().join("workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .err()
+        .expect("invalid synthetic XCI must be rejected");
+        assert_eq!(failure.code(), expected);
+    }
+
+    #[test]
+    fn already_trimmed_uses_typed_plan_without_destination_or_workspace_effects() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, endpoint) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("uncreated").join("output.xci");
+        let workspace = root.path().join("uncreated-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        assert_eq!(
+            plan.xci_trim.as_ref().expect("typed trim plan").disposition,
+            XciTrimDisposition::AlreadyTrimmed
+        );
+        assert_eq!(plan.snapshot().operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            plan.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
+        assert!(plan.snapshot().publication().is_none());
+        assert_eq!(plan.snapshot().source().size(), endpoint as u64);
+        assert!(plan.snapshot().source().sha256_is_redacted());
+        let serialized = serde_json::to_value(plan.snapshot()).expect("serialize inspection view");
+        assert!(serialized["source"].get("sha256").is_none());
+
+        let session = OperationSession::new();
+        let result = super::execute_operation(plan, &session);
+        assert_eq!(
+            result.state(),
+            crate::JobState::Succeeded,
+            "already-trimmed completion failed: {:?}",
+            result.failure()
+        );
+        assert_eq!(result.outcome(), Some(OperationOutcome::AlreadyTrimmed));
+        assert!(result.artifacts().is_empty());
+        assert!(!destination.parent().unwrap().exists());
+        assert!(!workspace.exists());
+        let completion = session
+            .last_completion()
+            .expect("read terminal completion")
+            .expect("completion exists");
+        assert_eq!(completion.operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
+    }
+
+    #[test]
+    fn trimmed_publication_writes_exact_authenticated_prefix_and_redacts_artifacts() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let suffix_length = 0x1800;
+        let (image, endpoint) = authenticated_xci(suffix_length);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan authenticated trim");
+        assert_eq!(
+            plan.xci_trim.as_ref().expect("typed trim plan").disposition,
+            XciTrimDisposition::Trimmed
+        );
+        assert_eq!(plan.snapshot().operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            plan.snapshot().source().sha256(),
+            crate::Sha256Digest::from_bytes([0; 32])
+        );
+        let session = OperationSession::new();
+        let result = super::execute_operation(plan, &session);
+        assert_eq!(
+            result.state(),
+            crate::JobState::Succeeded,
+            "trim publication failed: {:?}",
+            result.failure()
+        );
+        assert_eq!(result.outcome(), Some(OperationOutcome::Trimmed));
+        assert_eq!(
+            fs::read(&destination).expect("read trimmed output"),
+            image[..endpoint]
+        );
+        assert!(result
+            .artifacts()
+            .iter()
+            .all(|artifact| artifact.sha256().is_none() && artifact.recorded_sha256().is_none()));
+        let completion = session
+            .last_completion()
+            .expect("read terminal completion")
+            .expect("completion exists");
+        assert_eq!(completion.operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::Publishing
+        );
+    }
+
+    #[test]
+    fn cancellation_during_final_trim_source_or_stage_hash_prevents_promotion() {
+        for target in [
+            super::ExecutionCheckpoint::XciTrimFinalStagedHashChunk,
+            super::ExecutionCheckpoint::XciTrimFinalSourceHashChunk,
+        ] {
+            let root = tempfile::tempdir().expect("create synthetic trim root");
+            let suffix_length = 0x1800;
+            let (image, endpoint) = authenticated_xci(suffix_length);
+            let source_path = root.path().join("source.xci");
+            let destination = root.path().join("output.xci");
+            let workspace = root.path().join("workspace");
+            fs::create_dir(&workspace).expect("create publication workspace");
+            fs::write(&source_path, &image).expect("write authenticated XCI with suffix");
+            let plan = plan_xci_trim_with_key(
+                XciTrimRequest::new(&source_path, &destination, &workspace, "unused-key-path"),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .expect("plan authenticated trim");
+            let cancellation = CancellationHandle::new();
+            let mut reached_target = false;
+
+            let result = super::execute_with_producer_and_checkpoint_and_cancellation(
+                plan,
+                &OperationSession::new(),
+                |source, stage, _session| {
+                    source
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|_| super::OperationFailureCode::SourceUnavailable)?;
+                    let mut prefix = source.take(endpoint as u64);
+                    let copied = std::io::copy(&mut prefix, stage)
+                        .map_err(|_| super::OperationFailureCode::WriteFailed)?;
+                    if copied != endpoint as u64 {
+                        return Err(super::OperationFailureCode::SourceChanged);
+                    }
+                    Ok(())
+                },
+                |checkpoint| {
+                    if checkpoint == target {
+                        reached_target = true;
+                        cancellation.cancel();
+                    }
+                },
+                &cancellation,
+            );
+
+            assert!(reached_target, "expected final hash checkpoint {target:?}");
+            assert_eq!(result.state(), crate::JobState::Cancelled);
+            assert_eq!(
+                result.failure().map(|failure| failure.code()),
+                Some(super::OperationFailureCode::Cancelled)
+            );
+            assert!(
+                !result
+                    .milestones()
+                    .contains(&crate::OperationMilestone::Published)
+            );
+            assert_eq!(
+                fs::read(&source_path).expect("read source after cancellation"),
+                image
+            );
+            assert!(!destination.exists());
+        }
+    }
+
+    #[test]
+    fn source_mutation_and_cancellation_reject_no_publication_success() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, _) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("unused-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        let mut changed = fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .expect("open source for mutation");
+        changed.seek(SeekFrom::End(-1)).expect("seek to final byte");
+        changed.write_all(&[0]).expect("mutate source evidence");
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+
+        let (image, _) = authenticated_xci(0);
+        fs::write(&source, image).expect("restore synthetic source");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("replan restored XCI");
+        let cancelled = CancellationHandle::new();
+        cancelled.cancel();
+        let result =
+            super::execute_operation_with_cancellation(plan, &OperationSession::new(), &cancelled);
+        assert_eq!(result.state(), crate::JobState::Cancelled);
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn replacement_at_the_source_path_rejects_already_trimmed_success() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, _) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let displaced = root.path().join("displaced.xci");
+        let destination = root.path().join("unused-output.xci");
+        let workspace = root.path().join("unused-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        fs::rename(&source, &displaced).expect("move planned source entry");
+        fs::write(&source, &image).expect("replace source with same-content file");
+
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn non_ff_suffix_and_mutated_publishing_source_are_rejected() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (valid_image, endpoint) = authenticated_xci(0x800);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        for suffix_index in [0, 0x400, 0x7ff] {
+            let mut image = valid_image.clone();
+            image[endpoint + suffix_index] = 0;
+            fs::write(&source, image).expect("write invalid suffix fixture");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("every non-ff discarded byte is invalid");
+            assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+            assert!(!destination.exists());
+        }
+
+        let (image, _) = authenticated_xci(0x800);
+        fs::write(&source, image).expect("write valid suffix fixture");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing XCI");
+        let mut changed = fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .expect("open source for mutation");
+        changed
+            .seek(SeekFrom::Start(0x300))
+            .expect("seek to source byte");
+        changed.write_all(&[0x5a]).expect("mutate source header");
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn strict_profile_rejects_unsupported_fields_endpoint_mismatches_and_root_digest() {
+        let mutations: &[(usize, u8)] = &[
+            (0x100, 0),
+            (0x108, 0),
+            (0x10e, 1),
+            (0x10f, 0x20),
+            (0x11c, 1),
+            (0x104, 1),
+        ];
+        for &(offset, value) in mutations {
+            let root = tempfile::tempdir().expect("create profile test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[offset] = value;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write invalid profile");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(
+                    &source,
+                    root.path().join("output.xci"),
+                    root.path().join("workspace"),
+                    "unused-key-path",
+                ),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("invalid profile must be rejected");
+            assert_eq!(
+                failure.code(),
+                super::OperationFailureCode::UnsupportedXciProfile
+            );
+        }
+
+        let root = tempfile::tempdir().expect("create root digest test root");
+        let (mut image, _) = authenticated_xci(0);
+        image[0x140] ^= 1;
+        resign_card_header(&mut image);
+        let source = root.path().join("source.xci");
+        fs::write(&source, image).expect("write wrong root digest");
+        let failure = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &source,
+                root.path().join("output.xci"),
+                root.path().join("workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .err()
+        .expect("wrong root digest must be rejected");
+        assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+
+        for endpoint_delta in [-1_i64, 1_i64] {
+            let root = tempfile::tempdir().expect("create endpoint test root");
+            let (mut image, _) = authenticated_xci(0);
+            if endpoint_delta > 0 {
+                image.extend(std::iter::repeat_n(0xff, 0x200));
+            }
+            let pages = u32::try_from(image.len() / 0x200).expect("page count fits u32");
+            let valid_end = if endpoint_delta < 0 {
+                pages - 2
+            } else {
+                pages - 1
+            };
+            image[0x118..0x11c].copy_from_slice(&valid_end.to_le_bytes());
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write endpoint mismatch");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(
+                    &source,
+                    root.path().join("output.xci"),
+                    root.path().join("workspace"),
+                    "unused-key-path",
+                ),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("endpoint mismatch must be rejected");
+            assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+        }
+    }
+
+    #[test]
+    fn strict_profile_accepts_declared_flags_and_rejects_unsupported_capacity() {
+        for flags in [0x01_u8, 0x02, 0x04, 0x08, 0x10, 0x1f] {
+            let root = tempfile::tempdir().expect("create allowed-flags test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[0x10f] = flags;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write supported flags profile");
+            assert!(
+                plan_xci_trim_with_key(
+                    XciTrimRequest::new(
+                        &source,
+                        root.path().join("unused-output"),
+                        root.path().join("unused-workspace"),
+                        "unused-key-path",
+                    ),
+                    CancellationHandle::new(),
+                    test_key(),
+                )
+                .is_ok()
+            );
+        }
+
+        for rom_size in [0xfa_u8, 0xf8, 0xf0, 0xe0, 0xe1, 0xe2] {
+            let root = tempfile::tempdir().expect("create supported-capacity test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[0x10d] = rom_size;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write supported capacity profile");
+            assert!(
+                plan_xci_trim_with_key(
+                    XciTrimRequest::new(
+                        &source,
+                        root.path().join("unused-output"),
+                        root.path().join("unused-workspace"),
+                        "unused-key-path",
+                    ),
+                    CancellationHandle::new(),
+                    test_key(),
+                )
+                .is_ok()
+            );
+        }
+
+        let (mut unsupported_size, _) = authenticated_xci(0);
+        unsupported_size[0x10d] = 0xff;
+        resign_card_header(&mut unsupported_size);
+        expect_trim_rejected(
+            unsupported_size,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+
+        let (mut capacity_overrun, _) = authenticated_xci(0);
+        let capacity_pages = crate::recognition::rom_size_pages(u64::from(capacity_overrun[0x10d]))
+            .expect("fixture declares a supported card size");
+        let overrun_page = u32::try_from(capacity_pages).expect("supported page count fits u32");
+        capacity_overrun[0x118..0x11c].copy_from_slice(&overrun_page.to_le_bytes());
+        resign_card_header(&mut capacity_overrun);
+        expect_trim_rejected(
+            capacity_overrun,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+
+        let (mut maximum_page, _) = authenticated_xci(0);
+        maximum_page[0x118..0x11c].copy_from_slice(&u32::MAX.to_le_bytes());
+        resign_card_header(&mut maximum_page);
+        expect_trim_rejected(
+            maximum_page,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+    }
+
+    #[test]
+    fn strict_profile_rejects_ncz_compressed_partition_members() {
+        expect_trim_rejected(
+            authenticated_compressed_xci(),
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+    }
+
+    #[test]
+    fn strict_profile_checks_declared_root_padding_and_nested_hfs_hashes() {
+        let (mut root_padding, _) = authenticated_xci(0);
+        let root = usize::try_from(u64::from_le_bytes(
+            root_padding[0x130..0x138]
+                .try_into()
+                .expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let declared_length = usize::try_from(u64::from_le_bytes(
+            root_padding[0x138..0x140]
+                .try_into()
+                .expect("root header length field"),
+        ))
+        .expect("synthetic root header fits usize");
+        root_padding[root + declared_length - 2] = 1;
+        resign_card_header(&mut root_padding);
+        expect_trim_rejected(root_padding, super::OperationFailureCode::InvalidXciImage);
+
+        let (mut overlapping_partitions, _) = authenticated_xci(0);
+        let (normal_record, _) = root_member(&overlapping_partitions, "normal");
+        overlapping_partitions[normal_record..normal_record + 8].fill(0);
+        refresh_root_digest_and_signature(&mut overlapping_partitions);
+        expect_trim_rejected(
+            overlapping_partitions,
+            super::OperationFailureCode::InvalidXciImage,
+        );
+
+        let (mut out_of_bounds_partition, _) = authenticated_xci(0);
+        let (update_record, _) = root_member(&out_of_bounds_partition, "update");
+        out_of_bounds_partition[update_record..update_record + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        refresh_root_digest_and_signature(&mut out_of_bounds_partition);
+        expect_trim_rejected(
+            out_of_bounds_partition,
+            super::OperationFailureCode::InvalidXciImage,
+        );
+
+        let (mut root_hash, _) = authenticated_xci(0);
+        let (update_record, _) = root_member(&root_hash, "update");
+        root_hash[update_record + 20..update_record + 24].fill(0);
+        refresh_root_digest_and_signature(&mut root_hash);
+        expect_trim_rejected(root_hash, super::OperationFailureCode::InvalidXciImage);
+
+        let (mut partition_hash, _) = authenticated_xci(0);
+        let (secure_record, secure_start) = root_member(&partition_hash, "secure");
+        let nested_record = secure_start + 16;
+        partition_hash[nested_record + 32] ^= 1;
+        let hashed_size = usize::try_from(u32::from_le_bytes(
+            partition_hash[secure_record + 20..secure_record + 24]
+                .try_into()
+                .expect("secure partition hash size"),
+        ))
+        .expect("partition hash size fits usize");
+        let secure_digest =
+            Sha256::digest(&partition_hash[secure_start..secure_start + hashed_size]);
+        partition_hash[secure_record + 32..secure_record + 64].copy_from_slice(&secure_digest);
+        refresh_root_digest_and_signature(&mut partition_hash);
+        expect_trim_rejected(partition_hash, super::OperationFailureCode::InvalidXciImage);
+    }
+
+    #[test]
+    fn staged_xci_trim_validation_rejects_a_changed_retained_prefix() {
+        let root = tempfile::tempdir().expect("create staged-output test root");
+        let (image, endpoint) = authenticated_xci(0x800);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan XCI trim");
+        let stage_path = root.path().join("mutated-stage.xci");
+        let mut staged_bytes = image[..endpoint].to_vec();
+        staged_bytes[0x300] ^= 1;
+        fs::write(&stage_path, staged_bytes).expect("write changed retained prefix");
+        let mut staged = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&stage_path)
+            .expect("open stage for validation");
+
+        assert_eq!(
+            super::validate_xci_trim_staged_output(
+                &mut staged,
+                plan.xci_trim.as_ref().expect("typed trim plan"),
+                &OperationSession::new(),
+            ),
+            Err(super::OperationFailureCode::ValidationFailed)
+        );
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn both_execution_entry_points_complete_the_noop_and_publishing_dispositions() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (already_image, _) = authenticated_xci(0);
+        let already_source = root.path().join("already.xci");
+        fs::write(&already_source, already_image).expect("write already-trimmed XCI");
+        let already_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &already_source,
+                &already_source,
+                &already_source,
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan no-op disposition");
+        let no_op = super::execute_operation_with_cancellation(
+            already_plan,
+            &OperationSession::new(),
+            &CancellationHandle::new(),
+        );
+        assert_eq!(no_op.outcome(), Some(OperationOutcome::AlreadyTrimmed));
+
+        let (trim_image, endpoint) = authenticated_xci(0x800);
+        let trim_source = root.path().join("trim.xci");
+        let destination = root.path().join("trimmed.xci");
+        let workspace = root.path().join("trim-workspace");
+        fs::create_dir(&workspace).expect("create trim workspace");
+        fs::write(&trim_source, &trim_image).expect("write source requiring trim");
+        let trim_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&trim_source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing disposition");
+        let cancellation = CancellationHandle::new();
+        let trimmed = super::execute_operation_with_cancellation(
+            trim_plan,
+            &OperationSession::new(),
+            &cancellation,
+        );
+        assert_eq!(trimmed.state(), crate::JobState::Succeeded);
+        assert_eq!(trimmed.outcome(), Some(OperationOutcome::Trimmed));
+        assert_eq!(
+            fs::read(destination).expect("read trimmed output"),
+            trim_image[..endpoint]
+        );
+    }
+
+    #[test]
+    fn execution_rejects_a_disposition_that_conflicts_with_publication_authority() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (already_image, _) = authenticated_xci(0);
+        let already_source = root.path().join("already.xci");
+        fs::write(&already_source, already_image).expect("write already-trimmed XCI");
+        let mut already_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &already_source,
+                root.path().join("unused-output"),
+                root.path().join("unused-workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan no-op disposition");
+        already_plan.xci_trim.as_mut().unwrap().disposition = XciTrimDisposition::Trimmed;
+        let no_op = super::execute_operation(already_plan, &OperationSession::new());
+        assert_eq!(
+            no_op.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::StalePlan)
+        );
+
+        let (trim_image, _) = authenticated_xci(0x800);
+        let trim_source = root.path().join("trim.xci");
+        let destination = root.path().join("trimmed.xci");
+        let workspace = root.path().join("trim-workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&trim_source, trim_image).expect("write source requiring trim");
+        let mut trim_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&trim_source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing disposition");
+        trim_plan.xci_trim.as_mut().unwrap().disposition = XciTrimDisposition::AlreadyTrimmed;
+        let cancelled = CancellationHandle::new();
+        let publishing = super::execute_operation_with_cancellation(
+            trim_plan,
+            &OperationSession::new(),
+            &cancelled,
+        );
+        assert_eq!(
+            publishing.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::StalePlan)
+        );
+        assert!(!destination.exists());
+    }
+}
+
 /// Describes one byte-preserving regular-file copy operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopyThroughRequest {
@@ -465,6 +1293,10 @@ pub enum OperationOutcome {
     Compressed,
     /// A standard NSZ artifact was reconstructed as a qualified NSP.
     Decompressed,
+    /// The authenticated valid-data prefix was published as a trimmed XCI.
+    Trimmed,
+    /// The source already ended at its authenticated valid-data endpoint.
+    AlreadyTrimmed,
 }
 
 /// Stable identity of the operation represented by an immutable plan.
@@ -492,6 +1324,8 @@ pub enum OperationKind {
     XczToXci,
     /// Reconstruction of one complete standalone Program manifest as a PFS0.
     Repack,
+    /// Removal of an authenticated all-0xFF XCI suffix.
+    XciTrim,
 }
 
 /// A stable category for planning, execution, and publication failures.
@@ -541,6 +1375,14 @@ pub enum OperationFailureCode {
     KeyFileChanged,
     /// Key material and encrypted section data failed an integrity check.
     KeyOrSectionIntegrityFailure,
+    /// The invocation's public XCI verification key could not be read.
+    XciVerificationKeyUnavailable,
+    /// The public XCI verification key is malformed or has unsupported parameters.
+    XciVerificationKeyMalformed,
+    /// The public key does not match the fixed production verification identity.
+    XciVerificationKeyIdentityMismatch,
+    /// The public verification key file changed while it was read.
+    XciVerificationKeyChanged,
     /// The inputs do not establish at least two distinct logical ProgramId groups.
     InsufficientContentEvidence,
     /// A bounded parser or operation metadata limit was exceeded.
@@ -632,6 +1474,10 @@ impl OperationFailureCode {
             Self::RequiredKeyMissing => "required_key_missing",
             Self::KeyFileChanged => "key_file_changed",
             Self::KeyOrSectionIntegrityFailure => "key_or_section_integrity_failure",
+            Self::XciVerificationKeyUnavailable => "xci_verification_key_unavailable",
+            Self::XciVerificationKeyMalformed => "xci_verification_key_malformed",
+            Self::XciVerificationKeyIdentityMismatch => "xci_verification_key_identity_mismatch",
+            Self::XciVerificationKeyChanged => "xci_verification_key_changed",
             Self::InsufficientContentEvidence => "insufficient_content_evidence",
             Self::ResourceLimitExceeded => "resource_limit_exceeded",
             Self::DestinationCollision => "destination_collision",
@@ -1508,7 +2354,8 @@ pub struct PlannedSource {
     path: PathBuf,
     identity: Sha256Digest,
     size: u64,
-    sha256: Sha256Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<Sha256Digest>,
 }
 
 impl PlannedSource {
@@ -1522,7 +2369,20 @@ impl PlannedSource {
             path,
             identity,
             size,
-            sha256,
+            sha256: Some(sha256),
+        }
+    }
+
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "XCI source planning is restricted to macOS.")
+    )]
+    fn new_private_image(path: PathBuf, identity: Sha256Digest, size: u64) -> Self {
+        Self {
+            path,
+            identity,
+            size,
+            sha256: None,
         }
     }
 
@@ -1541,9 +2401,18 @@ impl PlannedSource {
         self.size
     }
 
-    /// Returns the SHA-256 digest of the source bytes observed during planning.
+    /// Returns the source digest or an all-zero placeholder when privacy rules
+    /// redact private image evidence.
     pub const fn sha256(&self) -> Sha256Digest {
-        self.sha256
+        match self.sha256 {
+            Some(digest) => digest,
+            None => Sha256Digest::from_bytes([0; 32]),
+        }
+    }
+
+    /// Reports whether the source digest was omitted from this inspection view.
+    pub const fn sha256_is_redacted(&self) -> bool {
+        self.sha256.is_none()
     }
 }
 
@@ -1729,6 +2598,7 @@ pub enum PlannedEffect {
 
 /// A public, read-only view of the decisions captured by an operation plan.
 ///
+/// Publication details appear only when the plan can create output.
 /// This snapshot is serializable for inspection, but it cannot be deserialized
 /// into an executable plan. Execution accepts only the in-memory plan returned
 /// by an `Engine` planning method.
@@ -1751,6 +2621,19 @@ pub struct OperationPlanSnapshot {
     /// Verified identity of the package containing an extracted NSP Program.
     #[serde(skip_serializing_if = "Option::is_none")]
     extraction_container: Option<crate::extraction::ExtractionManifestContainer>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    publication: Option<OperationPublicationSnapshot>,
+    required_providers: Vec<String>,
+    required_keys: Vec<String>,
+    effects: Vec<PlannedEffect>,
+}
+
+/// The read-only publication details captured by a publishing plan.
+///
+/// The Engine keeps execution authority separately. This type contains no
+/// standalone-history selection or provenance data.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct OperationPublicationSnapshot {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     output_paths: Vec<PathBuf>,
     destination: PathBuf,
@@ -1760,9 +2643,6 @@ pub struct OperationPlanSnapshot {
     destination_lock_path: PathBuf,
     conflict_policy: ConflictPolicy,
     destination_baseline: DestinationBaseline,
-    required_providers: Vec<String>,
-    required_keys: Vec<String>,
-    effects: Vec<PlannedEffect>,
     planned_artifacts: Vec<PlannedArtifact>,
 }
 
@@ -1811,7 +2691,29 @@ impl OperationPlanSnapshot {
         self.extraction_manifest.as_ref()
     }
 
-    /// Returns the output package paths planned for the operation.
+    /// Returns publication details when the plan can create an output.
+    pub const fn publication(&self) -> Option<&OperationPublicationSnapshot> {
+        self.publication.as_ref()
+    }
+
+    /// Returns required managed providers; copy-through requires none.
+    pub fn required_providers(&self) -> &[String] {
+        &self.required_providers
+    }
+
+    /// Returns required key resources; copy-through requires none.
+    pub fn required_keys(&self) -> &[String] {
+        &self.required_keys
+    }
+
+    /// Returns the filesystem effects execution may perform.
+    pub fn effects(&self) -> &[PlannedEffect] {
+        &self.effects
+    }
+}
+
+impl OperationPublicationSnapshot {
+    /// Returns the output package paths planned for publication.
     pub fn output_paths(&self) -> &[PathBuf] {
         &self.output_paths
     }
@@ -1851,21 +2753,6 @@ impl OperationPlanSnapshot {
         &self.destination_baseline
     }
 
-    /// Returns required managed providers; copy-through requires none.
-    pub fn required_providers(&self) -> &[String] {
-        &self.required_providers
-    }
-
-    /// Returns required key resources; copy-through requires none.
-    pub fn required_keys(&self) -> &[String] {
-        &self.required_keys
-    }
-
-    /// Returns the filesystem effects execution may perform.
-    pub fn effects(&self) -> &[PlannedEffect] {
-        &self.effects
-    }
-
     /// Returns every staging, recovery, or workspace path execution may create.
     pub fn planned_artifacts(&self) -> &[PlannedArtifact] {
         &self.planned_artifacts
@@ -1882,24 +2769,7 @@ pub struct OperationPlan {
     source: ResolvedFile,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     source_baseline: FileEvidence,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    workspace: ResolvedDirectory,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    destination: ResolvedFile,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    destination_baseline: Option<FileEvidence>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    already_up_to_date: bool,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    skipped: bool,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    stage_directory_name: Option<OsString>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    stage_file_name: Option<OsString>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    backup_name: Option<OsString>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    published_recovery_name: Option<OsString>,
+    publication: Option<OperationPublicationAuthority>,
     #[cfg(target_os = "macos")]
     multi_content: Option<MultiContentPlan>,
     #[cfg(target_os = "macos")]
@@ -1914,12 +2784,288 @@ pub struct OperationPlan {
     extraction: Option<extraction::ExtractionOperationPlan>,
     #[cfg(target_os = "macos")]
     program_repack: Option<Arc<program_repack_operation::ProgramRepackOperationPlan>>,
+    xci_trim: Option<XciTrimPlan>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI trim dispositions are executed only by the macOS publisher."
+    )
+)]
+enum XciTrimDisposition {
+    Trimmed,
+    AlreadyTrimmed,
+}
+
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI trim plans are executed only by the macOS publisher."
+    )
+)]
+struct XciTrimPlan {
+    disposition: XciTrimDisposition,
+    endpoint: u64,
+    expected_prefix_sha256: Sha256Digest,
+    verification_key: crate::xci_trimming::XciVerificationKey,
+    #[cfg(target_os = "macos")]
+    source_lock: Option<SourceLockGuard>,
+}
+
+/// Private operands that authorize destination-side execution effects.
+///
+/// A plan without this value can complete through the shared Engine lifecycle
+/// but has no destination, workspace, staging, or recovery authority.
+pub(super) struct OperationPublicationAuthority {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    workspace: ResolvedDirectory,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    destination: ResolvedFile,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    destination_baseline: Option<FileEvidence>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    destination_lock_path: PathBuf,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    already_up_to_date: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    skipped: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    stage_directory_name: Option<OsString>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    stage_file_name: Option<OsString>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    backup_name: Option<OsString>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    published_recovery_name: Option<OsString>,
+}
+
+/// States whether an executable plan has authority to publish destination output.
+///
+/// This value carries planning authority into completion records without
+/// exposing the Engine's private filesystem operands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum PublicationApplicability {
+    Publishing,
+    NotApplicable,
 }
 
 impl OperationPlan {
     /// Returns the inspection-only view associated with this plan.
     pub const fn snapshot(&self) -> &OperationPlanSnapshot {
         &self.snapshot
+    }
+
+    pub const fn publication_applicability(&self) -> PublicationApplicability {
+        if self.publication.is_some() {
+            PublicationApplicability::Publishing
+        } else {
+            PublicationApplicability::NotApplicable
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn publication_authority(&self) -> &OperationPublicationAuthority {
+        self.publication
+            .as_ref()
+            .expect("publishing execution requires publication authority")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publication_snapshot(&self) -> &OperationPublicationSnapshot {
+        self.snapshot
+            .publication()
+            .expect("publishing plan has publication details")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn publication_snapshot_mut(&mut self) -> &mut OperationPublicationSnapshot {
+        self.snapshot
+            .publication
+            .as_mut()
+            .expect("publishing plan has publication details")
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn push_planned_publication_artifact(&mut self, artifact: PlannedArtifact) {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .push(artifact);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn try_reserve_planned_publication_artifacts(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .try_reserve(additional)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn planned_publication_artifacts_mut(&mut self) -> &mut [PlannedArtifact] {
+        &mut self.publication_snapshot_mut().planned_artifacts
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn extend_planned_publication_artifacts(
+        &mut self,
+        artifacts: impl IntoIterator<Item = PlannedArtifact>,
+    ) {
+        self.publication_snapshot_mut()
+            .planned_artifacts
+            .extend(artifacts);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_publication_output_paths(&mut self, paths: Vec<PathBuf>) {
+        self.publication_snapshot_mut().output_paths = paths;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod no_publication_plan_tests {
+    use super::*;
+    use std::fs;
+
+    fn no_publication_plan(root: &Path) -> (OperationPlan, PathBuf, PathBuf, PathBuf) {
+        let source = root.join("source.nsp");
+        let destination = root.join("destination.nsp");
+        let workspace = root.join("workspace");
+        fs::write(&source, b"private no-publication source").expect("write source fixture");
+
+        let source_route = resolve_file(&source, OperationFailureCode::SourceUnavailable)
+            .expect("resolve the source without resolving publication paths");
+        let source_directory = open_directory(&source_route.parent).expect("open source parent");
+        let mut source_file =
+            open_file_at(&source_directory, &source_route.name).expect("open source fixture");
+        let source_length = source_file.metadata().expect("read source metadata").len();
+        let source_baseline = inspect_file_with_length_and_fallible_checkpoint(
+            &mut source_file,
+            source_length,
+            || Ok(()),
+        )
+        .expect("capture source-only planning evidence");
+
+        let snapshot = OperationPlanSnapshot {
+            kind: "operation_plan",
+            operation_kind: OperationKind::CopyThrough,
+            nscb_version: env!("CARGO_PKG_VERSION"),
+            source: PlannedSource::new(
+                source_route.path.clone(),
+                source_baseline.identity.fingerprint(),
+                source_baseline.snapshot.len,
+                source_baseline.sha256,
+            ),
+            sources: Vec::new(),
+            qualification_key: None,
+            content_groups: Vec::new(),
+            extraction_manifest: None,
+            extraction_container: None,
+            publication: None,
+            required_providers: Vec::new(),
+            required_keys: Vec::new(),
+            effects: vec![PlannedEffect::ReadSource],
+        };
+        let plan = OperationPlan {
+            snapshot,
+            source: source_route,
+            source_baseline,
+            publication: None,
+            multi_content: None,
+            xci_to_nsp: None,
+            xci_to_xcz: None,
+            nsp_nsz: None,
+            xcz_to_xci: None,
+            extraction: None,
+            program_repack: None,
+            xci_trim: None,
+        };
+        (plan, source, destination, workspace)
+    }
+
+    #[test]
+    fn optional_engine_authority_completes_real_plan_without_publication() {
+        let root = tempfile::tempdir().expect("create fixture");
+        let (plan, source, destination, workspace) = no_publication_plan(root.path());
+        let snapshot = serde_json::to_value(plan.snapshot()).expect("serialize plan snapshot");
+        assert!(plan.publication.is_none());
+        assert!(plan.snapshot.publication().is_none());
+        assert_eq!(plan.snapshot.effects, vec![PlannedEffect::ReadSource]);
+        for field in [
+            "destination",
+            "destination_selection",
+            "workspace",
+            "workspace_selection",
+            "conflict_policy",
+            "conflict_policy_provenance",
+            "destination_lock_path",
+            "planned_artifacts",
+        ] {
+            assert!(
+                snapshot.get(field).is_none(),
+                "unexpected {field}: {snapshot}"
+            );
+        }
+
+        let session = OperationSession::new();
+        let result = crate::Engine::new().execute_operation(plan, &session);
+
+        assert_eq!(result.state(), JobState::Succeeded);
+        assert_eq!(result.outcome(), None);
+        assert!(result.artifacts().is_empty());
+        assert!(!session.is_busy());
+        assert_eq!(
+            fs::read(&source).expect("read source"),
+            b"private no-publication source"
+        );
+        assert!(
+            !destination.exists(),
+            "no-publication execution created a destination"
+        );
+        assert!(
+            !workspace.exists(),
+            "no-publication execution created a workspace"
+        );
+        let completion = session
+            .last_completion()
+            .expect("read completion")
+            .expect("successful completion retained");
+        assert_eq!(completion.result(), &result);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
+    }
+
+    #[test]
+    fn no_publication_cancellation_uses_the_shared_completion_lifecycle() {
+        let root = tempfile::tempdir().expect("create fixture");
+        let (plan, _source, destination, workspace) = no_publication_plan(root.path());
+        let session = OperationSession::new();
+        let cancellation = CancellationHandle::new();
+        cancellation.cancel();
+
+        let result = execute_operation_with_cancellation(plan, &session, &cancellation);
+
+        assert_eq!(result.state(), JobState::Cancelled);
+        assert_eq!(result.outcome(), None);
+        assert!(result.artifacts().is_empty());
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+        let completion = session
+            .last_completion()
+            .expect("read completion")
+            .expect("cancelled completion retained");
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
     }
 }
 
@@ -1976,7 +3122,11 @@ mod split_receipt_commit_admission_tests {
         let session = OperationSession::new();
         let cancellation = CancellationHandle::new();
         let _admission = session
-            .admit_with_cancellation(Some(&cancellation), None)
+            .admit_with_cancellation(
+                Some(&cancellation),
+                None,
+                super::PublicationApplicability::Publishing,
+            )
             .unwrap();
 
         assert!(session.begin_receipt_commit().unwrap());
@@ -1991,7 +3141,9 @@ mod split_receipt_commit_admission_tests {
     #[test]
     fn cancellation_before_receipt_commit_admission_is_accepted() {
         let session = OperationSession::new();
-        let _admission = session.admit_with_cancellation(None, None).unwrap();
+        let _admission = session
+            .admit_with_cancellation(None, None, super::PublicationApplicability::Publishing)
+            .unwrap();
         let cancellation = session.execution_cancellation_handle().unwrap();
         assert!(session.cancel());
         assert!(cancellation.is_cancelled());
@@ -2123,6 +3275,8 @@ pub struct OperationCompletion {
     sequence: u64,
     snapshot: OperationSessionSnapshot,
     result: OperationResult,
+    publication_applicability: PublicationApplicability,
+    operation_kind: OperationKind,
 }
 
 impl OperationCompletion {
@@ -2139,6 +3293,15 @@ impl OperationCompletion {
     /// Returns the complete authoritative filesystem operation result.
     pub const fn result(&self) -> &OperationResult {
         &self.result
+    }
+
+    pub const fn publication_applicability(&self) -> PublicationApplicability {
+        self.publication_applicability
+    }
+
+    /// Returns the operation identity assigned by the immutable Engine plan.
+    pub const fn operation_kind(&self) -> OperationKind {
+        self.operation_kind
     }
 }
 
@@ -2344,6 +3507,8 @@ enum ExecutionCheckpoint {
     )]
     NspNszSemanticVerification,
     FinalValidationHashChunk,
+    XciTrimFinalStagedHashChunk,
+    XciTrimFinalSourceHashChunk,
     AfterFinalDestinationValidation,
     AfterFinalSourceValidation,
     BeforeFinalization,
@@ -2453,13 +3618,29 @@ impl OperationSession {
 
     #[cfg(all(test, target_os = "macos"))]
     fn admit(&self) -> Result<AdmissionGuard, OperationFailureCode> {
-        self.admit_with_cancellation(None, None)
+        self.admit_with_cancellation(None, None, PublicationApplicability::Publishing)
     }
 
     pub(crate) fn admit_with_cancellation(
         &self,
         cancellation: Option<&CancellationHandle>,
         total_bytes: Option<u64>,
+        publication_applicability: PublicationApplicability,
+    ) -> Result<AdmissionGuard, OperationFailureCode> {
+        self.admit_for_operation(
+            cancellation,
+            total_bytes,
+            publication_applicability,
+            OperationKind::CopyThrough,
+        )
+    }
+
+    pub(crate) fn admit_for_operation(
+        &self,
+        cancellation: Option<&CancellationHandle>,
+        total_bytes: Option<u64>,
+        publication_applicability: PublicationApplicability,
+        operation_kind: OperationKind,
     ) -> Result<AdmissionGuard, OperationFailureCode> {
         let mut state = self
             .state
@@ -2496,6 +3677,8 @@ impl OperationSession {
         Ok(AdmissionGuard {
             state: Arc::clone(&self.state),
             generation,
+            publication_applicability,
+            operation_kind,
             active: true,
         })
     }
@@ -2695,6 +3878,8 @@ impl OperationSession {
 pub(crate) struct AdmissionGuard {
     state: Arc<Mutex<SessionState>>,
     generation: u64,
+    publication_applicability: PublicationApplicability,
+    operation_kind: OperationKind,
     active: bool,
 }
 
@@ -2763,6 +3948,8 @@ impl AdmissionGuard {
                 sequence: completed.sequence,
                 snapshot: completed.snapshot,
                 result: result.clone(),
+                publication_applicability: self.publication_applicability,
+                operation_kind: self.operation_kind,
             });
             state.event_sender = None;
             state.event_subscription = None;
@@ -3268,9 +4455,10 @@ fn plan_nsp_nsz_unix(
             .with_conflict_policy(request.conflict_policy);
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, known_output_length)?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -3281,10 +4469,15 @@ fn plan_nsp_nsz_unix(
         .map_err(|_| OperationError::new(OperationFailureCode::KeyFileChanged))?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let spool_names: &[&str] = match direction {
         crate::nsp_nsz::NspNszDirection::NspToNsz => {
             &["program-ncz.spool", "program-nca-verify.spool"]
@@ -3292,7 +4485,7 @@ fn plan_nsp_nsz_unix(
         crate::nsp_nsz::NspNszDirection::NszToNsp => &["program-nca.spool"],
     };
     for name in spool_names {
-        plan.snapshot.planned_artifacts.push(PlannedArtifact {
+        plan.push_planned_publication_artifact(PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
             path: stage_directory_path.join(name),
             expected_length: None,
@@ -3547,9 +4740,10 @@ fn plan_xci_to_xcz_unix(
     .with_conflict_policy(request.conflict_policy);
     let mut plan = plan_copy_through_unix_for_deferred_output(copy_request, None)?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -3557,11 +4751,16 @@ fn plan_xci_to_xcz_unix(
         return Err(OperationError::new(OperationFailureCode::UnsafePath));
     }
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
-    plan.snapshot.planned_artifacts.extend([
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
+    plan.extend_planned_publication_artifacts([
         PlannedArtifact {
             role: OperationArtifactRole::PrivateMemberSpool,
             path: stage_directory_path.join("program-ncz.spool"),
@@ -3815,9 +5014,10 @@ fn plan_xcz_to_xci_unix(
     let mut plan =
         plan_copy_through_unix_for_output(copy_request, Some((output.length, output.sha256)))?;
     if plan.source_baseline != source_baseline
-        || plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+        || plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -3838,15 +5038,17 @@ fn plan_xcz_to_xci_unix(
     let program_sha256 = program_fact.sha256;
     let program_size = program_fact.size;
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
     let spool_path = plan
+        .publication_authority()
         .workspace
         .path
         .join(stage_directory_name)
         .join("program-nca.spool");
-    plan.snapshot.planned_artifacts.push(PlannedArtifact {
+    plan.push_planned_publication_artifact(PlannedArtifact {
         role: OperationArtifactRole::PrivateMemberSpool,
         path: spool_path,
         expected_length: Some(package.program_nca_size),
@@ -3975,9 +5177,10 @@ fn plan_xci_to_nsp_unix(
     if plan.source_baseline != source_baseline {
         return Err(OperationError::new(OperationFailureCode::SourceChanged));
     }
-    if plan.destination.path == key_file.path
-        || plan.snapshot.destination_lock_path == key_file.path
+    if plan.publication_authority().destination.path == key_file.path
+        || plan.publication_authority().destination_lock_path == key_file.path
         || plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .is_some_and(|baseline| baseline.identity == key_baseline.identity)
@@ -4809,7 +6012,7 @@ fn snapshot_content_sources(source: &ContentSourceSet) -> Vec<PlannedSource> {
             path: file.path.clone(),
             identity: evidence.identity.fingerprint(),
             size: evidence.snapshot.len,
-            sha256: evidence.sha256,
+            sha256: Some(evidence.sha256),
         })
         .collect()
 }
@@ -5068,8 +6271,8 @@ fn ensure_multi_content_directory_baseline(
     };
     let observed = inspect_output_directory_at(
         destination_directory,
-        &plan.destination.name,
-        &plan.destination.path,
+        &plan.publication_authority().destination.name,
+        &plan.publication_authority().destination.path,
     )?;
     if &observed == expected {
         Ok(())
@@ -5430,32 +6633,37 @@ fn plan_multi_content_build_unix(
         content_groups: snapshot_content_groups(&source),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths: vec![destination.path.clone()],
-        destination: destination.path.clone(),
-        workspace: environment.workspace.path.clone(),
-        staging_strategy: environment.staging_strategy,
-        staging_parent_identity: environment.workspace_identity.fingerprint(),
-        destination_lock_path: environment.destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths: vec![destination.path.clone()],
+            destination: destination.path.clone(),
+            workspace: environment.workspace.path.clone(),
+            staging_strategy: environment.staging_strategy,
+            staging_parent_identity: environment.workspace_identity.fingerprint(),
+            destination_lock_path: environment.destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
     Ok(OperationPlan {
         snapshot,
         source: source.files[0].clone(),
         source_baseline: source.evidence[0].clone(),
-        workspace: environment.workspace,
-        destination,
-        destination_baseline,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name,
-        backup_name,
-        published_recovery_name,
+        publication: Some(OperationPublicationAuthority {
+            workspace: environment.workspace,
+            destination,
+            destination_baseline,
+            destination_lock_path: environment.destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name,
+            backup_name,
+            published_recovery_name,
+        }),
         multi_content: Some(MultiContentPlan::Build(source)),
         xci_to_nsp: None,
         xci_to_xcz: None,
@@ -5463,6 +6671,7 @@ fn plan_multi_content_build_unix(
         xcz_to_xci: None,
         extraction: None,
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -5661,32 +6870,37 @@ fn plan_multi_content_split_unix(
         content_groups: snapshot_content_groups(&source),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths,
-        destination: destination.path.clone(),
-        workspace: environment.workspace.path.clone(),
-        staging_strategy: environment.staging_strategy,
-        staging_parent_identity: environment.workspace_identity.fingerprint(),
-        destination_lock_path: environment.destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths,
+            destination: destination.path.clone(),
+            workspace: environment.workspace.path.clone(),
+            staging_strategy: environment.staging_strategy,
+            staging_parent_identity: environment.workspace_identity.fingerprint(),
+            destination_lock_path: environment.destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
     Ok(OperationPlan {
         snapshot,
         source: source.files[0].clone(),
         source_baseline: source.evidence[0].clone(),
-        workspace: environment.workspace,
-        destination,
-        destination_baseline: None,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name: None,
-        backup_name: None,
-        published_recovery_name: None,
+        publication: Some(OperationPublicationAuthority {
+            workspace: environment.workspace,
+            destination,
+            destination_baseline: None,
+            destination_lock_path: environment.destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name: None,
+            backup_name: None,
+            published_recovery_name: None,
+        }),
         multi_content: Some(MultiContentPlan::Split {
             source,
             destination_baseline,
@@ -5698,6 +6912,7 @@ fn plan_multi_content_split_unix(
         xcz_to_xci: None,
         extraction: None,
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -5720,6 +6935,260 @@ pub(crate) fn plan_copy_through(
     {
         plan_copy_through_unix(request)
     }
+}
+
+/// Plans a strict XCI trim. The no-op decision is complete before destination
+/// or workspace paths are resolved, so those required CLI operands remain
+/// inert when the authenticated source is already trimmed.
+pub(crate) fn plan_xci_trim(
+    request: crate::xci_trimming::XciTrimRequest,
+    cancellation: CancellationHandle,
+) -> Result<OperationPlan, OperationError> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (request, cancellation);
+        Err(OperationError::new(
+            OperationFailureCode::UnsupportedCapability,
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if cancellation.is_cancelled() {
+            return Err(OperationError::new(OperationFailureCode::Cancelled));
+        }
+        let key = crate::xci_trimming::load_fixed_verification_key(request.verification_key())
+            .map_err(OperationError::new)?;
+        plan_xci_trim_with_key(request, cancellation, key)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn plan_xci_trim_with_key(
+    request: crate::xci_trimming::XciTrimRequest,
+    cancellation: CancellationHandle,
+    verification_key: crate::xci_trimming::XciVerificationKey,
+) -> Result<OperationPlan, OperationError> {
+    check_planning_cancellation(Some(&cancellation)).map_err(OperationError::new)?;
+    let source = resolve_file(request.source(), OperationFailureCode::SourceUnavailable)?;
+    validate_file_route(&source, None).map_err(OperationError::new)?;
+    let source_directory = open_directory(&source.parent)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let source_file = open_file_at(&source_directory, &source.name)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let metadata = source_file
+        .metadata()
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    if !metadata.file_type().is_file() {
+        return Err(OperationError::new(OperationFailureCode::SourceUnavailable));
+    }
+    let length = metadata.len();
+    let identity = handle_identity(&source_file)
+        .ok_or_else(|| OperationError::new(OperationFailureCode::UnsupportedCapability))?;
+    let mut source_lock = SourceLockGuard { file: source_file };
+    acquire_xci_trim_planning_lock(
+        &mut source_lock,
+        &source_directory,
+        &source,
+        identity,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+
+    let source_baseline =
+        inspect_file_with_length_and_fallible_checkpoint(&mut source_lock.file, length, || {
+            check_planning_cancellation(Some(&cancellation))
+        })
+        .map_err(OperationError::new)?;
+    crate::xci_trimming::verify_card_signature(
+        &mut source_lock.file,
+        length,
+        &verification_key,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+    let endpoint =
+        crate::xci_trimming::validate_profile(&mut source_lock.file, length, &cancellation)
+            .map_err(OperationError::new)?;
+    if endpoint > length {
+        return Err(OperationError::new(OperationFailureCode::InvalidXciImage));
+    }
+    crate::xci_trimming::scan_discarded_suffix(
+        &mut source_lock.file,
+        endpoint,
+        length,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+    let expected_prefix_sha256 = if endpoint == length {
+        source_baseline.sha256
+    } else {
+        crate::xci_trimming::hash_prefix(&mut source_lock.file, endpoint, &cancellation)
+            .map_err(OperationError::new)?
+    };
+    verify_file_evidence_with_fallible_checkpoint(&mut source_lock.file, &source_baseline, || {
+        check_planning_cancellation(Some(&cancellation))
+    })
+    .map_err(OperationError::new)?;
+    validate_file_route(&source, None)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+    if path_identity(&source.path) != Some(source_baseline.identity) {
+        return Err(OperationError::new(OperationFailureCode::SourceChanged));
+    }
+
+    let disposition = if endpoint == length {
+        XciTrimDisposition::AlreadyTrimmed
+    } else {
+        XciTrimDisposition::Trimmed
+    };
+    let plan = match disposition {
+        XciTrimDisposition::AlreadyTrimmed => {
+            let snapshot = OperationPlanSnapshot {
+                kind: "operation_plan",
+                operation_kind: OperationKind::XciTrim,
+                nscb_version: env!("CARGO_PKG_VERSION"),
+                source: PlannedSource::new_private_image(
+                    source.path.clone(),
+                    source_baseline.identity.fingerprint(),
+                    source_baseline.snapshot.len,
+                ),
+                sources: Vec::new(),
+                qualification_key: None,
+                content_groups: Vec::new(),
+                extraction_manifest: None,
+                extraction_container: None,
+                publication: None,
+                required_providers: Vec::new(),
+                required_keys: Vec::new(),
+                effects: vec![PlannedEffect::ReadSource],
+            };
+            OperationPlan {
+                snapshot,
+                source,
+                source_baseline,
+                publication: None,
+                multi_content: None,
+                xci_to_nsp: None,
+                xci_to_xcz: None,
+                nsp_nsz: None,
+                xcz_to_xci: None,
+                extraction: None,
+                program_repack: None,
+                xci_trim: Some(XciTrimPlan {
+                    disposition,
+                    endpoint,
+                    expected_prefix_sha256,
+                    verification_key,
+                    source_lock: Some(source_lock),
+                }),
+            }
+        }
+        XciTrimDisposition::Trimmed => {
+            let mut copy_plan = plan_copy_through_unix_for_output_inner_with_cancellation(
+                CopyThroughRequest::new(
+                    request.source(),
+                    request.destination(),
+                    request.workspace(),
+                ),
+                None,
+                false,
+                None,
+                Some(&cancellation),
+            )
+            .map_err(|error| OperationError::new(error.code()))?;
+            if copy_plan.source_baseline != source_baseline {
+                return Err(OperationError::new(OperationFailureCode::SourceChanged));
+            }
+            let authority = copy_plan
+                .publication
+                .as_ref()
+                .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
+            if authority.destination_baseline.is_some()
+                || authority.already_up_to_date
+                || authority.skipped
+            {
+                return Err(OperationError::new(
+                    OperationFailureCode::DestinationConflict,
+                ));
+            }
+            copy_plan.snapshot.operation_kind = OperationKind::XciTrim;
+            copy_plan.snapshot.source = PlannedSource::new_private_image(
+                source.path.clone(),
+                source_baseline.identity.fingerprint(),
+                source_baseline.snapshot.len,
+            );
+            for artifact in &mut copy_plan
+                .snapshot
+                .publication
+                .as_mut()
+                .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?
+                .planned_artifacts
+            {
+                if matches!(
+                    artifact.role,
+                    OperationArtifactRole::StagedOutput
+                        | OperationArtifactRole::PublishedDestination
+                ) {
+                    artifact.expected_length = Some(endpoint);
+                    artifact.expected_sha256 = None;
+                }
+            }
+            verify_file_evidence_with_fallible_checkpoint(
+                &mut source_lock.file,
+                &source_baseline,
+                || check_planning_cancellation(Some(&cancellation)),
+            )
+            .map_err(OperationError::new)?;
+            copy_plan.xci_trim = Some(XciTrimPlan {
+                disposition,
+                endpoint,
+                expected_prefix_sha256,
+                verification_key,
+                source_lock: Some(source_lock),
+            });
+            copy_plan
+        }
+    };
+    if let Some(trim) = plan.xci_trim.as_ref()
+        && trim.disposition != disposition
+    {
+        return Err(OperationError::new(OperationFailureCode::StalePlan));
+    }
+    Ok(plan)
+}
+
+#[cfg(target_os = "macos")]
+fn acquire_xci_trim_planning_lock(
+    source_lock: &mut SourceLockGuard,
+    source_directory: &File,
+    source: &ResolvedFile,
+    expected_identity: FileIdentity,
+    cancellation: &CancellationHandle,
+) -> Result<(), OperationFailureCode> {
+    if handle_identity(&source_lock.file) != Some(expected_identity) {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+    loop {
+        check_planning_cancellation(Some(cancellation))?;
+        match fs2::FileExt::try_lock_shared(&source_lock.file) {
+            Ok(()) => break,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) if is_unsupported_capability_error(&error) => {
+                return Err(OperationFailureCode::UnsupportedCapability);
+            }
+            Err(_) => return Err(OperationFailureCode::SourceUnavailable),
+        }
+    }
+    let current = open_file_at(source_directory, &source.name)
+        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    if handle_identity(&current) != Some(expected_identity)
+        || path_identity(&source.path) != Some(expected_identity)
+    {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -5762,6 +7231,23 @@ fn plan_copy_through_unix_for_output_inner(
     expected_output: Option<(u64, Sha256Digest)>,
     deferred_output_evidence: bool,
     known_deferred_output_length: Option<u64>,
+) -> Result<OperationPlan, OperationError> {
+    plan_copy_through_unix_for_output_inner_with_cancellation(
+        request,
+        expected_output,
+        deferred_output_evidence,
+        known_deferred_output_length,
+        None,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn plan_copy_through_unix_for_output_inner_with_cancellation(
+    request: CopyThroughRequest,
+    expected_output: Option<(u64, Sha256Digest)>,
+    deferred_output_evidence: bool,
+    known_deferred_output_length: Option<u64>,
+    cancellation: Option<&CancellationHandle>,
 ) -> Result<OperationPlan, OperationError> {
     reject_split_input(&request.source)?;
     let source = resolve_file(&request.source, OperationFailureCode::SourceUnavailable)?;
@@ -5833,13 +7319,24 @@ fn plan_copy_through_unix_for_output_inner(
     }
     let mut source_file = open_file_at(&source_directory, &source.name)
         .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
-    let source_baseline = inspect_file(&mut source_file)
-        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let source_length = source_file
+        .metadata()
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?
+        .len();
+    let source_baseline =
+        inspect_file_with_length_and_fallible_checkpoint(&mut source_file, source_length, || {
+            check_planning_cancellation(cancellation)
+        })
+        .map_err(OperationError::new)?;
 
     let destination_baseline = if destination.creation_parent.is_some() {
         None
     } else {
-        match inspect_destination(&destination_directory, &destination.name) {
+        match inspect_destination_with_fallible_checkpoint(
+            &destination_directory,
+            &destination.name,
+            || check_planning_cancellation(cancellation),
+        ) {
             Ok(baseline) => baseline,
             Err(code) => return Err(OperationError::new(code)),
         }
@@ -5866,14 +7363,21 @@ fn plan_copy_through_unix_for_output_inner(
             } else {
                 let mut destination_file = open_file_at(&destination_directory, &destination.name)
                     .map_err(|_| OperationError::new(OperationFailureCode::DestinationChanged))?;
-                let identical = files_equal(
+                let identical = files_equal_with_checkpoint(
                     &mut source_file,
                     &mut destination_file,
                     source_baseline.snapshot.len,
+                    OperationFailureCode::SourceChanged,
+                    OperationFailureCode::DestinationChanged,
+                    || check_planning_cancellation(cancellation),
                 )
-                .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
-                verify_file_evidence(&mut source_file, &source_baseline)
-                    .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+                .map_err(OperationError::new)?;
+                verify_file_evidence_with_fallible_checkpoint(
+                    &mut source_file,
+                    &source_baseline,
+                    || check_planning_cancellation(cancellation),
+                )
+                .map_err(OperationError::new)?;
                 verify_destination_evidence(&mut destination_file, existing)
                     .map_err(OperationError::new)?;
                 identical
@@ -5888,8 +7392,10 @@ fn plan_copy_through_unix_for_output_inner(
     validate_file_route(&source, None).map_err(OperationError::new)?;
     validate_file_route(&destination, None).map_err(OperationError::new)?;
     validate_directory_route(&workspace, None).map_err(OperationError::new)?;
-    verify_file_evidence(&mut source_file, &source_baseline)
-        .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+    verify_file_evidence_with_fallible_checkpoint(&mut source_file, &source_baseline, || {
+        check_planning_cancellation(cancellation)
+    })
+    .map_err(OperationError::new)?;
 
     let lock_name = destination_lock_name(&destination.path);
     if lock_name == destination.name
@@ -6009,40 +7515,45 @@ fn plan_copy_through_unix_for_output_inner(
             path: source.path.clone(),
             identity: source_baseline.identity.fingerprint(),
             size: source_baseline.snapshot.len,
-            sha256: source_baseline.sha256,
+            sha256: Some(source_baseline.sha256),
         },
         sources: Vec::new(),
         qualification_key: None,
         content_groups: Vec::new(),
         extraction_manifest: None,
         extraction_container: None,
-        output_paths: Vec::new(),
-        destination: destination.path.clone(),
-        workspace: workspace.path.clone(),
-        staging_strategy,
-        staging_parent_identity: workspace_identity.fingerprint(),
-        destination_lock_path,
-        conflict_policy: request.conflict_policy,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths: Vec::new(),
+            destination: destination.path.clone(),
+            workspace: workspace.path.clone(),
+            staging_strategy,
+            staging_parent_identity: workspace_identity.fingerprint(),
+            destination_lock_path: destination_lock_path.clone(),
+            conflict_policy: request.conflict_policy,
+            destination_baseline: destination_state,
+            planned_artifacts,
+        }),
         required_providers: Vec::new(),
         required_keys: Vec::new(),
         effects,
-        planned_artifacts,
     };
 
     Ok(OperationPlan {
         snapshot,
         source,
         source_baseline,
-        workspace,
-        destination,
-        destination_baseline,
-        already_up_to_date,
-        skipped,
-        stage_directory_name,
-        stage_file_name,
-        backup_name,
-        published_recovery_name,
+        publication: Some(OperationPublicationAuthority {
+            workspace,
+            destination,
+            destination_baseline,
+            destination_lock_path,
+            already_up_to_date,
+            skipped,
+            stage_directory_name,
+            stage_file_name,
+            backup_name,
+            published_recovery_name,
+        }),
         #[cfg(target_os = "macos")]
         multi_content: None,
         #[cfg(target_os = "macos")]
@@ -6055,6 +7566,7 @@ fn plan_copy_through_unix_for_output_inner(
         extraction: None,
         #[cfg(target_os = "macos")]
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -6655,18 +8167,37 @@ fn inspect_destination(
 fn inspect_destination_with_checkpoint(
     directory: &File,
     name: &OsStr,
-    checkpoint: impl FnMut(),
+    mut checkpoint: impl FnMut(),
+) -> Result<Option<FileEvidence>, OperationFailureCode> {
+    inspect_destination_with_fallible_checkpoint(directory, name, || {
+        checkpoint();
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_destination_with_fallible_checkpoint(
+    directory: &File,
+    name: &OsStr,
+    checkpoint: impl FnMut() -> Result<(), OperationFailureCode>,
 ) -> Result<Option<FileEvidence>, OperationFailureCode> {
     match open_file_at(directory, name) {
-        Ok(mut file) => inspect_file_with_checkpoint(&mut file, checkpoint)
-            .map(Some)
-            .map_err(|code| match code {
-                OperationFailureCode::SourceChanged => OperationFailureCode::DestinationChanged,
-                OperationFailureCode::UnsupportedCapability => {
-                    OperationFailureCode::UnsupportedCapability
-                }
-                _ => OperationFailureCode::DestinationUnavailable,
-            }),
+        Ok(mut file) => {
+            let length = file
+                .metadata()
+                .map_err(|_| OperationFailureCode::DestinationUnavailable)?
+                .len();
+            inspect_file_with_length_and_fallible_checkpoint(&mut file, length, checkpoint)
+                .map(Some)
+                .map_err(|code| match code {
+                    OperationFailureCode::SourceChanged => OperationFailureCode::DestinationChanged,
+                    OperationFailureCode::UnsupportedCapability => {
+                        OperationFailureCode::UnsupportedCapability
+                    }
+                    OperationFailureCode::Cancelled => OperationFailureCode::Cancelled,
+                    _ => OperationFailureCode::DestinationUnavailable,
+                })
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             Err(OperationFailureCode::UnsafePath)
@@ -6675,6 +8206,17 @@ fn inspect_destination_with_checkpoint(
             Err(OperationFailureCode::UnsafePath)
         }
         Err(_) => Err(OperationFailureCode::DestinationUnavailable),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn check_planning_cancellation(
+    cancellation: Option<&CancellationHandle>,
+) -> Result<(), OperationFailureCode> {
+    if cancellation.is_some_and(CancellationHandle::is_cancelled) {
+        Err(OperationFailureCode::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -6844,6 +8386,46 @@ fn files_equal_with_checkpoint(
 }
 
 #[cfg(target_os = "macos")]
+fn files_prefix_equal_with_checkpoint(
+    source: &mut File,
+    staged: &mut File,
+    prefix_length: u64,
+    source_failure: OperationFailureCode,
+    staged_failure: OperationFailureCode,
+    mut checkpoint: impl FnMut() -> Result<(), OperationFailureCode>,
+) -> Result<bool, OperationFailureCode> {
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| source_failure)?;
+    staged
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| staged_failure)?;
+    let mut source_buffer = [0_u8; IO_BUFFER_SIZE];
+    let mut staged_buffer = [0_u8; IO_BUFFER_SIZE];
+    let mut remaining = prefix_length;
+    while remaining > 0 {
+        let chunk = remaining.min(IO_BUFFER_SIZE as u64) as usize;
+        source
+            .read_exact(&mut source_buffer[..chunk])
+            .map_err(|_| source_failure)?;
+        staged
+            .read_exact(&mut staged_buffer[..chunk])
+            .map_err(|_| staged_failure)?;
+        checkpoint()?;
+        if source_buffer[..chunk] != staged_buffer[..chunk] {
+            return Ok(false);
+        }
+        remaining -= chunk as u64;
+    }
+    let mut probe = [0_u8; 1];
+    match staged.read(&mut probe) {
+        Ok(0) => Ok(true),
+        Ok(_) => Ok(false),
+        Err(_) => Err(staged_failure),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn verify_file_evidence_with_checkpoint(
     file: &mut File,
     expected: &FileEvidence,
@@ -6880,6 +8462,57 @@ fn verify_file_evidence(
         Ok(())
     } else {
         Err(OperationFailureCode::SourceChanged)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn verify_file_evidence_for_execution(
+    plan: &OperationPlan,
+    file: &mut File,
+    expected: &FileEvidence,
+    session: Option<&OperationSession>,
+    failure: OperationFailureCode,
+    mut checkpoint: impl FnMut(),
+) -> Result<(), OperationFailureCode> {
+    if plan.xci_trim.is_some() {
+        verify_file_evidence_with_fallible_checkpoint(file, expected, || {
+            checkpoint();
+            session.map_or(Ok(()), check_cancelled)
+        })
+        .map_err(|error| {
+            if error == OperationFailureCode::Cancelled {
+                error
+            } else {
+                failure
+            }
+        })
+    } else {
+        verify_file_evidence_with_checkpoint(file, expected, checkpoint).map_err(|_| failure)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_file_for_execution(
+    plan: &OperationPlan,
+    file: &mut File,
+    session: &OperationSession,
+    failure: OperationFailureCode,
+    mut checkpoint: impl FnMut(),
+) -> Result<FileEvidence, OperationFailureCode> {
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        inspect_file_with_length_and_fallible_checkpoint(file, trim.endpoint, || {
+            checkpoint();
+            check_cancelled(session)
+        })
+        .map_err(|error| {
+            if error == OperationFailureCode::Cancelled {
+                error
+            } else {
+                failure
+            }
+        })
+    } else {
+        inspect_file_with_checkpoint(file, checkpoint).map_err(|_| failure)
     }
 }
 
@@ -7020,6 +8653,30 @@ pub(crate) fn execute_operation(
     plan: OperationPlan,
     session: &OperationSession,
 ) -> OperationResult {
+    if plan.xci_trim.is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return failed_result(
+            vec![OperationMilestone::Planned],
+            OperationFailureCode::UnsupportedCapability,
+            false,
+        );
+        #[cfg(target_os = "macos")]
+        if !xci_trim_plan_shape_is_valid(&plan) {
+            return failed_result(
+                vec![OperationMilestone::Planned],
+                OperationFailureCode::StalePlan,
+                false,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if plan.publication.is_none() {
+            return execute_xci_trim_no_publication_plan(plan, session, None);
+        }
+    }
+    if plan.publication.is_none() {
+        return execute_no_publication_plan(plan, session, None);
+    }
+
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (plan, session);
@@ -7032,7 +8689,12 @@ pub(crate) fn execute_operation(
 
     #[cfg(target_os = "macos")]
     {
-        let fallback_length = plan.source_baseline.snapshot.len;
+        let fallback_length = plan
+            .xci_trim
+            .as_ref()
+            .map(|trim| trim.endpoint)
+            .unwrap_or(plan.source_baseline.snapshot.len);
+        let trim_endpoint = plan.xci_trim.as_ref().map(|trim| trim.endpoint);
         let build_members = match &plan.multi_content {
             Some(MultiContentPlan::Build(source)) => Some(source.members.clone()),
             _ => None,
@@ -7040,6 +8702,8 @@ pub(crate) fn execute_operation(
         execute_with_producer(plan, session, move |source, stage, session| {
             if let Some(members) = &build_members {
                 write_multi_content_package(members, stage, session)
+            } else if let Some(endpoint) = trim_endpoint {
+                copy_source_prefix_to_stage(source, stage, endpoint, session)
             } else {
                 copy_source_to_stage_with_length(source, stage, fallback_length, session)
             }
@@ -7057,6 +8721,30 @@ pub(crate) fn execute_operation_with_cancellation(
     session: &OperationSession,
     cancellation: &CancellationHandle,
 ) -> OperationResult {
+    if plan.xci_trim.is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return failed_result(
+            vec![OperationMilestone::Planned],
+            OperationFailureCode::UnsupportedCapability,
+            false,
+        );
+        #[cfg(target_os = "macos")]
+        if !xci_trim_plan_shape_is_valid(&plan) {
+            return failed_result(
+                vec![OperationMilestone::Planned],
+                OperationFailureCode::StalePlan,
+                false,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if plan.publication.is_none() {
+            return execute_xci_trim_no_publication_plan(plan, session, Some(cancellation));
+        }
+    }
+    if plan.publication.is_none() {
+        return execute_no_publication_plan(plan, session, Some(cancellation));
+    }
+
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (plan, session, cancellation);
@@ -7068,7 +8756,12 @@ pub(crate) fn execute_operation_with_cancellation(
     }
     #[cfg(target_os = "macos")]
     {
-        let fallback_length = plan.source_baseline.snapshot.len;
+        let fallback_length = plan
+            .xci_trim
+            .as_ref()
+            .map(|trim| trim.endpoint)
+            .unwrap_or(plan.source_baseline.snapshot.len);
+        let trim_endpoint = plan.xci_trim.as_ref().map(|trim| trim.endpoint);
         let build_members = match &plan.multi_content {
             Some(MultiContentPlan::Build(source)) => Some(source.members.clone()),
             _ => None,
@@ -7079,6 +8772,8 @@ pub(crate) fn execute_operation_with_cancellation(
             move |source, stage, session| {
                 if let Some(members) = &build_members {
                     write_multi_content_package(members, stage, session)
+                } else if let Some(endpoint) = trim_endpoint {
+                    copy_source_prefix_to_stage(source, stage, endpoint, session)
                 } else {
                     copy_source_to_stage_with_length(source, stage, fallback_length, session)
                 }
@@ -7086,6 +8781,226 @@ pub(crate) fn execute_operation_with_cancellation(
             Some(cancellation),
         )
     }
+}
+
+fn execute_no_publication_plan(
+    plan: OperationPlan,
+    session: &OperationSession,
+    cancellation: Option<&CancellationHandle>,
+) -> OperationResult {
+    let mut milestones = vec![OperationMilestone::Planned];
+    if plan.publication_applicability() != PublicationApplicability::NotApplicable
+        || plan.snapshot.publication().is_some()
+    {
+        return failed_result(milestones, OperationFailureCode::StalePlan, false);
+    }
+
+    let mut admission = match session.admit_with_cancellation(
+        cancellation,
+        None,
+        PublicationApplicability::NotApplicable,
+    ) {
+        Ok(admission) => admission,
+        Err(code) => return failed_result(milestones, code, false),
+    };
+    milestones.push(OperationMilestone::Executing);
+    session.record_milestone(OperationMilestone::Executing);
+
+    let result = match session.begin_completion() {
+        Ok(true) => OperationResult {
+            state: JobState::Succeeded,
+            outcome: None,
+            failure: None,
+            cleanup_warning: None,
+            milestones,
+            cleanup_artifact_retained: false,
+            retained_storage_unknown: false,
+            retained_storage_bytes: None,
+            artifacts: Vec::new(),
+            split_output: None,
+            split_receipt_commit: None,
+            split_publication_state: None,
+            split_receipt_attribution: None,
+            split_archive_attribute_status: None,
+        }
+        .with_retained_storage_summary(),
+        Ok(false) => failed_result(milestones, OperationFailureCode::Cancelled, false),
+        Err(code) => failed_result(milestones, code, false),
+    };
+    admission.finish(&result);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn xci_trim_plan_shape_is_valid(plan: &OperationPlan) -> bool {
+    let Some(trim) = plan.xci_trim.as_ref() else {
+        return true;
+    };
+    let should_publish = trim.disposition == XciTrimDisposition::Trimmed;
+    plan.snapshot.operation_kind() == OperationKind::XciTrim
+        && plan.publication.is_some() == should_publish
+        && plan.snapshot.publication().is_some() == should_publish
+}
+
+#[cfg(target_os = "macos")]
+fn execute_xci_trim_no_publication_plan(
+    mut plan: OperationPlan,
+    session: &OperationSession,
+    cancellation: Option<&CancellationHandle>,
+) -> OperationResult {
+    let milestones = vec![OperationMilestone::Planned];
+    let valid_shape = plan.publication.is_none()
+        && plan.snapshot.publication().is_none()
+        && plan.snapshot.operation_kind() == OperationKind::XciTrim
+        && plan
+            .xci_trim
+            .as_ref()
+            .is_some_and(|trim| trim.disposition == XciTrimDisposition::AlreadyTrimmed);
+    if !valid_shape {
+        return failed_result(milestones, OperationFailureCode::StalePlan, false);
+    }
+    let mut admission = match session.admit_for_operation(
+        cancellation,
+        Some(plan.source_baseline.snapshot.len),
+        PublicationApplicability::NotApplicable,
+        OperationKind::XciTrim,
+    ) {
+        Ok(admission) => admission,
+        Err(code) => return failed_result(milestones, code, false),
+    };
+    let mut milestones = vec![OperationMilestone::Planned, OperationMilestone::Executing];
+    session.record_milestone(OperationMilestone::Executing);
+
+    let validation = (|| {
+        check_cancelled_with_handle(session, cancellation)?;
+        let trim = plan
+            .xci_trim
+            .as_mut()
+            .ok_or(OperationFailureCode::StalePlan)?;
+        let source_lock = trim
+            .source_lock
+            .as_mut()
+            .ok_or(OperationFailureCode::SourceChanged)?;
+        validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::SourceChanged)?;
+        let source_directory = open_directory(&plan.source.parent)
+            .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+        verify_directory_identity(&source_directory, plan.source.parent_identity)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        let current_path = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&current_path) != Some(plan.source_baseline.identity)
+            || handle_identity(&source_lock.file) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence_with_fallible_checkpoint(
+            &mut source_lock.file,
+            &plan.source_baseline,
+            || check_cancelled_with_handle(session, cancellation),
+        )?;
+        crate::xci_trimming::verify_card_signature(
+            &mut source_lock.file,
+            plan.source_baseline.snapshot.len,
+            &trim.verification_key,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        let observed_endpoint = crate::xci_trimming::validate_profile(
+            &mut source_lock.file,
+            plan.source_baseline.snapshot.len,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        if observed_endpoint != trim.endpoint
+            || observed_endpoint != plan.source_baseline.snapshot.len
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        crate::xci_trimming::scan_discarded_suffix(
+            &mut source_lock.file,
+            observed_endpoint,
+            plan.source_baseline.snapshot.len,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        let observed_prefix = crate::xci_trimming::hash_prefix(
+            &mut source_lock.file,
+            observed_endpoint,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        if observed_prefix != trim.expected_prefix_sha256 {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence_with_fallible_checkpoint(
+            &mut source_lock.file,
+            &plan.source_baseline,
+            || check_cancelled_with_handle(session, cancellation),
+        )?;
+        let final_path = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&final_path) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        check_cancelled_with_handle(session, cancellation)?;
+        if !session
+            .begin_completion()
+            .map_err(|_| OperationFailureCode::SessionUnavailable)?
+        {
+            return Err(OperationFailureCode::Cancelled);
+        }
+        Ok(())
+    })();
+
+    let result = match validation {
+        Ok(()) => {
+            milestones.push(OperationMilestone::Validated);
+            session.record_milestone(OperationMilestone::Validated);
+            OperationResult {
+                state: JobState::Succeeded,
+                outcome: Some(OperationOutcome::AlreadyTrimmed),
+                failure: None,
+                cleanup_warning: None,
+                milestones,
+                cleanup_artifact_retained: false,
+                retained_storage_unknown: false,
+                retained_storage_bytes: None,
+                artifacts: Vec::new(),
+                split_output: None,
+                split_receipt_commit: None,
+                split_publication_state: None,
+                split_receipt_attribution: None,
+                split_archive_attribute_status: None,
+            }
+            .with_retained_storage_summary()
+        }
+        Err(code) => failed_result(milestones, code, false),
+    };
+    admission.finish(&result);
+    drop(plan.xci_trim.take());
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn execution_cancellation(
+    session: &OperationSession,
+    supplied: Option<&CancellationHandle>,
+) -> Result<CancellationHandle, OperationFailureCode> {
+    if let Some(supplied) = supplied {
+        Ok(supplied.clone())
+    } else {
+        session.execution_cancellation_handle()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn check_cancelled_with_handle(
+    session: &OperationSession,
+    supplied: Option<&CancellationHandle>,
+) -> Result<(), OperationFailureCode> {
+    if supplied.is_some_and(CancellationHandle::is_cancelled) {
+        return Err(OperationFailureCode::Cancelled);
+    }
+    check_cancelled(session)
 }
 
 #[cfg(target_os = "macos")]
@@ -7160,7 +9075,7 @@ where
 
 #[cfg(target_os = "macos")]
 fn execute_with_producer_and_checkpoint_with_cancellation<P, H>(
-    plan: OperationPlan,
+    mut plan: OperationPlan,
     session: &OperationSession,
     producer: P,
     mut checkpoint: H,
@@ -7188,8 +9103,14 @@ where
                         })
                 })
         })
+        .or_else(|| plan.xci_trim.as_ref().map(|trim| trim.endpoint))
         .unwrap_or(plan.source_baseline.snapshot.len);
-    let admission = session.admit_with_cancellation(cancellation, Some(total_bytes));
+    let admission = session.admit_for_operation(
+        cancellation,
+        Some(total_bytes),
+        plan.publication_applicability(),
+        plan.snapshot.operation_kind(),
+    );
     let mut admission = match admission {
         Ok(admission) => admission,
         Err(code) => return failed_result(milestones, code, false),
@@ -7201,13 +9122,17 @@ where
     let mut cleanup_artifact_retained = false;
     let mut additional_source_locks = Vec::new();
     let mut destination_parent_identity = plan
+        .publication_authority()
         .destination
         .creation_parent
         .is_none()
-        .then_some(plan.destination.parent_identity);
+        .then_some(plan.publication_authority().destination.parent_identity);
     // This guard outlives `execute_unix` so the cooperative source lock covers
     // every source-derived result postcondition and the final result assembly.
-    let mut source_lock = None;
+    let mut source_lock = plan
+        .xci_trim
+        .as_mut()
+        .and_then(|trim| trim.source_lock.take());
     let mut execution = {
         let mut outputs = ExecutionOutputs {
             milestones: &mut milestones,
@@ -7288,7 +9213,7 @@ where
         _ => {}
     }
 
-    let result = match execution {
+    let mut result = match execution {
         Ok(outcome) => {
             if cleanup_artifact_retained {
                 milestones.push(OperationMilestone::CleanupIncomplete);
@@ -7342,6 +9267,12 @@ where
         }
     }
     .with_retained_storage_summary();
+    if plan.snapshot.operation_kind() == OperationKind::XciTrim {
+        for artifact in &mut result.artifacts {
+            artifact.sha256 = None;
+            artifact.recorded_sha256 = None;
+        }
+    }
     admission.finish(&result);
     drop(source_lock);
     drop(additional_source_locks);
@@ -7413,8 +9344,10 @@ fn check_storage_capacity(
     workspace_directory: &File,
     plan: &OperationPlan,
 ) -> Result<(), OperationFailureCode> {
-    let backup_length = if plan.snapshot.conflict_policy == ConflictPolicy::Replace {
-        plan.destination_baseline
+    let backup_length = if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace
+    {
+        plan.publication_authority()
+            .destination_baseline
             .as_ref()
             .map(|baseline| baseline.snapshot.len)
     } else {
@@ -7517,7 +9450,9 @@ fn xcz_to_xci(plan: &OperationPlan) -> Option<&XczToXciPlan> {
 
 #[cfg(target_os = "macos")]
 fn planned_staged_output(plan: &OperationPlan) -> (u64, Sha256Digest) {
-    if let Some(repack) = plan.program_repack.as_ref() {
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        (trim.endpoint, trim.expected_prefix_sha256)
+    } else if let Some(repack) = plan.program_repack.as_ref() {
         (repack.output_length, repack.output_sha256)
     } else if let Some(conversion) = xci_to_nsp(plan) {
         (conversion.output_length, conversion.output_sha256)
@@ -7531,6 +9466,36 @@ fn planned_staged_output(plan: &OperationPlan) -> (u64, Sha256Digest) {
                 plan.source_baseline.sha256,
             ))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn validate_xci_trim_staged_output(
+    staged: &mut File,
+    trim: &XciTrimPlan,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    let cancellation = session.execution_cancellation_handle()?;
+    let metadata = staged
+        .metadata()
+        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    if !metadata.file_type().is_file() || metadata.len() != trim.endpoint {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    crate::xci_trimming::verify_card_signature(
+        staged,
+        trim.endpoint,
+        &trim.verification_key,
+        &cancellation,
+    )?;
+    let endpoint = crate::xci_trimming::validate_profile(staged, trim.endpoint, &cancellation)?;
+    if endpoint != trim.endpoint {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    let observed_prefix = crate::xci_trimming::hash_prefix(staged, trim.endpoint, &cancellation)?;
+    if observed_prefix != trim.expected_prefix_sha256 {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -8919,11 +10884,17 @@ mod nsp_nsz_publication_tests {
             let plan = conversion_plan(decompress, source, &destination, &key_file, &workspace);
             let stage_path = workspace
                 .join(
-                    plan.stage_directory_name
+                    plan.publication_authority()
+                        .stage_directory_name
                         .as_ref()
                         .expect("planned stage directory"),
                 )
-                .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+                .join(
+                    plan.publication_authority()
+                        .stage_file_name
+                        .as_ref()
+                        .expect("planned stage file"),
+                );
             let session = OperationSession::new();
             let mut corrupted = false;
             let result = execute_with_producer_and_checkpoint(
@@ -9039,6 +11010,7 @@ fn validate_nsp_nsz_output(
     let artifacts = &mut *stage.artifacts;
     let cleanup_artifact_retained = &mut *stage.cleanup_artifact_retained;
     let stage_file_name = plan
+        .publication_authority()
         .stage_file_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
@@ -9363,30 +11335,42 @@ where
     let destination_parent_identity = &mut *outputs.destination_parent_identity;
     check_cancelled(session)?;
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
 
     let source_directory =
         open_directory(&plan.source.parent).map_err(|_| OperationFailureCode::SourceUnavailable)?;
-    let destination_anchor_directory = open_directory(plan.destination.anchor())
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let destination_anchor_directory =
+        open_directory(plan.publication_authority().destination.anchor())
+            .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     let workspace_anchor = plan
+        .publication_authority()
         .workspace
         .identity
-        .map(|_| plan.workspace.path.as_path())
-        .or(plan.workspace.creation_parent.as_deref())
+        .map(|_| plan.publication_authority().workspace.path.as_path())
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent
+            .as_deref())
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     let mut workspace_directory =
         open_directory(workspace_anchor).map_err(|_| OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&source_directory, plan.source.parent_identity)?;
     verify_directory_identity(
         &destination_anchor_directory,
-        plan.destination.parent_identity,
+        plan.publication_authority().destination.parent_identity,
     )?;
     let workspace_anchor_identity = plan
+        .publication_authority()
         .workspace
         .identity
-        .or(plan.workspace.creation_parent_identity)
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent_identity)
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&workspace_directory, workspace_anchor_identity)?;
     if !qualified_local_apfs_volume(&destination_anchor_directory)
@@ -9398,21 +11382,45 @@ where
         return Err(OperationFailureCode::UnsupportedCapability);
     }
     require_directory_writable(&workspace_directory)?;
-    let mut workspace_runtime_identity = plan.workspace.identity;
-    let replacing_existing_destination = plan.destination_baseline.is_some()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Replace;
-    let mut source_file = open_file_at(&source_directory, &plan.source.name)
-        .map_err(|_| OperationFailureCode::SourceUnavailable)?;
-    verify_file_evidence(&mut source_file, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
-    let source_guard = source_lock.insert(SourceLockGuard { file: source_file });
-    acquire_source_lock(
-        &source_guard.file,
-        &source_directory,
-        plan,
-        session,
-        checkpoint,
-    )?;
+    let mut workspace_runtime_identity = plan.publication_authority().workspace.identity;
+    let replacing_existing_destination =
+        plan.publication_authority().destination_baseline.is_some()
+            && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
+    let source_guard = if let Some(guard) = source_lock.as_mut() {
+        if handle_identity(&guard.file) != Some(plan.source_baseline.identity) {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence_for_execution(
+            plan,
+            &mut guard.file,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
+        let current = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&current) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        guard
+    } else {
+        let mut source_file = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut source_file,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
+        let guard = source_lock.insert(SourceLockGuard { file: source_file });
+        acquire_source_lock(&guard.file, &source_directory, plan, session, checkpoint)?;
+        guard
+    };
     if let Some(MultiContentPlan::Build(source_set)) = plan.multi_content.as_ref() {
         for (resolved, evidence) in source_set.files.iter().zip(&source_set.evidence).skip(1) {
             additional_source_locks.push(acquire_content_source_lock(
@@ -9421,14 +11429,26 @@ where
         }
     }
     let source_file = &mut source_guard.file;
-    verify_file_evidence(source_file, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    verify_file_evidence_for_execution(
+        plan,
+        source_file,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )?;
     verify_conversion_key_identity(plan)?;
     let mut destination_directory = destination_anchor_directory;
-    if plan.destination.creation_parent.is_some() {
-        validate_file_route(&plan.destination, None)
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_some()
+    {
+        validate_file_route(&plan.publication_authority().destination, None)
             .map_err(|_| OperationFailureCode::StalePlan)?;
         let parent_name = plan
+            .publication_authority()
             .destination
             .parent
             .file_name()
@@ -9457,19 +11477,23 @@ where
     }
     let destination_parent_identity =
         destination_parent_identity.ok_or(OperationFailureCode::DestinationUnavailable)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Fail
-        && plan.destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
+        && plan.publication_authority().destination_baseline.is_some()
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
-    if plan.skipped && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none() {
-        verify_source_entry(plan, &source_directory)?;
+    if plan.publication_authority().skipped && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none()
+    {
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         verify_conversion_key_identity(plan)?;
         validate_plan_routes(
             plan,
@@ -9479,13 +11503,14 @@ where
         return Ok(OperationOutcome::Skipped);
     }
     let lock_name = plan
-        .snapshot
+        .publication_authority()
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
         .to_os_string();
-    if lock_name == plan.destination.name
-        || (plan.source.parent == plan.destination.parent && lock_name == plan.source.name)
+    if lock_name == plan.publication_authority().destination.name
+        || (plan.source.parent == plan.publication_authority().destination.parent
+            && lock_name == plan.source.name)
     {
         return Err(OperationFailureCode::UnsafePath);
     }
@@ -9493,9 +11518,9 @@ where
     let destination_lock = acquire_destination_lock(
         &destination_directory,
         &lock_name,
-        &plan.destination.parent,
+        &plan.publication_authority().destination.parent,
         &plan.source_baseline,
-        plan.destination_baseline.as_ref(),
+        plan.publication_authority().destination_baseline.as_ref(),
         session,
         checkpoint,
     )?;
@@ -9510,34 +11535,38 @@ where
         workspace_runtime_identity,
         Some(destination_parent_identity),
     )?;
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     verify_conversion_key_identity(plan)?;
     if nsp_nsz(plan).is_none()
         && xci_to_xcz(plan).is_none()
-        && plan.snapshot.conflict_policy == ConflictPolicy::Fail
-        && plan.destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
+        && plan.publication_authority().destination_baseline.is_some()
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
 
-    if plan.already_up_to_date
+    if plan.publication_authority().already_up_to_date
         && nsp_nsz(plan).is_none()
         && (multi_content_build_output(plan).is_some()
             || xci_to_nsp(plan).is_some()
             || xcz_to_xci(plan).is_some()
             || plan.program_repack.is_some())
     {
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         validate_plan_routes(
             plan,
             workspace_runtime_identity,
             Some(destination_parent_identity),
         )?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         let expected_destination = plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
@@ -9549,11 +11578,16 @@ where
             return Err(OperationFailureCode::DestinationChanged);
         }
         if xci_to_nsp(plan).is_some() {
-            validate_xci_to_nsp_package(&plan.destination.path, plan, session, checkpoint)?;
-            verify_source_entry(plan, &source_directory)?;
+            validate_xci_to_nsp_package(
+                &plan.publication_authority().destination.path,
+                plan,
+                session,
+                checkpoint,
+            )?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
         }
@@ -9561,15 +11595,15 @@ where
             validate_xcz_to_xci_package(
                 source_file,
                 &mut current_destination,
-                &plan.destination.path,
+                &plan.publication_authority().destination.path,
                 plan,
                 session,
                 checkpoint,
             )?;
-            verify_source_entry(plan, &source_directory)?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
         }
@@ -9579,10 +11613,10 @@ where
                 repack,
                 session,
             )?;
-            verify_source_entry(plan, &source_directory)?;
+            verify_source_entry_for_execution(plan, &source_directory, session)?;
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
         }
@@ -9600,7 +11634,10 @@ where
         return Ok(OperationOutcome::AlreadyUpToDate);
     }
 
-    if plan.already_up_to_date && nsp_nsz(plan).is_none() && xci_to_xcz(plan).is_none() {
+    if plan.publication_authority().already_up_to_date
+        && nsp_nsz(plan).is_none()
+        && xci_to_xcz(plan).is_none()
+    {
         validate_plan_routes(
             plan,
             workspace_runtime_identity,
@@ -9608,11 +11645,21 @@ where
         )?;
         let mut current_source = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
-        verify_file_evidence(&mut current_source, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut current_source,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         let expected_destination = plan
+            .publication_authority()
             .destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
@@ -9636,11 +11683,17 @@ where
         check_cancelled(session)?;
         let mut final_source = open_file_at(&source_directory, &plan.source.name)
             .map_err(|_| OperationFailureCode::SourceChanged)?;
-        verify_file_evidence(&mut final_source, &plan.source_baseline)
-            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut final_source,
+            &plan.source_baseline,
+            Some(session),
+            OperationFailureCode::SourceChanged,
+            || {},
+        )?;
         verify_destination_entry(
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
             expected_destination,
         )?;
         checkpoint(ExecutionCheckpoint::BeforeCompletion);
@@ -9669,6 +11722,7 @@ where
 
     if workspace_runtime_identity.is_none() {
         let workspace_name = plan
+            .publication_authority()
             .workspace
             .path
             .file_name()
@@ -9698,7 +11752,7 @@ where
             parent_identity,
             directory: parent_handle,
             name: workspace_name.to_os_string(),
-            path: plan.workspace.path.clone(),
+            path: plan.publication_authority().workspace.path.clone(),
             identity: created_identity,
             kind: OwnedArtifactKind::Directory,
             role: OperationArtifactRole::WorkspaceDirectory,
@@ -9713,21 +11767,30 @@ where
             created_directory.ok_or(OperationFailureCode::UnsupportedCapability)?;
         workspace_runtime_identity =
             Some(created_identity.ok_or(OperationFailureCode::UnsupportedCapability)?);
-        validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
+        validate_directory_route(
+            &plan.publication_authority().workspace,
+            workspace_runtime_identity,
+        )?;
     }
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let stage_file_name = plan
+        .publication_authority()
         .stage_file_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let (stage_directory, stage_directory_identity) = create_private_stage_directory(
         &workspace_directory,
-        &plan.workspace.path,
+        &plan.publication_authority().workspace.path,
         stage_directory_name,
         artifacts,
         cleanup_artifact_retained,
@@ -9838,7 +11901,16 @@ where
     } else {
         producer(source_file, &mut stage_file, session)
     };
-    let stage_after_production = inspect_file(&mut stage_file);
+    let stage_after_production = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    );
+    if matches!(stage_after_production, Err(OperationFailureCode::Cancelled)) {
+        return Err(OperationFailureCode::Cancelled);
+    }
     match &stage_after_production {
         Ok(observed) => update_artifact_evidence(
             artifacts,
@@ -9907,12 +11979,28 @@ where
     verify_source_entry_during_execution_with_checkpoint(plan, &source_directory, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk)
     })?;
-    let mut staged =
-        inspect_file(&mut stage_file).map_err(|_| OperationFailureCode::ValidationFailed)?;
+    let mut staged = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     if staged.snapshot.len != expected_stage_length || staged.sha256 != expected_stage_sha256 {
         return Err(OperationFailureCode::ValidationFailed);
     }
-    if multi_content_build_output(plan).is_none()
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        if !files_prefix_equal_with_checkpoint(
+            source_file,
+            &mut stage_file,
+            trim.endpoint,
+            OperationFailureCode::SourceChanged,
+            OperationFailureCode::ValidationFailed,
+            || check_cancelled(session),
+        )? {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+    } else if multi_content_build_output(plan).is_none()
         && xci_to_nsp(plan).is_none()
         && xci_to_xcz(plan).is_none()
         && xcz_to_xci(plan).is_none()
@@ -9929,8 +12017,14 @@ where
     {
         return Err(OperationFailureCode::ValidationFailed);
     }
-    verify_source_entry(plan, &source_directory)?;
-    staged = inspect_file(&mut stage_file).map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
+    staged = inspect_file_for_execution(
+        plan,
+        &mut stage_file,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     if staged.snapshot.len != expected_stage_length
         || staged.sha256 != expected_stage_sha256
         || staged.identity != stage_identity
@@ -9956,7 +12050,7 @@ where
             session,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if xci_to_xcz(plan).is_some() {
         let mut conversion_stage = ConversionStageContext {
@@ -9974,7 +12068,7 @@ where
             &mut conversion_stage,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if xcz_to_xci(plan).is_some() {
         validate_xcz_to_xci_package(
@@ -9985,7 +12079,7 @@ where
             session,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     if nsp_nsz(plan).is_some() {
         let mut nsp_nsz_stage = ConversionStageContext {
@@ -10002,7 +12096,11 @@ where
             &mut nsp_nsz_stage,
             checkpoint,
         )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
+    }
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        validate_xci_trim_staged_output(&mut stage_file, trim, session)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
     }
     update_artifact_evidence(
         artifacts,
@@ -10014,17 +12112,27 @@ where
     );
     let mut staged_path = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut staged_path, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut staged_path,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
     milestones.push(OperationMilestone::Validated);
     session.record_milestone(OperationMilestone::Validated);
 
     if (nsp_nsz(plan).is_some() || xci_to_xcz(plan).is_some())
-        && let Some(expected_destination) = plan.destination_baseline.as_ref()
+        && let Some(expected_destination) =
+            plan.publication_authority().destination_baseline.as_ref()
     {
         ensure_destination_baseline(plan, &destination_directory)?;
-        let mut current_destination = open_file_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::DestinationChanged)?;
+        let mut current_destination = open_file_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::DestinationChanged)?;
         verify_destination_evidence(&mut current_destination, expected_destination)?;
         let identical = expected_destination.snapshot.len == staged.snapshot.len
             && expected_destination.sha256 == staged.sha256
@@ -10036,15 +12144,21 @@ where
                 staged.snapshot.len,
                 session,
             )?;
-        verify_source_entry(plan, &source_directory)?;
+        verify_source_entry_for_execution(plan, &source_directory, session)?;
         verify_conversion_key_identity(plan)?;
         ensure_destination_baseline(plan, &destination_directory)?;
-        verify_file_evidence(&mut staged_path, &staged)
-            .map_err(|_| OperationFailureCode::ValidationFailed)?;
+        verify_file_evidence_for_execution(
+            plan,
+            &mut staged_path,
+            &staged,
+            Some(session),
+            OperationFailureCode::ValidationFailed,
+            || {},
+        )?;
         if identical {
             verify_destination_entry(
                 &destination_directory,
-                &plan.destination.name,
+                &plan.publication_authority().destination.name,
                 expected_destination,
             )?;
             check_cancelled(session)?;
@@ -10057,12 +12171,12 @@ where
             }
             return Ok(OperationOutcome::AlreadyUpToDate);
         }
-        match plan.snapshot.conflict_policy {
+        match plan.publication_snapshot().conflict_policy() {
             ConflictPolicy::Fail => return Err(OperationFailureCode::DestinationConflict),
             ConflictPolicy::Skip => {
                 verify_destination_entry(
                     &destination_directory,
-                    &plan.destination.name,
+                    &plan.publication_authority().destination.name,
                     expected_destination,
                 )?;
                 check_cancelled(session)?;
@@ -10087,16 +12201,29 @@ where
     )?;
     let mut current_source = open_file_at(&source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceChanged)?;
-    verify_file_evidence(&mut current_source, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_source,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )?;
     ensure_destination_baseline(plan, &destination_directory)?;
     let mut current_stage = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut current_stage, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
 
     let backup_name = if replacing_existing_destination {
         let name = plan
+            .publication_authority()
             .backup_name
             .as_deref()
             .ok_or(OperationFailureCode::StalePlan)?;
@@ -10121,16 +12248,22 @@ where
         workspace_runtime_identity,
         Some(destination_parent_identity),
     )?;
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     ensure_destination_baseline(plan, &destination_directory)?;
     verify_conversion_key_identity(plan)?;
     let mut current_stage = open_file_at(&stage_directory, &stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence(&mut current_stage, &staged)
-        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        &staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {},
+    )?;
 
     checkpoint(ExecutionCheckpoint::BeforePromotion);
-    verify_source_entry(plan, &source_directory)?;
+    verify_source_entry_for_execution(plan, &source_directory, session)?;
     verify_conversion_key_identity(plan)?;
     let destination_artifact_directory = destination_directory
         .try_clone()
@@ -10162,7 +12295,9 @@ where
     if let Some(milestone) = milestones.last().copied() {
         session.record_milestone(milestone);
     }
-    if xci_to_nsp(plan).is_some() && result == OperationOutcome::Copied {
+    if plan.xci_trim.is_some() && result == OperationOutcome::Copied {
+        Ok(OperationOutcome::Trimmed)
+    } else if xci_to_nsp(plan).is_some() && result == OperationOutcome::Copied {
         Ok(OperationOutcome::Converted)
     } else if xcz_to_xci(plan).is_some() && result == OperationOutcome::Copied {
         Ok(OperationOutcome::Decompressed)
@@ -10210,27 +12345,41 @@ fn execute_multi_content_split_unix(
     let destination_parent_identity = &mut *outputs.destination_parent_identity;
 
     check_cancelled(session)?;
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
     for file in &source.files {
         validate_file_route(file, None).map_err(|_| OperationFailureCode::StalePlan)?;
     }
 
-    let destination_anchor = open_directory(plan.destination.anchor())
+    let destination_anchor = open_directory(plan.publication_authority().destination.anchor())
         .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
-    verify_directory_identity(&destination_anchor, plan.destination.parent_identity)?;
+    verify_directory_identity(
+        &destination_anchor,
+        plan.publication_authority().destination.parent_identity,
+    )?;
     let workspace_anchor_path = plan
+        .publication_authority()
         .workspace
         .identity
-        .map(|_| plan.workspace.path.as_path())
-        .or(plan.workspace.creation_parent.as_deref())
+        .map(|_| plan.publication_authority().workspace.path.as_path())
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent
+            .as_deref())
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     let mut workspace_directory = open_directory(workspace_anchor_path)
         .map_err(|_| OperationFailureCode::WorkspaceUnavailable)?;
     let workspace_anchor_identity = plan
+        .publication_authority()
         .workspace
         .identity
-        .or(plan.workspace.creation_parent_identity)
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent_identity)
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     verify_directory_identity(&workspace_directory, workspace_anchor_identity)?;
     if !qualified_local_apfs_volume(&destination_anchor)
@@ -10269,10 +12418,16 @@ fn execute_multi_content_split_unix(
     })?;
 
     let mut destination_directory = destination_anchor;
-    if plan.destination.creation_parent.is_some() {
-        validate_file_route(&plan.destination, None)
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_some()
+    {
+        validate_file_route(&plan.publication_authority().destination, None)
             .map_err(|_| OperationFailureCode::StalePlan)?;
         let parent_name = plan
+            .publication_authority()
             .destination
             .parent
             .file_name()
@@ -10300,21 +12455,23 @@ fn execute_multi_content_split_unix(
     }
     let destination_parent_identity =
         destination_parent_identity.ok_or(OperationFailureCode::DestinationUnavailable)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     ensure_multi_content_directory_baseline(plan, &destination_directory)?;
 
     let lock_name = plan
-        .snapshot
+        .publication_authority()
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
         .to_os_string();
-    if lock_name == plan.destination.name
-        || source
-            .files
-            .iter()
-            .any(|file| file.parent == plan.destination.parent && file.name == lock_name)
+    if lock_name == plan.publication_authority().destination.name
+        || source.files.iter().any(|file| {
+            file.parent == plan.publication_authority().destination.parent && file.name == lock_name
+        })
     {
         return Err(OperationFailureCode::UnsafePath);
     }
@@ -10325,7 +12482,7 @@ fn execute_multi_content_split_unix(
     let destination_lock = acquire_destination_lock(
         &destination_directory,
         &lock_name,
-        &plan.destination.parent,
+        &plan.publication_authority().destination.parent,
         first_evidence,
         None,
         session,
@@ -10344,37 +12501,42 @@ fn execute_multi_content_split_unix(
         plan,
         destination_parent_identity,
     )?;
-    validate_directory_route(&plan.workspace, None).map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(&plan.publication_authority().workspace, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
     verify_content_sources_with_checkpoint(source, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
     })?;
     ensure_multi_content_directory_baseline(plan, &destination_directory)?;
 
-    if plan.snapshot.conflict_policy == ConflictPolicy::Fail
+    if plan.publication_snapshot().conflict_policy() == ConflictPolicy::Fail
         && destination_baseline.is_some()
-        && !plan.already_up_to_date
+        && !plan.publication_authority().already_up_to_date
     {
         return Err(OperationFailureCode::DestinationConflict);
     }
-    if plan.skipped {
+    if plan.publication_authority().skipped {
         verify_content_sources_with_checkpoint(source, session, || {
             checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
         })?;
         return Ok(OperationOutcome::Skipped);
     }
-    if plan.already_up_to_date {
+    if plan.publication_authority().already_up_to_date {
         let expected = destination_baseline
             .as_ref()
             .ok_or(OperationFailureCode::DestinationChanged)?;
         let observed = inspect_output_directory_at(
             &destination_directory,
-            &plan.destination.name,
-            &plan.destination.path,
+            &plan.publication_authority().destination.name,
+            &plan.publication_authority().destination.path,
         )?
         .ok_or(OperationFailureCode::DestinationChanged)?;
         if &observed != expected
-            || !directory_matches_content_outputs(&plan.destination.path, expected, &source.outputs)
-                .map_err(|error| error.code())?
+            || !directory_matches_content_outputs(
+                &plan.publication_authority().destination.path,
+                expected,
+                &source.outputs,
+            )
+            .map_err(|error| error.code())?
         {
             return Err(OperationFailureCode::DestinationChanged);
         }
@@ -10393,9 +12555,10 @@ fn execute_multi_content_split_unix(
     check_cancelled(session)?;
     require_directory_writable(&workspace_directory)?;
     check_storage_capacity(&workspace_directory, plan)?;
-    let mut workspace_runtime_identity = plan.workspace.identity;
+    let mut workspace_runtime_identity = plan.publication_authority().workspace.identity;
     if workspace_runtime_identity.is_none() {
         let workspace_name = plan
+            .publication_authority()
             .workspace
             .path
             .file_name()
@@ -10423,7 +12586,7 @@ fn execute_multi_content_split_unix(
             parent_identity,
             directory: parent_handle,
             name: workspace_name.to_os_string(),
-            path: plan.workspace.path.clone(),
+            path: plan.publication_authority().workspace.path.clone(),
             identity: created_identity,
             kind: OwnedArtifactKind::Directory,
             role: OperationArtifactRole::WorkspaceDirectory,
@@ -10436,20 +12599,28 @@ fn execute_multi_content_split_unix(
         workspace_directory = created.ok_or(OperationFailureCode::UnsupportedCapability)?;
         workspace_runtime_identity =
             Some(created_identity.ok_or(OperationFailureCode::UnsupportedCapability)?);
-        validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
+        validate_directory_route(
+            &plan.publication_authority().workspace,
+            workspace_runtime_identity,
+        )?;
     }
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let staged_directory_name = staged_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let (stage_directory, _) = create_private_stage_directory(
         &workspace_directory,
-        &plan.workspace.path,
+        &plan.publication_authority().workspace.path,
         stage_directory_name,
         artifacts,
         cleanup_artifact_retained,
@@ -10536,9 +12707,15 @@ fn execute_multi_content_split_unix(
     session.record_milestone(OperationMilestone::Validated);
 
     check_cancelled(session)?;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
     verify_content_sources_with_checkpoint(source, session, || {
         checkpoint(ExecutionCheckpoint::SourceEvidenceReadChunk);
     })?;
@@ -10577,8 +12754,8 @@ fn execute_multi_content_split_unix(
     {
         return Err(OperationFailureCode::Cancelled);
     }
-    let replacing =
-        destination_baseline.is_some() && plan.snapshot.conflict_policy == ConflictPolicy::Replace;
+    let replacing = destination_baseline.is_some()
+        && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
     if replacing {
         qualify_rename_swap(&destination_directory)?;
     }
@@ -10587,14 +12764,14 @@ fn execute_multi_content_split_unix(
             &stage_directory,
             staged_directory_name,
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
         )
     } else {
         rename_exclusive_at(
             &stage_directory,
             staged_directory_name,
             &destination_directory,
-            &plan.destination.name,
+            &plan.publication_authority().destination.name,
         )
     };
     if promotion.is_ok() {
@@ -10660,8 +12837,11 @@ fn execute_multi_content_split_unix(
         artifacts.retain(|artifact| artifact.id != staged_root_artifact_id);
     }
 
-    let published_directory = open_directory_at(&destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let published_directory = open_directory_at(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     let published_identity =
         handle_identity(&published_directory).ok_or(OperationFailureCode::PublicationUncertain)?;
     let published_root_id = record_published_content_directory(
@@ -10676,7 +12856,11 @@ fn execute_multi_content_split_unix(
             && artifact.parent_artifact_id == Some(staged_root_artifact_id)
     }) {
         artifact.role = OperationArtifactRole::PublishedDestination;
-        artifact.path = plan.destination.path.join(&artifact.name);
+        artifact.path = plan
+            .publication_authority()
+            .destination
+            .path
+            .join(&artifact.name);
         artifact.parent_artifact_id = Some(published_root_id);
         artifact.keep = true;
     }
@@ -10692,7 +12876,7 @@ fn execute_multi_content_split_unix(
     }
 
     let final_published_evidence = validate_content_output_directory(
-        &plan.destination.path,
+        &plan.publication_authority().destination.path,
         &published_directory,
         &source.outputs,
         source,
@@ -10708,8 +12892,11 @@ fn execute_multi_content_split_unix(
         checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
     })
     .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     ensure_published_content_directory_route(
         plan,
         destination_parent_identity,
@@ -10737,8 +12924,9 @@ fn validate_batch_destination_anchor(
     plan: &OperationPlan,
     expected: FileIdentity,
 ) -> Result<(), OperationFailureCode> {
-    validate_file_route(&plan.destination, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    let directory = open_directory(&plan.destination.parent)
+    validate_file_route(&plan.publication_authority().destination, None)
+        .map_err(|_| OperationFailureCode::StalePlan)?;
+    let directory = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     verify_directory_identity(&directory, expected)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
@@ -10752,10 +12940,16 @@ fn validate_plan_routes(
     destination_parent_identity: Option<FileIdentity>,
 ) -> Result<(), OperationFailureCode> {
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_file_route(&plan.destination, destination_parent_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)?;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        destination_parent_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)
 }
 
 #[cfg(target_os = "macos")]
@@ -10774,10 +12968,10 @@ fn ensure_destination_baseline_with_checkpoint(
 ) -> Result<(), OperationFailureCode> {
     let observed = inspect_destination_with_checkpoint(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         checkpoint,
     )?;
-    match (&plan.destination_baseline, observed) {
+    match (&plan.publication_authority().destination_baseline, observed) {
         (None, None) => Ok(()),
         (Some(expected), Some(observed)) if *expected == observed => Ok(()),
         _ => Err(OperationFailureCode::DestinationChanged),
@@ -10815,9 +13009,16 @@ fn verify_destination_on_current_route(
     expected: &FileEvidence,
 ) -> Result<(), OperationFailureCode> {
     let directory = open_destination_parent_on_current_route(plan, destination_parent_identity)?;
-    verify_destination_entry(&directory, &plan.destination.name, expected)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::DestinationChanged)
+    verify_destination_entry(
+        &directory,
+        &plan.publication_authority().destination.name,
+        expected,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)
 }
 
 #[cfg(target_os = "macos")]
@@ -10825,9 +13026,12 @@ fn open_destination_parent_on_current_route(
     plan: &OperationPlan,
     destination_parent_identity: FileIdentity,
 ) -> Result<File, OperationFailureCode> {
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::DestinationChanged)?;
-    let directory = open_directory(&plan.destination.parent)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)?;
+    let directory = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
     verify_directory_identity(&directory, destination_parent_identity)
         .map_err(|_| OperationFailureCode::DestinationChanged)?;
@@ -10842,9 +13046,17 @@ fn verify_published_destination_on_current_route(
     expected: &FileEvidence,
 ) -> Result<(), OperationFailureCode> {
     let directory = open_destination_parent_on_current_route(plan, destination_parent_identity)?;
-    validate_published_file(&directory, &plan.destination.name, identity, expected)?;
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)
+    validate_published_file(
+        &directory,
+        &plan.publication_authority().destination.name,
+        identity,
+        expected,
+    )?;
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)
 }
 
 #[cfg(target_os = "macos")]
@@ -10935,6 +13147,35 @@ fn copy_source_to_stage_with_length_and_checkpoint(
     stage: &mut File,
     planned_length: u64,
     session: &OperationSession,
+    after_chunk: impl FnMut(),
+) -> Result<(), OperationFailureCode> {
+    copy_source_bytes_to_stage_with_checkpoint(
+        source,
+        stage,
+        planned_length,
+        session,
+        true,
+        after_chunk,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn copy_source_prefix_to_stage(
+    source: &mut File,
+    stage: &mut File,
+    planned_length: u64,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    copy_source_bytes_to_stage_with_checkpoint(source, stage, planned_length, session, false, || {})
+}
+
+#[cfg(target_os = "macos")]
+fn copy_source_bytes_to_stage_with_checkpoint(
+    source: &mut File,
+    stage: &mut File,
+    planned_length: u64,
+    session: &OperationSession,
+    require_eof: bool,
     mut after_chunk: impl FnMut(),
 ) -> Result<(), OperationFailureCode> {
     source
@@ -10968,15 +13209,17 @@ fn copy_source_to_stage_with_length_and_checkpoint(
     }
 
     check_cancelled(session)?;
-    let mut extra_byte = [0_u8; 1];
-    loop {
-        match source.read(&mut extra_byte) {
-            Ok(0) => break,
-            Ok(_) => return Err(OperationFailureCode::SourceChanged),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                check_cancelled(session)?;
+    if require_eof {
+        let mut extra_byte = [0_u8; 1];
+        loop {
+            match source.read(&mut extra_byte) {
+                Ok(0) => break,
+                Ok(_) => return Err(OperationFailureCode::SourceChanged),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    check_cancelled(session)?;
+                }
+                Err(_) => return Err(OperationFailureCode::SourceChanged),
             }
-            Err(_) => return Err(OperationFailureCode::SourceChanged),
         }
     }
     Ok(())
@@ -11039,7 +13282,7 @@ fn validate_destination_lock(
     plan: &OperationPlan,
     destination_parent_identity: FileIdentity,
 ) -> Result<(), OperationFailureCode> {
-    if lock.parent_path != plan.destination.parent
+    if lock.parent_path != plan.publication_authority().destination.parent
         || lock.parent_identity != destination_parent_identity
         || handle_identity(directory) != Some(lock.parent_identity)
         || handle_identity(&lock._file) != Some(lock.marker_identity)
@@ -11092,8 +13335,14 @@ fn acquire_source_lock(
     if handle_identity(&current_source) != Some(expected_identity) {
         return Err(OperationFailureCode::SourceChanged);
     }
-    verify_file_evidence(&mut current_source, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_source,
+        &plan.source_baseline,
+        Some(session),
+        OperationFailureCode::SourceChanged,
+        || {},
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -11338,10 +13587,12 @@ fn create_destination_backup(
     cleanup_artifact_retained: &mut bool,
 ) -> Result<(), OperationFailureCode> {
     let backup_name = plan
+        .publication_authority()
         .backup_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
     let expected = plan
+        .publication_authority()
         .destination_baseline
         .as_ref()
         .ok_or(OperationFailureCode::UnsupportedCapability)?;
@@ -11353,8 +13604,11 @@ fn create_destination_backup(
         artifacts,
         cleanup_artifact_retained,
     )?;
-    let mut destination = open_file_at(destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::DestinationChanged)?;
+    let mut destination = open_file_at(
+        destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::DestinationChanged)?;
     verify_destination_evidence(&mut destination, expected)?;
 
     destination
@@ -11520,8 +13774,8 @@ fn retain_late_destination_competitors(
             artifact.kind == OwnedArtifactKind::Directory
                 && artifact.role == OperationArtifactRole::PublishedDestination
         }) {
-            if artifact.path != plan.destination.path
-                || artifact.name != plan.destination.name
+            if artifact.path != plan.publication_authority().destination.path
+                || artifact.name != plan.publication_authority().destination.name
                 || artifact.identity.is_none()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
@@ -11542,7 +13796,11 @@ fn retain_late_destination_competitors(
                     .as_ref()
                     .and_then(handle_identity)
                     != Some(parent_identity)
-                || validate_file_route(&plan.destination, Some(parent_identity)).is_err()
+                || validate_file_route(
+                    &plan.publication_authority().destination,
+                    Some(parent_identity),
+                )
+                .is_err()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
             }
@@ -11556,7 +13814,11 @@ fn retain_late_destination_competitors(
             let observed_again = open_directory_at(&artifact.directory, &artifact.name)
                 .map_err(|_| OperationFailureCode::PublicationUncertain)?;
             if handle_identity(&observed_again) != Some(identity)
-                || validate_file_route(&plan.destination, Some(parent_identity)).is_err()
+                || validate_file_route(
+                    &plan.publication_authority().destination,
+                    Some(parent_identity),
+                )
+                .is_err()
             {
                 return Err(OperationFailureCode::PublicationUncertain);
             }
@@ -11911,8 +14173,8 @@ fn artifact_inventory_with_checkpoint(
             plan.extraction.is_some()
                 && artifact.kind == OwnedArtifactKind::Directory
                 && artifact.role == OperationArtifactRole::PublishedDestination
-                && artifact.path == plan.destination.path
-                && artifact.name == plan.destination.name
+                && artifact.path == plan.publication_authority().destination.path
+                && artifact.name == plan.publication_authority().destination.name
         });
         if extraction_published_directory {
             let exact_tree_matches = plan
@@ -11971,13 +14233,18 @@ fn artifact_inventory_with_checkpoint(
                     && artifact.role == OperationArtifactRole::PublishedDestination
             })
             .is_none_or(|plan| {
-                artifact.path == plan.destination.path
-                    && artifact.name == plan.destination.name
+                artifact.path == plan.publication_authority().destination.path
+                    && artifact.name == plan.publication_authority().destination.name
                     && artifact.identity == post_inspection_entry_identity
                     && parent_path_verified
                     && artifact.parent_identity.is_some_and(|parent_identity| {
-                        validate_file_route(&plan.destination, Some(parent_identity)).is_ok()
-                            && path_identity(&plan.destination.path) == artifact.identity
+                        validate_file_route(
+                            &plan.publication_authority().destination,
+                            Some(parent_identity),
+                        )
+                        .is_ok()
+                            && path_identity(&plan.publication_authority().destination.path)
+                                == artifact.identity
                     })
             });
         let retained_uncertain_entry_verified = artifact.role
@@ -12286,14 +14553,22 @@ fn validate_promotion_operands(
     let stage_name = validation.stage_name;
     let stage_identity = validation.stage_identity;
     let staged = validation.staged;
-    validate_directory_route(&plan.workspace, workspace_runtime_identity)
-        .map_err(|_| OperationFailureCode::StalePlan)?;
+    validate_directory_route(
+        &plan.publication_authority().workspace,
+        workspace_runtime_identity,
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let named_stage_directory = open_directory(&stage_directory_path)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
     if handle_identity(&named_stage_directory) != handle_identity(stage_directory) {
@@ -12349,17 +14624,26 @@ fn revalidate_before_promotion(
         Some(destination_parent_identity),
     )?;
     verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
+        checkpoint(if plan.xci_trim.is_some() {
+            ExecutionCheckpoint::XciTrimFinalSourceHashChunk
+        } else {
+            ExecutionCheckpoint::FinalValidationHashChunk
+        });
     })?;
     ensure_destination_baseline_with_checkpoint(plan, destination_directory, || {
         checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
     })?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let named_stage_directory = open_directory(&stage_directory_path)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
     if handle_identity(&named_stage_directory) != handle_identity(stage_directory) {
@@ -12367,10 +14651,19 @@ fn revalidate_before_promotion(
     }
     let mut current_stage = open_file_at(stage_directory, stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    let observed = inspect_file_with_checkpoint(&mut current_stage, || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
-    })
-    .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    let observed = inspect_file_for_execution(
+        plan,
+        &mut current_stage,
+        session,
+        OperationFailureCode::ValidationFailed,
+        || {
+            checkpoint(if plan.xci_trim.is_some() {
+                ExecutionCheckpoint::XciTrimFinalStagedHashChunk
+            } else {
+                ExecutionCheckpoint::FinalValidationHashChunk
+            });
+        },
+    )?;
     if observed.identity != stage_identity
         || observed.snapshot.len != staged.snapshot.len
         || observed.sha256 != staged.sha256
@@ -12389,7 +14682,11 @@ fn record_published_destination(
     staged: &FileEvidence,
     artifacts: &mut Vec<OwnedArtifact>,
 ) -> Result<(), OperationFailureCode> {
-    let observed_file = open_file_at(&destination_directory, &plan.destination.name).ok();
+    let observed_file = open_file_at(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .ok();
     let observed_length = observed_file
         .as_ref()
         .and_then(|file| file.metadata().ok())
@@ -12420,22 +14717,25 @@ fn record_published_destination(
     if published
         && artifacts.iter().any(|artifact| {
             artifact.role == OperationArtifactRole::PublishedDestination
-                && artifact.path == plan.destination.path
+                && artifact.path == plan.publication_authority().destination.path
         })
     {
         return Ok(());
     }
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory: destination_directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity,
         kind: OwnedArtifactKind::File,
         role: if published {
@@ -12466,16 +14766,19 @@ fn register_published_destination(
 ) {
     let parent_identity = handle_identity(&directory);
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: Some(stage_identity),
         kind: OwnedArtifactKind::File,
         role: OperationArtifactRole::PublishedDestination,
@@ -12495,25 +14798,32 @@ fn record_published_content_directory(
     expected_manifest: Sha256Digest,
     artifacts: &mut Vec<OwnedArtifact>,
 ) -> Result<u64, OperationFailureCode> {
-    let directory = open_directory_at(destination_directory, &plan.destination.name)
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let directory = open_directory_at(
+        destination_directory,
+        &plan.publication_authority().destination.name,
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     let identity = handle_identity(&directory).ok_or(OperationFailureCode::PublicationUncertain)?;
-    let manifest = directory_manifest(&plan.destination.path, &directory).ok();
+    let manifest =
+        directory_manifest(&plan.publication_authority().destination.path, &directory).ok();
     let published = identity == expected_identity && manifest == Some(expected_manifest);
     let parent_identity = handle_identity(destination_directory);
     let id = next_artifact_id(artifacts);
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, parent_identity);
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        parent_identity,
+    );
     artifacts.push(OwnedArtifact {
         id,
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity,
         directory: destination_directory
             .try_clone()
             .map_err(|_| OperationFailureCode::PublicationUncertain)?,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: Some(identity),
         kind: OwnedArtifactKind::Directory,
         role: if published {
@@ -12541,16 +14851,19 @@ fn ensure_published_content_directory_route(
     expected_identity: FileIdentity,
     expected_manifest: Sha256Digest,
 ) -> Result<(), OperationFailureCode> {
-    validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    let parent = open_directory(&plan.destination.parent)
+    validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+    let parent = open_directory(&plan.publication_authority().destination.parent)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     verify_directory_identity(&parent, destination_parent_identity)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-    let directory = open_directory_at(&parent, &plan.destination.name)
+    let directory = open_directory_at(&parent, &plan.publication_authority().destination.name)
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     if handle_identity(&directory) != Some(expected_identity)
-        || directory_manifest(&plan.destination.path, &directory)
+        || directory_manifest(&plan.publication_authority().destination.path, &directory)
             .map_err(|_| OperationFailureCode::PublicationUncertain)?
             != expected_manifest
     {
@@ -12574,10 +14887,16 @@ fn recovery_output_artifact(
     let parent_identity =
         handle_identity(stage_directory).ok_or(OperationFailureCode::UnsupportedCapability)?;
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let path = plan.workspace.path.join(stage_directory_name).join(name);
+    let path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name)
+        .join(name);
     Ok(OwnedArtifact {
         id: next_artifact_id(artifacts),
         parent_artifact_id: parent_artifact_id_for_path(
@@ -12618,16 +14937,19 @@ fn destination_competitor_artifact(
     parent_identity: FileIdentity,
     evidence: DestinationCompetitorEvidence,
 ) -> OwnedArtifact {
-    let parent_artifact_id =
-        parent_artifact_id_for_path(artifacts, &plan.destination.parent, Some(parent_identity));
+    let parent_artifact_id = parent_artifact_id_for_path(
+        artifacts,
+        &plan.publication_authority().destination.parent,
+        Some(parent_identity),
+    );
     OwnedArtifact {
         id: next_artifact_id(artifacts),
         parent_artifact_id,
-        relative_name: PathBuf::from(&plan.destination.name),
+        relative_name: PathBuf::from(&plan.publication_authority().destination.name),
         parent_identity: Some(parent_identity),
         directory,
-        name: plan.destination.name.clone(),
-        path: plan.destination.path.clone(),
+        name: plan.publication_authority().destination.name.clone(),
+        path: plan.publication_authority().destination.path.clone(),
         identity: evidence.identity,
         kind: OwnedArtifactKind::File,
         role: OperationArtifactRole::UncertainEntry,
@@ -12664,7 +14986,7 @@ fn capture_current_destination_competitor(
         .map_err(|_| OperationFailureCode::PublicationUncertain)?;
     #[cfg(test)]
     _checkpoint(ExecutionCheckpoint::DestinationCompetitorBeforeOpen);
-    let mut file = match open_file_at(&directory, &plan.destination.name) {
+    let mut file = match open_file_at(&directory, &plan.publication_authority().destination.name) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // EEXIST proved a competitor existed; retain path-only uncertainty without inventing bytes.
@@ -12719,38 +15041,40 @@ fn capture_current_destination_competitor(
     if let (Some(expected_identity), Some(expected_length), Some(expected)) =
         (identity, length, first_evidence.as_ref())
     {
-        let second = open_file_at(&directory, &plan.destination.name).and_then(|mut second| {
-            if handle_identity(&second) != Some(expected_identity) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination identity changed after first inspection",
-                ));
-            }
-            let second =
-                inspect_file_with_length_and_checkpoint(&mut second, expected_length, || {})
-                    .map_err(|_| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "destination content could not be revalidated",
-                        )
-                    })?;
-            if second != *expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination content changed after first inspection",
-                ));
-            }
-            let final_entry = open_file_at(&directory, &plan.destination.name)?;
-            if handle_identity(&final_entry) != Some(expected_identity)
-                || final_entry.metadata()?.len() != expected_length
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "destination entry changed after content inspection",
-                ));
-            }
-            Ok(())
-        });
+        let second = open_file_at(&directory, &plan.publication_authority().destination.name)
+            .and_then(|mut second| {
+                if handle_identity(&second) != Some(expected_identity) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination identity changed after first inspection",
+                    ));
+                }
+                let second =
+                    inspect_file_with_length_and_checkpoint(&mut second, expected_length, || {})
+                        .map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "destination content could not be revalidated",
+                            )
+                        })?;
+                if second != *expected {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination content changed after first inspection",
+                    ));
+                }
+                let final_entry =
+                    open_file_at(&directory, &plan.publication_authority().destination.name)?;
+                if handle_identity(&final_entry) != Some(expected_identity)
+                    || final_entry.metadata()?.len() != expected_length
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "destination entry changed after content inspection",
+                    ));
+                }
+                Ok(())
+            });
         evidence_verified = second.is_ok();
     }
 
@@ -12824,14 +15148,28 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     })?;
     let mut current_stage = open_file_at(stage_directory, stage_name)
         .map_err(|_| OperationFailureCode::ValidationFailed)?;
-    verify_file_evidence_with_checkpoint(&mut current_stage, staged, || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
-    })
-    .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    verify_file_evidence_for_execution(
+        plan,
+        &mut current_stage,
+        staged,
+        Some(session),
+        OperationFailureCode::ValidationFailed,
+        || {
+            checkpoint(if plan.xci_trim.is_some() {
+                ExecutionCheckpoint::XciTrimFinalStagedHashChunk
+            } else {
+                ExecutionCheckpoint::FinalValidationHashChunk
+            });
+        },
+    )?;
     checkpoint(ExecutionCheckpoint::AfterFinalDestinationValidation);
     check_cancelled(session)?;
     verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {
-        checkpoint(ExecutionCheckpoint::FinalValidationHashChunk);
+        checkpoint(if plan.xci_trim.is_some() {
+            ExecutionCheckpoint::XciTrimFinalSourceHashChunk
+        } else {
+            ExecutionCheckpoint::FinalValidationHashChunk
+        });
     })?;
     checkpoint(ExecutionCheckpoint::AfterFinalSourceValidation);
     validate_destination_lock(
@@ -12873,7 +15211,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
         stage_directory,
         stage_name,
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
     );
     if link_result.is_ok() {
         milestones.push(OperationMilestone::Published);
@@ -12897,10 +15235,13 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
         if let Some(code) = no_clobber_link_error_code(&error) {
             return Err(code);
         }
-        let destination_exists = inspect_destination(destination_directory, &plan.destination.name)
-            .ok()
-            .flatten()
-            .is_some();
+        let destination_exists = inspect_destination(
+            destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .ok()
+        .flatten()
+        .is_some();
         return Err(no_clobber_link_failure(&error, destination_exists));
     }
     checkpoint(ExecutionCheckpoint::AfterNoClobberLinkBeforeEvidence);
@@ -12920,7 +15261,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     checkpoint(ExecutionCheckpoint::AfterPromotion);
     let validation = validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     );
@@ -12936,7 +15277,7 @@ fn publish_new(context: PublicationContext<'_>) -> Result<OperationOutcome, Oper
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -12990,6 +15331,7 @@ fn publish_replacement(
         cleanup_artifact_retained,
     } = context;
     let recovery_name = plan
+        .publication_authority()
         .published_recovery_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
@@ -13017,6 +15359,7 @@ fn publish_replacement(
     }
     let staged = &stage_after_recovery;
     let expected_destination = plan
+        .publication_authority()
         .destination_baseline
         .as_ref()
         .ok_or(OperationFailureCode::UnsupportedCapability)?;
@@ -13075,7 +15418,7 @@ fn publish_replacement(
         stage_directory,
         stage_name,
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
     );
     if swap_result.is_ok() {
         milestones.push(OperationMilestone::Published);
@@ -13200,7 +15543,7 @@ fn publish_replacement(
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -13215,7 +15558,7 @@ fn publish_replacement(
     }
     if validate_published_file(
         destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
         stage_identity,
         staged,
     )
@@ -13334,6 +15677,19 @@ fn verify_source_entry(
 }
 
 #[cfg(target_os = "macos")]
+fn verify_source_entry_for_execution(
+    plan: &OperationPlan,
+    source_directory: &File,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    if plan.xci_trim.is_some() {
+        verify_source_entry_with_checkpoint(plan, source_directory, Some(session), || {})
+    } else {
+        verify_source_entry(plan, source_directory)
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn verify_source_entry_with_checkpoint(
     plan: &OperationPlan,
     source_directory: &File,
@@ -13352,8 +15708,14 @@ fn verify_source_entry_with_checkpoint(
     validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
     let mut source = open_file_at(source_directory, &plan.source.name)
         .map_err(|_| OperationFailureCode::SourceChanged)?;
-    verify_file_evidence_with_checkpoint(&mut source, &plan.source_baseline, checkpoint)
-        .map_err(|_| OperationFailureCode::SourceChanged)
+    verify_file_evidence_for_execution(
+        plan,
+        &mut source,
+        &plan.source_baseline,
+        session,
+        OperationFailureCode::SourceChanged,
+        checkpoint,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -15227,7 +17589,7 @@ pub(crate) fn execute_copy_batch_with_checkpoint_and_cancellation(
             }
         };
         let source = operation.snapshot().source().path().to_path_buf();
-        let destination = operation.snapshot().destination().to_path_buf();
+        let destination = operation.publication_snapshot().destination().to_path_buf();
         let item_bytes = operation.snapshot().source().size();
         session.start_item(&item.item_key, item_bytes);
         let operation_session =
@@ -15706,11 +18068,17 @@ mod tests {
             application_multi_group_build_plan(root.path(), &destination, ConflictPolicy::Fail);
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned staging directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned staging file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned staging file"),
+            );
         let members = match plan.multi_content.as_ref() {
             Some(MultiContentPlan::Build(source)) => source.members.clone(),
             _ => panic!("expected a multi-content Build plan"),
@@ -15772,7 +18140,8 @@ mod tests {
                 ..
             }) => workspace
                 .join(
-                    plan.stage_directory_name
+                    plan.publication_authority()
+                        .stage_directory_name
                         .as_ref()
                         .expect("planned staging directory"),
                 )
@@ -16171,8 +18540,18 @@ mod tests {
                 .expect("plan reconstruction from canonical XCZ");
             let planned = planned_staged_output(&plan);
             let stage = workspace
-                .join(plan.stage_directory_name.as_ref().unwrap())
-                .join(plan.stage_file_name.as_ref().unwrap());
+                .join(
+                    plan.publication_authority()
+                        .stage_directory_name
+                        .as_ref()
+                        .unwrap(),
+                )
+                .join(
+                    plan.publication_authority()
+                        .stage_file_name
+                        .as_ref()
+                        .unwrap(),
+                );
             let mut changed = None;
             let result = execute_with_producer_and_checkpoint(
                 plan,
@@ -16226,11 +18605,17 @@ mod tests {
         let (_root, destination, workspace, plan) = xci_fixture_plan();
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned stage directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned stage file"),
+            );
         let mut corrupted = false;
         let result = execute_with_producer_and_checkpoint(
             plan,
@@ -16285,11 +18670,17 @@ mod tests {
         let (_root, destination, workspace, plan) = xci_control_fixture_plan();
         let stage_path = workspace
             .join(
-                plan.stage_directory_name
+                plan.publication_authority()
+                    .stage_directory_name
                     .as_ref()
                     .expect("planned stage directory"),
             )
-            .join(plan.stage_file_name.as_ref().expect("planned stage file"));
+            .join(
+                plan.publication_authority()
+                    .stage_file_name
+                    .as_ref()
+                    .expect("planned stage file"),
+            );
         let mut corrupted = false;
         let result = execute_with_producer_and_checkpoint(
             plan,
@@ -16558,7 +18949,10 @@ mod tests {
     fn assert_destination_lock_released_with_inherited_reference(retarget: bool) {
         let (root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let marker = plan.snapshot().destination_lock_path().to_path_buf();
+        let marker = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = root.path().join("displaced-destination-marker");
         let mut holder = None;
         let result = execute_with_producer_and_checkpoint(
@@ -17621,7 +20015,10 @@ mod tests {
     fn cancellation_while_waiting_for_destination_lock_is_reported() {
         let (_root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let held_lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -17671,7 +20068,10 @@ mod tests {
     fn replaced_lock_marker_is_rejected_after_lock_acquisition() {
         let (_root, source, destination, workspace) = fixture();
         let plan = plan(&source, &destination, &workspace);
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = workspace.join("displaced-lock-marker");
         let mut replaced = false;
 
@@ -17713,7 +20113,10 @@ mod tests {
                 .with_conflict_policy(ConflictPolicy::Replace),
         )
         .expect("plan replacement");
-        let lock_path = plan.snapshot().destination_lock_path().to_path_buf();
+        let lock_path = plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced = workspace.join("displaced-final-lock-marker");
         let mut retargeted = false;
 
@@ -18072,7 +20475,10 @@ mod tests {
         let (root, source, destination, workspace) = fixture();
         let first_plan = plan(&source, &destination, &workspace);
         let second_plan = plan(&source, &destination, &workspace);
-        let marker_path = first_plan.snapshot().destination_lock_path().to_path_buf();
+        let marker_path = first_plan
+            .publication_snapshot()
+            .destination_lock_path()
+            .to_path_buf();
         let displaced_marker_path = root.path().join("displaced-lock-marker");
         let first_session = OperationSession::new();
         let second_session = OperationSession::new();
@@ -20821,8 +23227,8 @@ mod tests {
         )
         .expect("plan second alias operation");
         assert_eq!(
-            plan_a.snapshot().destination_lock_path(),
-            plan_b.snapshot().destination_lock_path(),
+            plan_a.publication_snapshot().destination_lock_path(),
+            plan_b.publication_snapshot().destination_lock_path(),
             "one filesystem parent must use one destination coordination lock"
         );
 
@@ -22320,7 +24726,7 @@ mod copy_batch_session_tests {
             .operation
             .as_ref()
             .unwrap()
-            .snapshot()
+            .publication_snapshot()
             .destination_lock_path()
             .to_path_buf();
         let held_lock = fs::OpenOptions::new()

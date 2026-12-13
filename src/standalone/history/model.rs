@@ -1,6 +1,8 @@
 //! Typed Job-history records and their stable serialized representations.
 
-use nscb::{JobState, OperationOutcome, Sha256Digest, SplitQualification};
+use nscb::{
+    JobState, OperationOutcome, PublicationApplicability, Sha256Digest, SplitQualification,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -52,12 +54,15 @@ impl HistoryError {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JobKind {
     CopyThrough,
+    /// Removes an authenticated all-0xFF suffix from an XCI image.
+    XciTrim,
 }
 
 impl JobKind {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::CopyThrough => "copy_through",
+            Self::XciTrim => "xci_trim",
         }
     }
 }
@@ -104,6 +109,17 @@ pub(crate) enum WorkspaceSelection {
     HostDefault,
 }
 
+/// Standalone selection and policy provenance required for publication Jobs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PublicationMetadata {
+    pub(crate) destination: PathBuf,
+    pub(crate) destination_selection: DestinationSelection,
+    pub(crate) workspace: PathBuf,
+    pub(crate) workspace_selection: WorkspaceSelection,
+    pub(crate) conflict_policy: ConflictPolicyRecord,
+    pub(crate) conflict_policy_provenance: ConflictPolicyProvenance,
+}
+
 impl WorkspaceSelection {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -128,6 +144,23 @@ impl ConflictPolicyRecord {
             Self::Replace => "replace",
             Self::Skip => "skip",
         }
+    }
+
+    pub(crate) const fn matches_provenance(self, provenance: ConflictPolicyProvenance) -> bool {
+        matches!(
+            (self, provenance),
+            (
+                Self::Fail,
+                ConflictPolicyProvenance::Default | ConflictPolicyProvenance::RetryDefault
+            ) | (
+                Self::Replace,
+                ConflictPolicyProvenance::CliReplace
+                    | ConflictPolicyProvenance::RetryExplicitReplace
+            ) | (
+                Self::Skip,
+                ConflictPolicyProvenance::CliSkip | ConflictPolicyProvenance::RetryExplicitSkip
+            )
+        )
     }
 }
 
@@ -178,6 +211,7 @@ pub(crate) struct AdmissionItem {
     pub(crate) source: PathBuf,
     pub(crate) destination: Option<PathBuf>,
     pub(crate) provenance: Option<serde_json::Value>,
+    pub(crate) evidence: Option<serde_json::Value>,
     pub(crate) split_qualification: Option<SplitQualification>,
     pub(crate) split_manifest_sha256: Option<Sha256Digest>,
 }
@@ -359,12 +393,8 @@ pub(crate) struct AdmissionInput {
     pub(crate) submission_kind: SubmissionKind,
     pub(crate) invocation_cwd: PathBuf,
     pub(crate) source: AdmissionSource,
-    pub(crate) destination: PathBuf,
-    pub(crate) destination_selection: DestinationSelection,
-    pub(crate) workspace: PathBuf,
-    pub(crate) workspace_selection: WorkspaceSelection,
-    pub(crate) conflict_policy: ConflictPolicyRecord,
-    pub(crate) conflict_policy_provenance: ConflictPolicyProvenance,
+    pub(crate) publication_applicability: PublicationApplicability,
+    pub(crate) publication: Option<PublicationMetadata>,
     pub(crate) parent_conflict_policy: Option<ConflictPolicyRecord>,
     pub(crate) parent_conflict_policy_provenance: Option<ConflictPolicyProvenance>,
     pub(crate) parent_job_id: Option<String>,
@@ -413,12 +443,12 @@ pub(crate) struct JobDetail {
     pub(crate) invocation_cwd: Option<String>,
     pub(crate) source: Option<String>,
     pub(crate) batch_source_intent: Option<BatchSourceIntent>,
-    pub(crate) destination: String,
-    pub(crate) destination_selection: String,
-    pub(crate) workspace: String,
-    pub(crate) workspace_selection: String,
-    pub(crate) conflict_policy: String,
-    pub(crate) conflict_policy_provenance: String,
+    pub(crate) destination: Option<String>,
+    pub(crate) destination_selection: Option<String>,
+    pub(crate) workspace: Option<String>,
+    pub(crate) workspace_selection: Option<String>,
+    pub(crate) conflict_policy: Option<String>,
+    pub(crate) conflict_policy_provenance: Option<String>,
     pub(crate) parent_conflict_policy: Option<String>,
     pub(crate) parent_conflict_policy_provenance: Option<String>,
     pub(crate) retry_scope: String,
@@ -497,6 +527,8 @@ pub(crate) fn operation_outcome(outcome: OperationOutcome) -> &'static str {
         OperationOutcome::Converted => "converted",
         OperationOutcome::AlreadyUpToDate => "already_up_to_date",
         OperationOutcome::Skipped => "skipped",
+        OperationOutcome::Trimmed => "trimmed",
+        OperationOutcome::AlreadyTrimmed => "already_trimmed",
         _ => "unknown",
     }
 }

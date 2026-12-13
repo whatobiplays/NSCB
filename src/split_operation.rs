@@ -2618,9 +2618,11 @@ fn execute_split_macos(
     cancellation: Option<CancellationHandle>,
 ) -> OperationResult {
     let output = output_paths_from_snapshot(&plan.snapshot, None);
-    let mut admission = match session
-        .admit_with_cancellation(cancellation.as_ref(), Some(plan.snapshot.source.size()))
-    {
+    let mut admission = match session.admit_with_cancellation(
+        cancellation.as_ref(),
+        Some(plan.snapshot.source.size()),
+        crate::PublicationApplicability::Publishing,
+    ) {
         Ok(admission) => admission,
         Err(code) => {
             return OperationResult::split_failure(
@@ -11800,7 +11802,9 @@ mod producer_tests {
         )
         .unwrap();
         let session = OperationSession::new();
-        let _admission = session.admit_with_cancellation(None, Some(1)).unwrap();
+        let _admission = session
+            .admit_with_cancellation(None, Some(1), crate::PublicationApplicability::Publishing)
+            .unwrap();
         let waiter_session = session.clone();
         let (contended_tx, contended_rx) = mpsc::channel();
 
@@ -15128,7 +15132,9 @@ mod producer_tests {
             None,
         )
         .unwrap();
-        let _admission = session.admit_with_cancellation(None, None).unwrap();
+        let _admission = session
+            .admit_with_cancellation(None, None, crate::PublicationApplicability::Publishing)
+            .unwrap();
         let parent_path = bundle.parent().unwrap();
         let destination_lock = acquire_destination_lock(
             &recovery_plan.state.destination_parent,

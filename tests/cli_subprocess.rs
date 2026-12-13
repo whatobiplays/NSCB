@@ -374,7 +374,7 @@ fn normal_executable_treats_an_unknown_long_option_as_a_usage_error() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         output.stderr,
-        b"Usage: nscb probe <path> [--json]\n       nscb finalize-split-set <canonical-directory> [--json]\n"
+        b"Usage: nscb probe <path> [--json]\n       nscb finalize-split-set <canonical-directory> [--json]\n       nscb xci-trim --source <path> --output <path> --workspace <path> --xci-verification-key <path> [--json | --jsonl]\n"
     );
 }
 

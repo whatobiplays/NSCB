@@ -52,6 +52,14 @@ mod verification;
 mod xci_format;
 mod xci_to_nsp;
 mod xci_to_xcz;
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "XCI verification execution is restricted to macOS."
+    )
+)]
+mod xci_trimming;
 mod xcz_to_xci;
 
 #[cfg(test)]
@@ -136,9 +144,10 @@ pub use operation::{
     OperationArtifactRole, OperationCompletion, OperationError, OperationEvent,
     OperationEventConsumer, OperationEventKind, OperationFailure, OperationFailureCode,
     OperationKind, OperationMilestone, OperationOutcome, OperationPlan, OperationPlanSnapshot,
-    OperationResult, OperationSession, OperationSessionPhase, OperationSessionSnapshot,
-    OperationSessionStatus, PlannedArtifact, PlannedContentGroup, PlannedContentMember,
-    PlannedEffect, PlannedSource, RepackRequest, StagingStrategy,
+    OperationPublicationSnapshot, OperationResult, OperationSession, OperationSessionPhase,
+    OperationSessionSnapshot, OperationSessionStatus, PlannedArtifact, PlannedContentGroup,
+    PlannedContentMember, PlannedEffect, PlannedSource, PublicationApplicability, RepackRequest,
+    StagingStrategy,
 };
 pub use split_manifest::SplitLayout;
 pub use split_operation::{
@@ -176,4 +185,5 @@ pub use verification::{
 };
 pub use xci_to_nsp::XciToNspRequest;
 pub use xci_to_xcz::XciToXczRequest;
+pub use xci_trimming::XciTrimRequest;
 pub use xcz_to_xci::XczToXciRequest;

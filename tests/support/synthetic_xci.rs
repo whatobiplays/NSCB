@@ -649,6 +649,39 @@ pub fn with_compressed_second_secure_member() -> Fixture {
     ))
 }
 
+pub fn with_page_aligned_compressed_secure_member() -> Fixture {
+    let nsp = crate::synthetic_nsp_qualification::valid();
+    let package = canonical_package(&nsp.meta_nca, &nsp.program_nca);
+    let compressed = ncz_member();
+    let initial_padding = [0_u8];
+    let initial = build_profile(
+        &nsp.meta_nca,
+        &nsp.program_nca,
+        &package,
+        &nsp.key_file,
+        ["compressed.ncz", "normal.nca"],
+        &["update", "normal", "secure"],
+        None,
+        2,
+        Some([&compressed, &nsp.program_nca]),
+        &[("trim-padding.bin", &initial_padding)],
+    );
+    let padding_length = 1 + ((0x200 - initial.image.len() % 0x200) % 0x200);
+    let padding = vec![0_u8; padding_length];
+    build_profile(
+        &nsp.meta_nca,
+        &nsp.program_nca,
+        &package,
+        &nsp.key_file,
+        ["compressed.ncz", "normal.nca"],
+        &["update", "normal", "secure"],
+        None,
+        2,
+        Some([&compressed, &nsp.program_nca]),
+        &[("trim-padding.bin", &padding)],
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_profile(
     meta_nca: &[u8],

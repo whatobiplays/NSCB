@@ -236,7 +236,8 @@ pub(super) fn plan(
 ) -> Result<OperationPlan, super::OperationError> {
     use super::{
         ConflictPolicy, DestinationBaseline, OperationArtifactRole, OperationKind,
-        OperationPlanSnapshot, PlannedArtifact, PlannedEffect, PlannedSource, StagingStrategy,
+        OperationPlanSnapshot, OperationPublicationSnapshot, PlannedArtifact, PlannedEffect,
+        PlannedSource, StagingStrategy,
     };
     use crate::extraction::resolve_extraction;
     use crate::provider::keys::{MAX_KEY_FILE_BYTES, read_header_key};
@@ -701,21 +702,43 @@ pub(super) fn plan(
             path: source.path.clone(),
             identity: source_baseline.identity.fingerprint(),
             size: source_baseline.snapshot.len,
-            sha256: source_baseline.sha256,
+            sha256: Some(source_baseline.sha256),
         },
         sources: Vec::new(),
         qualification_key: None,
         content_groups: Vec::new(),
         extraction_manifest: Some(manifest.clone()),
         extraction_container: manifest_container.clone(),
-        output_paths,
-        destination: destination.path.clone(),
-        workspace: workspace.path.clone(),
-        staging_strategy,
-        staging_parent_identity: destination_identity.fingerprint(),
-        destination_lock_path,
-        conflict_policy: ConflictPolicy::Fail,
-        destination_baseline: destination_state,
+        publication: Some(OperationPublicationSnapshot {
+            output_paths,
+            destination: destination.path.clone(),
+            workspace: workspace.path.clone(),
+            staging_strategy,
+            staging_parent_identity: destination_identity.fingerprint(),
+            destination_lock_path: destination_lock_path.clone(),
+            conflict_policy: ConflictPolicy::Fail,
+            destination_baseline: destination_state,
+            planned_artifacts: vec![
+                PlannedArtifact {
+                    role: OperationArtifactRole::PrivateStagingDirectory,
+                    path: stage_path.clone(),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+                PlannedArtifact {
+                    role: OperationArtifactRole::StagedOutput,
+                    path: stage_path.join(destination_name),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+                PlannedArtifact {
+                    role: OperationArtifactRole::PublishedDestination,
+                    path: destination.path.clone(),
+                    expected_length: None,
+                    expected_sha256: None,
+                },
+            ],
+        }),
         required_providers: Vec::new(),
         required_keys: if matches!(&profile, ExtractionProfile::NspProgram(_)) {
             vec![
@@ -731,26 +754,6 @@ pub(super) fn plan(
             PlannedEffect::CreatePrivateStagingDirectory,
             PlannedEffect::CreateStagingFile,
             PlannedEffect::CreateDestination,
-        ],
-        planned_artifacts: vec![
-            PlannedArtifact {
-                role: OperationArtifactRole::PrivateStagingDirectory,
-                path: stage_path.clone(),
-                expected_length: None,
-                expected_sha256: None,
-            },
-            PlannedArtifact {
-                role: OperationArtifactRole::StagedOutput,
-                path: stage_path.join(destination_name),
-                expected_length: None,
-                expected_sha256: None,
-            },
-            PlannedArtifact {
-                role: OperationArtifactRole::PublishedDestination,
-                path: destination.path.clone(),
-                expected_length: None,
-                expected_sha256: None,
-            },
         ],
     };
 
@@ -806,15 +809,19 @@ pub(super) fn plan(
         snapshot,
         source,
         source_baseline,
-        workspace,
-        destination,
-        destination_baseline: None,
-        already_up_to_date: false,
-        skipped: false,
-        stage_directory_name: Some(stage_directory_name),
-        stage_file_name: None,
-        backup_name: None,
-        published_recovery_name: None,
+        xci_trim: None,
+        publication: Some(super::OperationPublicationAuthority {
+            workspace,
+            destination,
+            destination_baseline: None,
+            destination_lock_path,
+            already_up_to_date: false,
+            skipped: false,
+            stage_directory_name: Some(stage_directory_name),
+            stage_file_name: None,
+            backup_name: None,
+            published_recovery_name: None,
+        }),
         multi_content: None,
         xci_to_nsp: None,
         xci_to_xcz: None,
@@ -1338,31 +1345,44 @@ pub(super) fn execute_unix(
         .ok_or(OperationFailureCode::StalePlan)?;
     super::check_cancelled(session)?;
     super::validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::StalePlan)?;
-    super::validate_file_route(&plan.destination, None)
+    super::validate_file_route(&plan.publication_authority().destination, None)
         .map_err(|_| OperationFailureCode::StalePlan)?;
     super::validate_file_route(&extraction.key_file, None)
         .map_err(|_| OperationFailureCode::StalePlan)?;
-    super::validate_directory_route(&plan.workspace, None)
+    super::validate_directory_route(&plan.publication_authority().workspace, None)
         .map_err(|_| OperationFailureCode::StalePlan)?;
 
     let source_directory = super::open_directory(&plan.source.parent)
         .map_err(|_| OperationFailureCode::SourceUnavailable)?;
-    let destination_anchor = super::open_directory(plan.destination.anchor())
-        .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
+    let destination_anchor =
+        super::open_directory(plan.publication_authority().destination.anchor())
+            .map_err(|_| OperationFailureCode::DestinationUnavailable)?;
     let workspace_anchor = plan
+        .publication_authority()
         .workspace
         .identity
-        .map(|_| plan.workspace.path.as_path())
-        .or(plan.workspace.creation_parent.as_deref())
+        .map(|_| plan.publication_authority().workspace.path.as_path())
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent
+            .as_deref())
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     let workspace_directory = super::open_directory(workspace_anchor)
         .map_err(|_| OperationFailureCode::WorkspaceUnavailable)?;
     super::verify_directory_identity(&source_directory, plan.source.parent_identity)?;
-    super::verify_directory_identity(&destination_anchor, plan.destination.parent_identity)?;
+    super::verify_directory_identity(
+        &destination_anchor,
+        plan.publication_authority().destination.parent_identity,
+    )?;
     let workspace_identity = plan
+        .publication_authority()
         .workspace
         .identity
-        .or(plan.workspace.creation_parent_identity)
+        .or(plan
+            .publication_authority()
+            .workspace
+            .creation_parent_identity)
         .ok_or(OperationFailureCode::WorkspaceUnavailable)?;
     super::verify_directory_identity(&workspace_directory, workspace_identity)?;
     if !super::qualified_local_apfs_volume(&destination_anchor)
@@ -1397,10 +1417,16 @@ pub(super) fn execute_unix(
         prepare_extraction_runtime(source_file, plan, extraction, session)?;
 
     let mut destination_directory = destination_anchor;
-    if plan.destination.creation_parent.is_some() {
-        super::validate_file_route(&plan.destination, None)
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_some()
+    {
+        super::validate_file_route(&plan.publication_authority().destination, None)
             .map_err(|_| OperationFailureCode::StalePlan)?;
         let parent_name = plan
+            .publication_authority()
             .destination
             .parent
             .file_name()
@@ -1431,25 +1457,36 @@ pub(super) fn execute_unix(
     }
     let destination_parent_identity = handle_identity(&destination_directory)
         .ok_or(OperationFailureCode::UnsupportedCapability)?;
-    if plan.destination.creation_parent.is_none()
-        && destination_parent_identity != plan.destination.parent_identity
+    if plan
+        .publication_authority()
+        .destination
+        .creation_parent
+        .is_none()
+        && destination_parent_identity != plan.publication_authority().destination.parent_identity
     {
         return Err(OperationFailureCode::StalePlan);
     }
     *outputs.destination_parent_identity = Some(destination_parent_identity);
-    super::validate_file_route(&plan.destination, Some(destination_parent_identity))
-        .map_err(|_| OperationFailureCode::StalePlan)?;
-    ensure_destination_absent(&destination_directory, &plan.destination.name)?;
+    super::validate_file_route(
+        &plan.publication_authority().destination,
+        Some(destination_parent_identity),
+    )
+    .map_err(|_| OperationFailureCode::StalePlan)?;
+    ensure_destination_absent(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )?;
 
     let lock_name = plan
-        .snapshot
+        .publication_authority()
         .destination_lock_path
         .file_name()
         .ok_or(OperationFailureCode::UnsafePath)?
         .to_os_string();
-    if lock_name == plan.destination.name
-        || (plan.source.parent == plan.destination.parent && lock_name == plan.source.name)
-        || (extraction.key_file.parent == plan.destination.parent
+    if lock_name == plan.publication_authority().destination.name
+        || (plan.source.parent == plan.publication_authority().destination.parent
+            && lock_name == plan.source.name)
+        || (extraction.key_file.parent == plan.publication_authority().destination.parent
             && lock_name == extraction.key_file.name)
     {
         return Err(OperationFailureCode::UnsafePath);
@@ -1457,7 +1494,7 @@ pub(super) fn execute_unix(
     let destination_lock = super::acquire_destination_lock(
         &destination_directory,
         &lock_name,
-        &plan.destination.parent,
+        &plan.publication_authority().destination.parent,
         &plan.source_baseline,
         None,
         session,
@@ -1477,7 +1514,10 @@ pub(super) fn execute_unix(
     super::verify_source_entry(plan, &source_directory)?;
     super::verify_conversion_key_identity(plan)?;
     verify_extraction_key_handle(&mut extraction_runtime, extraction)?;
-    ensure_destination_absent(&destination_directory, &plan.destination.name)?;
+    ensure_destination_absent(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )?;
 
     let manifest_bytes = extraction
         .manifest_json_bytes()
@@ -1495,13 +1535,18 @@ pub(super) fn execute_unix(
     )?;
 
     let stage_directory_name = plan
+        .publication_authority()
         .stage_directory_name
         .as_deref()
         .ok_or(OperationFailureCode::StalePlan)?;
-    let stage_directory_path = plan.workspace.path.join(stage_directory_name);
+    let stage_directory_path = plan
+        .publication_authority()
+        .workspace
+        .path
+        .join(stage_directory_name);
     let (stage_directory, _stage_directory_identity) = super::create_private_stage_directory(
         &workspace_directory,
-        &plan.workspace.path,
+        &plan.publication_authority().workspace.path,
         stage_directory_name,
         outputs.artifacts,
         outputs.cleanup_artifact_retained,
@@ -1538,7 +1583,10 @@ pub(super) fn execute_unix(
         Some(workspace_identity),
         Some(destination_parent_identity),
     )?;
-    ensure_destination_absent(&destination_directory, &plan.destination.name)?;
+    ensure_destination_absent(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )?;
 
     let destination_artifact_directory = destination_directory
         .try_clone()
@@ -1559,7 +1607,10 @@ pub(super) fn execute_unix(
     verify_source_for_promotion(plan, &source_directory, source_file, session, checkpoint)?;
     super::verify_conversion_key_identity(plan)?;
     verify_extraction_key_handle(&mut extraction_runtime, extraction)?;
-    ensure_destination_absent(&destination_directory, &plan.destination.name)?;
+    ensure_destination_absent(
+        &destination_directory,
+        &plan.publication_authority().destination.name,
+    )?;
     validate_bundle_tree(
         &bundle_directory,
         extraction,
@@ -1595,7 +1646,7 @@ pub(super) fn execute_unix(
         &stage_directory,
         bundle_name,
         &destination_directory,
-        &plan.destination.name,
+        &plan.publication_authority().destination.name,
     );
     if promotion.is_ok() {
         outputs.milestones.push(OperationMilestone::Published);
@@ -1664,15 +1715,22 @@ pub(super) fn execute_unix(
     checkpoint(super::ExecutionCheckpoint::AfterPromotion);
 
     let postcondition = (|| {
-        super::validate_file_route(&plan.destination, Some(destination_parent_identity))
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-        let current_parent = super::open_directory(&plan.destination.parent)
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        super::validate_file_route(
+            &plan.publication_authority().destination,
+            Some(destination_parent_identity),
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        let current_parent =
+            super::open_directory(&plan.publication_authority().destination.parent)
+                .map_err(|_| OperationFailureCode::PublicationUncertain)?;
         if handle_identity(&current_parent) != Some(destination_parent_identity) {
             return Err(OperationFailureCode::PublicationUncertain);
         }
-        let published = super::open_directory_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        let published = super::open_directory_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
         if handle_identity(&published) != Some(bundle_identity) {
             return Err(OperationFailureCode::PublicationUncertain);
         }
@@ -1682,14 +1740,20 @@ pub(super) fn execute_unix(
             .map_err(|_| OperationFailureCode::PublicationUncertain)?;
         super::verify_conversion_key_identity(plan)
             .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-        let named_again = super::open_directory_at(&destination_directory, &plan.destination.name)
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        let named_again = super::open_directory_at(
+            &destination_directory,
+            &plan.publication_authority().destination.name,
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
         if handle_identity(&named_again) != Some(bundle_identity) {
             return Err(OperationFailureCode::PublicationUncertain);
         }
-        super::validate_file_route(&plan.destination, Some(destination_parent_identity))
-            .map_err(|_| OperationFailureCode::PublicationUncertain)?;
-        let final_parent = super::open_directory(&plan.destination.parent)
+        super::validate_file_route(
+            &plan.publication_authority().destination,
+            Some(destination_parent_identity),
+        )
+        .map_err(|_| OperationFailureCode::PublicationUncertain)?;
+        let final_parent = super::open_directory(&plan.publication_authority().destination.parent)
             .map_err(|_| OperationFailureCode::PublicationUncertain)?;
         if handle_identity(&final_parent) != Some(destination_parent_identity) {
             return Err(OperationFailureCode::PublicationUncertain);
@@ -1798,11 +1862,11 @@ fn update_published_artifact(
         .find(|artifact| artifact.id == artifact_id)
         .ok_or(OperationFailureCode::PublicationUncertain)?;
     artifact.parent_artifact_id = None;
-    artifact.relative_name = PathBuf::from(&plan.destination.name);
+    artifact.relative_name = PathBuf::from(&plan.publication_authority().destination.name);
     artifact.parent_identity = Some(destination_parent_identity);
     artifact.directory = destination_directory;
-    artifact.name = plan.destination.name.clone();
-    artifact.path = plan.destination.path.clone();
+    artifact.name = plan.publication_authority().destination.name.clone();
+    artifact.path = plan.publication_authority().destination.path.clone();
     artifact.identity = Some(identity);
     artifact.kind = super::OwnedArtifactKind::Directory;
     artifact.role = super::OperationArtifactRole::PublishedDestination;
@@ -1841,14 +1905,17 @@ fn observed_destination_entry(
     plan: &OperationPlan,
     held_destination_parent: &File,
 ) -> Option<(crate::file_identity::FileIdentity, Option<u64>)> {
-    let current_parent = std::fs::canonicalize(&plan.destination.requested_parent)
-        .ok()
-        .and_then(|path| super::open_directory(&path).ok());
+    let current_parent =
+        std::fs::canonicalize(&plan.publication_authority().destination.requested_parent)
+            .ok()
+            .and_then(|path| super::open_directory(&path).ok());
     let parent = current_parent.as_ref().unwrap_or(held_destination_parent);
-    if let Ok(directory) = super::open_directory_at(parent, &plan.destination.name) {
+    if let Ok(directory) =
+        super::open_directory_at(parent, &plan.publication_authority().destination.name)
+    {
         return handle_identity(&directory).map(|identity| (identity, None));
     }
-    let file = super::open_file_at(parent, &plan.destination.name).ok()?;
+    let file = super::open_file_at(parent, &plan.publication_authority().destination.name).ok()?;
     let identity = handle_identity(&file)?;
     let length = file.metadata().ok().map(|metadata| metadata.len());
     Some((identity, length))

@@ -301,7 +301,12 @@ fn already_up_to_date_reports_zero_completed_bytes_and_the_planned_total() {
 fn terminal_result_carries_actionable_artifact_identity() {
     let (_root, source, destination, workspace) = fixture();
     let plan = make_plan(&source, &destination, &workspace);
-    let baseline = plan.snapshot().destination_baseline().clone();
+    let baseline = plan
+        .snapshot()
+        .publication()
+        .expect("copy-through plan publishes")
+        .destination_baseline()
+        .clone();
     let session = OperationSession::new();
 
     let result = Engine::new().execute_operation(plan, &session);

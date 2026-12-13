@@ -252,8 +252,9 @@ fn assert_extraction_hard_link_is_rejected(
         },
         str::to_owned,
     );
-    let staging_path = plan.workspace.path.join(
-        plan.stage_directory_name
+    let staging_path = plan.publication_authority().workspace.path.join(
+        plan.publication_authority()
+            .stage_directory_name
             .as_deref()
             .expect("extraction plans have a staging directory"),
     );
@@ -398,8 +399,9 @@ fn assert_unexpected_staged_entry_is_rejected(entry_kind: UnexpectedStagedEntry)
     std::fs::write(&outside_sentinel, b"preserve outside target").expect("write outside sentinel");
     let cancellation = CancellationHandle::new();
     let plan = extraction_plan(&source, &key_file, &destination, cancellation.clone());
-    let staging_path = plan.workspace.path.join(
-        plan.stage_directory_name
+    let staging_path = plan.publication_authority().workspace.path.join(
+        plan.publication_authority()
+            .stage_directory_name
             .as_deref()
             .expect("extraction plans have a staging directory"),
     );
@@ -502,8 +504,9 @@ fn assert_prepublication_io_failure(point: ExtractionIoFailurePoint) {
 
     let cancellation = CancellationHandle::new();
     let plan = extraction_plan(&source, &key_file, &destination, cancellation.clone());
-    let staging_path = plan.workspace.path.join(
-        plan.stage_directory_name
+    let staging_path = plan.publication_authority().workspace.path.join(
+        plan.publication_authority()
+            .stage_directory_name
             .as_deref()
             .expect("extraction plans have a staging directory"),
     );

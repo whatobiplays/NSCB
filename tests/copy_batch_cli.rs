@@ -1518,7 +1518,8 @@ fn failed_item_retry_preserves_qualified_split_preflight_without_copying_parts()
         provenance["split_qualification"]["original_sha256"]
             .as_str()
             .map(str::len),
-        Some(64)
+        Some(64),
+        "publishing retry provenance retains its qualified source hash"
     );
     assert_eq!(
         provenance["split_qualification"]["manifest_sha256"]

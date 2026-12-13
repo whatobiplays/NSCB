@@ -5,12 +5,13 @@
 Persistent standalone state is owned by the `nscb` executable, not by the
 public Engine library. The `src/standalone` binary-only module handles global
 information commands, configuration, key replacement, native paths, the
-implicit Copy destination, and durable Job history. The embedded `Engine`,
-operation request types,
-and publication model receive only explicitly resolved values from the
-standalone adapter. The copy-through resolver also supports one missing final
-destination-directory component beneath an existing canonical anchor. Immutable
-planning records that state without creating or write-probing the directory;
+implicit Copy destination, and durable Job history. Engine execution uses a
+private optional publication authority. Its public immutable plan snapshot
+reports publication through a separate optional value. Destination and
+workspace selections, conflict-policy provenance, configuration, and history
+remain in the standalone layer. The copy-through resolver also supports one
+missing final destination-directory component beneath an existing canonical
+anchor. Immutable planning records that state without creating or write-probing the directory;
 execution revalidates the anchor and creates the directory before publication.
 
 This boundary keeps embedded hosts in control of runtime, storage, lifecycle,
@@ -85,7 +86,7 @@ a bounded busy timeout. A cross-process schema-initialization lock serializes
 first use and migration. It prevents two processes from racing while creating
 the database, changing journal mode, or applying a schema migration.
 
-The current schema is version 5. A single Copy keeps its filesystem path in
+The current schema is version 6. A single Copy keeps its filesystem path in
 `jobs.source`; an independent batch leaves that column `NULL`. A tagged
 `batch_intents` row stores the ordered batch plan. The separate tagged
 `batch_source_intents` row stores each item's source path and selection
@@ -105,6 +106,25 @@ not match the submission kind. Three v5 triggers require every checkpoint to
 belong to an `independent_batch` Job, including direct inserts, checkpoint
 updates, and changes to a checkpoint-owning Job's submission kind. Health
 validation checks both the trigger definitions and existing checkpoint owners.
+
+Schema v6 allows exactly `not_started`, `unknown`, `uncertain`,
+`published_unresolved`, `completed`, `not_completed`, and `not_applicable` as
+publication states. Each of the six publishing states requires non-NULL values
+for `destination`, `destination_selection`, `workspace`, `workspace_selection`,
+`conflict_policy`, and `conflict_policy_provenance`. `not_applicable` requires
+all six fields to be NULL. SQL enforces this state and presence contract; it
+does not add value-domain or provenance-pair restrictions. Typed admission and
+actionable-intent reconstruction validate values before execution or retry.
+History inspection preserves legacy values, and migration does not normalize
+them. Invalid actionable retry inputs continue to fail before admission.
+
+Jobs also carry a typed operation kind. `xci_trim` is valid only for XCI trim
+outcomes: `trimmed` requires a successful publishing Job with all six
+publication fields, while `already_trimmed` requires successful
+`not_applicable` completion with all six fields absent and no artifacts. The
+history completion transaction checks kind, state, outcome, applicability,
+metadata presence, and artifact consistency together. XCI-trim retry is
+rejected before admission.
 
 After planning succeeds, the process locks one persistent entry in the fixed
 slot registry before opening the admission writer transaction. The admission
@@ -127,12 +147,31 @@ SQLite slot mapping. The Job ID and claim token are stored in SQLite and
 rechecked in the recovery transaction; legacy V2 owner fields, when present,
 must match those values. Lease acquisition failure, token mismatch, missing
 slot evidence, or ambiguity preserves the current state. Lock release proves
-the previous owner exited; it does not justify reusing a slot whose publication
-outcome is unresolved. Such a claim remains blocking until a separately
-justified reconciliation transition.
-The Job record retains source intent, selected destination and workspace
-provenance, conflict policy provenance, retry linkage, completion snapshot,
-item evidence, and observed operation artifacts needed for reconciliation.
+the previous owner exited; a publishing claim whose outcome is unresolved
+remains blocking until a separately justified reconciliation transition.
+History retains common source intent, completion snapshots, and item evidence
+needed for reconciliation. Publishing Jobs also retain selected destination and
+workspace, conflict-policy provenance, and returned publication artifacts.
+Retry Jobs retain their parent and conflict-policy lineage.
+
+Publication applicability comes from the immutable typed plan, not from the
+operation outcome. A no-publication admission creates one Job with no assigned
+item destinations, batch or batch-source intent, parent or retry lineage, or
+artifacts. An unassigned item destination uses the existing unassigned
+representation. The Job does not resolve or inspect destination or workspace
+paths, acquire destination locks, stage files, or publish output. No-publication
+batch, retry, failed-item retry, and artifact support are excluded.
+
+The no-publication Job keeps `not_applicable` through admission, execution,
+terminal success, failure, cancellation, and interruption reconciliation. Its
+claim remains active during execution and is released in the same transaction
+as terminal completion. Interruption reconciliation releases the claim only
+after acquiring the slot lease and verifying the stable slot ID, exact Job ID,
+claim token, outstanding claim, and registry ownership. It then marks the Job
+interrupted and releases the claim atomically. The interrupted record remains
+nonpruneable. Missing or contradictory ownership evidence fails closed without
+changing the Job or claim. Publishing interruption retains the existing
+`unknown` state and unresolved claim behavior.
 
 Completion updates are committed before terminal JSON/JSONL or human delivery.
 If that update fails after filesystem execution, the CLI reports a stable
@@ -140,6 +179,15 @@ history error and keeps the prior running record available for later
 interruption/reconciliation; it never reports an untracked success silently.
 History never stores copied content bytes, keys, credentials, helper output,
 or secret values.
+
+Private-image redaction follows the `xci_trim` operation identity, regardless
+of whether the Job publishes. Remove private source and derived output hashes
+from admission, result, snapshot, item, provenance, and artifact evidence,
+including failed and uncertain publishing attempts. Preserve path, length,
+filesystem identity, role, and status evidence needed for reconciliation.
+Existing unrelated publishing and Split qualification hashes keep their
+current representation. The v5-to-v6 migration copies existing JSON unchanged;
+historical records remain inspectable as stored.
 
 For an independent batch, the host checkpoint is committed after every item
 before the next item starts. The item checkpoint transaction updates its
@@ -163,6 +211,8 @@ terminal Jobs with `pruneable = 1`. Interrupted Jobs and Jobs with uncertain
 publication, cleanup retention, or retained artifact evidence use
 `pruneable = 0` and do not count against that ordinary cap. Unresolved
 protected evidence may raise the total above 1,000 until reconciliation.
+Settled, artifact-free terminal no-publication Jobs may use `pruneable = 1` and
+count toward the same cap; interrupted no-publication Jobs remain nonpruneable.
 Parent linkage is a textual Job ID, so a child remains inspectable if its
 parent record is pruned.
 `jobs clear` deletes terminal history rows and cascading item/artifact rows in
@@ -195,10 +245,10 @@ DDL runs, NSCB creates or verifies `jobs.sqlite3.v4.bak` against the v4 schema
 and all logical rows. A pending v4 database created by an older binary can
 still have `user_version = 0`; NSCB accepts that marker only for a complete
 pending v4 schema without v5 triggers. Its backup keeps marker 0 while using
-the `.v4.bak` name. Fresh v5 schema creation commits `user_version = 5` with
+the `.v4.bak` name. Fresh v6 schema creation commits `user_version = 6` with
 the schema, before lease-slot initialization. The registry remains pending
 until slot initialization finishes. Both ready and pending v5 databases carry
-marker 5, so a v4 binary rejects them.
+marker 5, so a v4 binary rejects them. A v5 binary rejects v6 databases.
 
 Backup verification compares the schema and logical table rows. SQLite may
 create or update journal, WAL, and SHM files during ordinary database work;
@@ -221,9 +271,44 @@ where SQLite could replay the v5 WAL into it. Preserve the persistent lease
 slot registry and its files; do not regenerate slot IDs, clear claims, or
 reset lease authority. Before reopening history, reconcile the restored claim
 rows with the preserved slot mapping and files. Leave the database offline if
-any claim is unresolved or the mapping does not agree. A v3 binary rejects v4
-and v5 databases; a v4 binary rejects v5. Restoring a matching pre-migration
-snapshot is required before using an older binary.
+any claim is unresolved or the mapping does not agree. A v3 binary rejects v4,
+v5, and v6 databases; a v4 binary rejects v5 and v6. Restoring a matching
+pre-migration snapshot is required before using an older binary.
+
+### Version 5 to version 6 migration
+
+The v4-to-v5 migration always writes schema marker 5 and validates a v5
+schema. A pending v4 database with marker 0 remains eligible for the existing
+recovery path: validate it as pending v4, migrate it to v5, then apply v5-to-v6.
+The v5-to-v6 migration makes a durable, verified `jobs.sqlite3.v5.bak` before
+changing the database and preserves the v5 source marker in that backup.
+
+The v5-to-v6 Jobs-table rebuild runs transactionally. Configure foreign-key
+enforcement outside the transaction as SQLite requires. Inside the migration
+transaction, temporarily remove the eight inherited child-table owner
+triggers that query `jobs`: the insert and update triggers on `batch_intents`,
+`batch_source_intents`, `job_artifacts`, and `batch_item_checkpoints`. Rebuild
+`jobs`, then restore those triggers and all Jobs-owned triggers, indexes, and
+other inherited schema objects from version-controlled v6 migration
+definitions. Do not replay arbitrary SQL from the live catalog. Use the
+catalog to validate the resulting schema, including inherited constraints,
+indexes, foreign keys, trigger definitions, and trigger attachment tables.
+Run `PRAGMA foreign_key_check` before commit and again after foreign-key
+enforcement is restored. The replacement Jobs definition retains its inherited
+checks, unique constraints, and foreign keys; the migration recreates inherited
+indexes and triggers from the version-controlled definitions.
+
+Before commit, validate the v6 state and metadata-presence contract, artifact
+ownership, registry state, and every inherited row. Preserve all v5 metadata
+and JSON evidence exactly; do not normalize historical values. The migration
+adds no SQL value-domain restriction for selection or provenance metadata. A
+DDL or validation failure rolls back the table replacement, removed triggers,
+and version marker together. Initialization, migration dispatch, health
+validation, recovery backups, and registry finalization recognize version 6;
+the registry becomes ready only after lease-slot initialization succeeds.
+Migration regressions use the actual inherited cross-table triggers to verify
+successful replacement and inject a post-replacement failure to confirm full
+rollback of the Jobs table, data, trigger set, and version marker.
 
 On Unix, directory creation, lock-file opens, and database or backup preflight
 opens use directory descriptors and no-follow opens for path components. The
@@ -385,6 +470,10 @@ resolved again from current configuration. A host-default workspace is selected
 under the current host environment. Missing source or invalid current
 prerequisites fail before admission.
 
+No-publication Jobs remain ineligible for retry. `jobs retry` rejects them
+before planning or admission, and failed-item retry remains limited to
+independent batches.
+
 Every admitted Job stores its invocation directory. Relative explicit paths in
 an older Job are anchored to that stored directory, while implicit destination
 and workspace choices are resolved again. The retry records the directory of
@@ -398,10 +487,13 @@ It selects only stored item rows in state `failed`, preserving their keys,
 sources, destinations, path bases, and order without re-expansion. Unsupported
 kinds, malformed intent, invalid successor states, empty selections, and
 missing absolute invocation context are rejected before planning or admission.
-For a failed qualified Split item, provenance also stores the exact manifest
-digest. Retry resolves that saved logical path under the current trust store
-and rejects the whole batch if the receipt, manifest, or member set no longer
-matches. It does not reopen the input list or add selections.
+For a failed qualified Split item, provenance stores the exact manifest digest
+and public qualification metadata. Publishing Split qualification hashes keep
+their existing representation; no-publication hash redaction does not apply to
+them. Retry resolves the saved logical path under the current trust store,
+checks the receipt, manifest, and member set, then uses the current
+qualification for planning. It rejects the whole batch when a check fails.
+Retry does not reopen the input list or add selections.
 
 Each retry is a fresh request and starts with the refuse policy, recording
 `retry_default` regardless of the parent's policy. It does not inherit
@@ -464,3 +556,66 @@ migration, retention, clear, and output. They also verify that an unsupported
 failed-item retry is rejected before admission. Portable schema and
 path-composition tests keep other targets compiling but do not qualify their
 native SQLite locking, permissions, crash durability, or filesystem behavior.
+
+## XCI trim lifecycle
+
+`xci-trim` is a standalone command. It accepts the source, required output and
+workspace operands, and a per-invocation `--xci-verification-key` path. The
+Engine retains filesystem execution authority in a typed XCI-trim plan;
+inspection snapshots contain no key path or private image digest. Standalone
+selection provenance remains outside the Engine. A completed trim reports
+`trimmed`; a validated source whose exclusive endpoint equals its file length
+reports `already_trimmed` without resolving or touching output or workspace
+paths.
+
+No-publication admission is limited to one `xci_trim` Job with no assigned item
+destination, batch intent, parent or retry lineage, or artifact. The
+`not_applicable` state persists through execution, terminal completion,
+cancellation, and verified interruption reconciliation. A no-publication Job
+claim is released atomically after verified interruption reconciliation, and
+the interrupted record remains nonpruneable. Missing or contradictory
+ownership evidence leaves the claim unresolved. Publishing uncertainty keeps
+the established claim and recovery semantics.
+
+Private test fixtures exercise authenticated XCI planning, execution, history,
+and failure paths through the production typed representation using synthetic
+test keys. Synthetic key injection exists only under test configuration.
+Public facade and subprocess tests confirm that a synthetic key cannot satisfy
+the fixed production identity. Those tests do not replace genuine private
+production verification or native staged-publication qualification.
+
+`tests/job_history_cli.rs` retains the existing publishing persistence-failure
+and human, JSON, and JSONL assertions. XCI-trim completion is committed before
+terminal output. On a persistence failure, human mode suppresses success and
+returns a localized error; JSON and JSONL retain the established `job.result`
+envelope and nested operation result, add `history_error`, and exit nonzero.
+The prior running Job remains available for interruption reconciliation.
+
+## XCI trim assurance applicability
+
+The production XCI trim scope applies to the approved obligations as follows.
+Applicability does not change any obligation's original level or gate.
+
+| Approved assurance obligation | Original level | Original gate | XCI trim applicability |
+| --- | --- | --- | --- |
+| XCI format and partition semantics | L1 | Integration-required | Synthetic controls cover the strict ordinary version-0 profile; genuine private verification remains outstanding. |
+| Explicit typed requests and immutable planning | L2 | Integration-required | Applies to the typed XciTrim plan, fixed-key binding, and separate publication authority. |
+| Deterministic trimming and partition exclusion | L2 | Integration-required | Exact-prefix XCI trimming is in scope; compact partition exclusion remains blocked. |
+| Retained-content integrity and structural postconditions | L2 | Integration-required | Synthetic prefix and staged-profile checks apply; genuine private verification remains outstanding. |
+| Malformed inputs, invalid boundaries, and unsupported profiles | L2 | Integration-required | Synthetic parser, key, signature, suffix, and boundary regressions apply. |
+| Cancellation, stale inputs, and destination conflicts | L2 | Integration-required | Synthetic cancellation and mutation checks apply; existing publishing conflict coverage remains mandatory. |
+| Native staged publication | L2, L3 | Integration-required | The existing fail-only Mac publisher is reused; native staged qualification remains required. |
+| CLI, Engine facade, and machine-output contracts | L2 | Integration-required | Applies to XciTrim attribution, inert no-op paths, localization, and terminal-output compatibility. |
+| Existing conversion and compression regressions | L2 | Integration-required | Existing regression coverage remains mandatory; conversion and compression behavior stays unchanged. |
+| Canonical validation and the eight existing CI jobs | L2 | Integration-required | Run canonical `make all` and all eight jobs. |
+| Independent review and integration overlap review | L1 | Integration-required | Required at integration, including review with the existing device-adapter and native-settlement changes. |
+| Final four-target release qualification | L3 | Release-required | Remains outstanding as a release gate. |
+| Physical Switch testing | — | Excluded | Excluded evidence; it cannot replace another obligation. |
+
+PAC/TAC IDs remain unassigned. Users may provide the fixed production public
+verification identity per invocation. The established trust boundary remains
+in force: NSCB does not distribute key material or accept alternate
+production anchors, synthetic keys, or verification bypasses. XCI trimming
+is an independent implementation slice; compact partition exclusion remains
+blocked. The approved policy reference remains [PROCESS at the pinned
+commit](https://github.com/danielbyon/development-process/blob/cf0537b14343b64f4080ff0c5c5b809ca64fd776/docs/PROCESS.md).
