@@ -1,8 +1,10 @@
 //! Unit coverage for schema recovery, admission, leases, retention, and clearing.
 
 use super::storage::create_recovery_backup;
+#[cfg(target_os = "macos")]
+use super::store::artifact_projection_rows;
 use super::store::{
-    CompletionTestInput, NoPublicationTestTerminal, artifact_projection_rows, classify_publication,
+    CompletionTestInput, NoPublicationTestTerminal, classify_publication,
     completion_entry_is_pruneable, published_destination_artifact_for_test,
     serialize_artifact_projection_evidence, serialize_operation_evidence,
     xci_trim_operation_result_shape_is_valid,
