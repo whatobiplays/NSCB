@@ -26,6 +26,27 @@ const EXPECTED_MODULUS_SHA256: &str =
 const EXPECTED_SPKI_SHA256: &str =
     "03234160223d4e9d2eca7a7481b4c761324d8bb4b84fb47f980c6ba87335e443";
 
+/// Reads the file length observed before parsing without probing past that bound.
+fn read_bounded_key_bytes(
+    reader: &mut impl Read,
+    observed_size: u64,
+) -> Result<Vec<u8>, OperationFailureCode> {
+    if observed_size == 0 || observed_size > MAX_VERIFICATION_KEY_BYTES {
+        return Err(OperationFailureCode::XciVerificationKeyMalformed);
+    }
+    let size = usize::try_from(observed_size)
+        .map_err(|_| OperationFailureCode::XciVerificationKeyMalformed)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| OperationFailureCode::ResourceLimitExceeded)?;
+    bytes.resize(size, 0);
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|_| OperationFailureCode::XciVerificationKeyChanged)?;
+    Ok(bytes)
+}
+
 /// One XCI trim request. The key path is read for this invocation and is never
 /// included in a plan snapshot or persisted history record.
 pub struct XciTrimRequest {
@@ -112,23 +133,7 @@ impl XciVerificationKey {
             return Err(OperationFailureCode::XciVerificationKeyChanged);
         }
         let before_snapshot = crate::file_identity::file_snapshot(&before, Some(identity));
-        let size = usize::try_from(before.len())
-            .map_err(|_| OperationFailureCode::XciVerificationKeyMalformed)?;
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(size)
-            .map_err(|_| OperationFailureCode::ResourceLimitExceeded)?;
-        bytes.resize(size, 0);
-        file.read_exact(&mut bytes)
-            .map_err(|_| OperationFailureCode::XciVerificationKeyChanged)?;
-        let mut probe = [0_u8; 1];
-        if file
-            .read(&mut probe)
-            .map_err(|_| OperationFailureCode::XciVerificationKeyChanged)?
-            != 0
-        {
-            return Err(OperationFailureCode::XciVerificationKeyChanged);
-        }
+        let bytes = read_bounded_key_bytes(&mut file, before.len())?;
         let after = file
             .metadata()
             .map_err(|_| OperationFailureCode::XciVerificationKeyChanged)?;
@@ -541,7 +546,29 @@ mod tests {
     use rsa::pkcs1::EncodeRsaPublicKey;
     use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
     use sha2::{Digest, Sha256};
-    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::io::Cursor;
+    #[cfg(target_os = "macos")]
+    use std::io::{self, Read, Seek, SeekFrom};
+
+    #[test]
+    fn verification_key_reader_does_not_read_past_the_limit() {
+        let limit = usize::try_from(MAX_VERIFICATION_KEY_BYTES).expect("key limit fits usize");
+        let mut reader = Cursor::new(vec![0xA5; limit + 1]);
+        let bytes = super::read_bounded_key_bytes(&mut reader, MAX_VERIFICATION_KEY_BYTES)
+            .expect("read exactly the observed maximum size");
+        assert_eq!(bytes.len(), limit);
+        assert_eq!(reader.position(), MAX_VERIFICATION_KEY_BYTES);
+    }
+
+    #[test]
+    fn verification_key_reader_rejects_oversized_length_before_reading() {
+        let mut reader = Cursor::new(vec![0xA5; 2]);
+        assert_eq!(
+            super::read_bounded_key_bytes(&mut reader, MAX_VERIFICATION_KEY_BYTES + 1),
+            Err(OperationFailureCode::XciVerificationKeyMalformed)
+        );
+        assert_eq!(reader.position(), 0);
+    }
 
     #[cfg(target_os = "macos")]
     struct CancelAfterRead<'a> {

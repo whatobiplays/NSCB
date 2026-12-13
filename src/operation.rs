@@ -1228,16 +1228,8 @@ pub enum OperationOutcome {
     /// A standard NSZ artifact was reconstructed as a qualified NSP.
     Decompressed,
     /// The authenticated valid-data prefix was published as a trimmed XCI.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "XCI trim publication is restricted to macOS.")
-    )]
     Trimmed,
     /// The source already ended at its authenticated valid-data endpoint.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        expect(dead_code, reason = "XCI trim inspection is restricted to macOS.")
-    )]
     AlreadyTrimmed,
 }
 
