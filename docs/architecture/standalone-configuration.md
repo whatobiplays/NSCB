@@ -463,6 +463,10 @@ resolved again from current configuration. A host-default workspace is selected
 under the current host environment. Missing source or invalid current
 prerequisites fail before admission.
 
+No-publication Jobs remain ineligible for retry. `jobs retry` rejects them
+before planning or admission, and failed-item retry remains limited to
+independent batches.
+
 Every admitted Job stores its invocation directory. Relative explicit paths in
 an older Job are anchored to that stored directory, while implicit destination
 and workspace choices are resolved again. The retry records the directory of
@@ -477,8 +481,9 @@ sources, destinations, path bases, and order without re-expansion. Unsupported
 kinds, malformed intent, invalid successor states, empty selections, and
 missing absolute invocation context are rejected before planning or admission.
 For a failed qualified Split item, provenance stores the exact manifest digest
-and public qualification metadata. Storage redacts the raw original-content
-hash. Retry resolves the saved logical path under the current trust store,
+and public qualification metadata. Publishing Split qualification hashes keep
+their existing representation; no-publication hash redaction does not apply to
+them. Retry resolves the saved logical path under the current trust store,
 checks the receipt, manifest, and member set, then uses the current
 qualification for planning. It rejects the whole batch when a check fails.
 Retry does not reopen the input list or add selections.

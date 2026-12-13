@@ -2039,19 +2039,53 @@ mod no_publication_plan_tests {
         let destination = root.join("destination.nsp");
         let workspace = root.join("workspace");
         fs::write(&source, b"private no-publication source").expect("write source fixture");
-        let mut plan = crate::Engine::new()
-            .plan_copy_through(CopyThroughRequest::new(&source, &destination, &workspace))
-            .expect("create a real Engine plan");
-        assert!(
-            plan.publication.is_some(),
-            "fixture starts from a real publishing plan"
-        );
 
-        // This private test seam removes authority from the actual executable
-        // plan. Production planning exposes no operation that creates this form.
-        plan.publication = None;
-        plan.snapshot.publication = None;
-        plan.snapshot.effects = vec![PlannedEffect::ReadSource];
+        let source_route = resolve_file(&source, OperationFailureCode::SourceUnavailable)
+            .expect("resolve the source without resolving publication paths");
+        let source_directory = open_directory(&source_route.parent).expect("open source parent");
+        let mut source_file =
+            open_file_at(&source_directory, &source_route.name).expect("open source fixture");
+        let source_length = source_file.metadata().expect("read source metadata").len();
+        let source_baseline = inspect_file_with_length_and_fallible_checkpoint(
+            &mut source_file,
+            source_length,
+            || Ok(()),
+        )
+        .expect("capture source-only planning evidence");
+
+        let snapshot = OperationPlanSnapshot {
+            kind: "operation_plan",
+            operation_kind: OperationKind::CopyThrough,
+            nscb_version: env!("CARGO_PKG_VERSION"),
+            source: PlannedSource::new(
+                source_route.path.clone(),
+                source_baseline.identity.fingerprint(),
+                source_baseline.snapshot.len,
+                source_baseline.sha256,
+            ),
+            sources: Vec::new(),
+            qualification_key: None,
+            content_groups: Vec::new(),
+            extraction_manifest: None,
+            extraction_container: None,
+            publication: None,
+            required_providers: Vec::new(),
+            required_keys: Vec::new(),
+            effects: vec![PlannedEffect::ReadSource],
+        };
+        let plan = OperationPlan {
+            snapshot,
+            source: source_route,
+            source_baseline,
+            publication: None,
+            multi_content: None,
+            xci_to_nsp: None,
+            xci_to_xcz: None,
+            nsp_nsz: None,
+            xcz_to_xci: None,
+            extraction: None,
+            program_repack: None,
+        };
         (plan, source, destination, workspace)
     }
 
@@ -2062,6 +2096,7 @@ mod no_publication_plan_tests {
         let snapshot = serde_json::to_value(plan.snapshot()).expect("serialize plan snapshot");
         assert!(plan.publication.is_none());
         assert!(plan.snapshot.publication().is_none());
+        assert_eq!(plan.snapshot.effects, vec![PlannedEffect::ReadSource]);
         for field in [
             "destination",
             "destination_selection",

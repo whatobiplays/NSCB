@@ -218,6 +218,40 @@ struct HistoryCompletion {
     artifact_rows: Vec<ArtifactProjectionRow>,
 }
 
+/// Rolls back a completion transaction unless its commit succeeds.
+struct CompletionTransactionGuard<'connection> {
+    connection: &'connection Connection,
+    active: bool,
+}
+
+impl<'connection> CompletionTransactionGuard<'connection> {
+    fn begin(connection: &'connection Connection) -> Result<Self, HistoryError> {
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|_| HistoryError::CompletionFailed)?;
+        Ok(Self {
+            connection,
+            active: true,
+        })
+    }
+
+    fn commit(mut self) -> Result<(), HistoryError> {
+        self.connection
+            .execute_batch("COMMIT")
+            .map_err(|_| HistoryError::CompletionFailed)?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for CompletionTransactionGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.connection.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NoPublicationTestTerminal {
@@ -1306,15 +1340,12 @@ impl HistoryStore {
         job_id: &str,
         completion: HistoryCompletion,
     ) -> Result<(), HistoryError> {
-        self.connection
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(|_| HistoryError::CompletionFailed)?;
+        let completion_transaction = CompletionTransactionGuard::begin(&self.connection)?;
         #[cfg(debug_assertions)]
         if self
             .install_test_failure_trigger("terminal_completion")
             .is_err()
         {
-            let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
         let shape = self.connection.query_row(
@@ -1358,10 +1389,7 @@ impl HistoryStore {
         );
         let shape = match shape {
             Ok(shape) => shape,
-            Err(_) => {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(HistoryError::CompletionFailed);
-            }
+            Err(_) => return Err(HistoryError::CompletionFailed),
         };
         let (
             submission_kind,
@@ -1404,7 +1432,6 @@ impl HistoryStore {
             _ => false,
         };
         if !contract_valid {
-            let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
         let pruneable = i64::from(completion.pruneable);
@@ -1429,7 +1456,6 @@ impl HistoryStore {
             ],
         );
         if !matches!(update, Ok(1)) {
-            let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
         let mut item_evidence_json = completion.item_evidence_json.clone();
@@ -1469,13 +1495,11 @@ impl HistoryStore {
             )
             .is_err()
         {
-            let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
         if insert_artifact_projection(&self.connection, job_id, None, &completion.artifact_rows)
             .is_err()
         {
-            let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
         let claim_state = if completion.authority == PublicationApplicability::NotApplicable
@@ -1491,13 +1515,11 @@ impl HistoryStore {
              WHERE job_id = ?1 AND state = 'outstanding'",
             params![job_id, claim_state],
         );
-        if !matches!(claim_update, Ok(1))
-            || self.prune_in_transaction().is_err()
-            || self.connection.execute_batch("COMMIT").is_err()
-        {
-            let _ = self.connection.execute_batch("ROLLBACK");
+        if !matches!(claim_update, Ok(1)) {
             return Err(HistoryError::CompletionFailed);
         }
+        self.prune_in_transaction()?;
+        completion_transaction.commit()?;
         Ok(())
     }
 

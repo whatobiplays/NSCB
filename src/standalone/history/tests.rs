@@ -645,6 +645,213 @@ fn publishing_job_human_details_keep_destination_and_workspace_rows() {
     assert!(human.contains("Workspace: /fixture/workspace"));
 }
 
+#[derive(Debug, PartialEq)]
+struct NoPublicationJobState {
+    state: String,
+    terminal_at: Option<String>,
+    outcome: Option<String>,
+    failure_code: Option<String>,
+    publication_state: String,
+    pruneable: i64,
+    result_json: Option<String>,
+    snapshot_json: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NoPublicationItemState {
+    state: String,
+    outcome: Option<String>,
+    failure_code: Option<String>,
+    evidence_json: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct NoPublicationCompletionSnapshot {
+    job: NoPublicationJobState,
+    item: NoPublicationItemState,
+    claim_state: String,
+    artifact_count: i64,
+}
+
+fn no_publication_completion_snapshot(
+    connection: &Connection,
+    job_id: &str,
+) -> NoPublicationCompletionSnapshot {
+    let job = connection
+        .query_row(
+            "SELECT state, terminal_at, outcome, failure_code, publication_state,
+                    pruneable, result_json, snapshot_json
+             FROM jobs WHERE job_id = ?1",
+            [job_id],
+            |row| {
+                Ok(NoPublicationJobState {
+                    state: row.get(0)?,
+                    terminal_at: row.get(1)?,
+                    outcome: row.get(2)?,
+                    failure_code: row.get(3)?,
+                    publication_state: row.get(4)?,
+                    pruneable: row.get(5)?,
+                    result_json: row.get(6)?,
+                    snapshot_json: row.get(7)?,
+                })
+            },
+        )
+        .unwrap();
+    let item = connection
+        .query_row(
+            "SELECT state, outcome, failure_code, evidence_json
+             FROM job_items WHERE job_id = ?1",
+            [job_id],
+            |row| {
+                Ok(NoPublicationItemState {
+                    state: row.get(0)?,
+                    outcome: row.get(1)?,
+                    failure_code: row.get(2)?,
+                    evidence_json: row.get(3)?,
+                })
+            },
+        )
+        .unwrap();
+    let claim_state = connection
+        .query_row(
+            "SELECT state FROM job_lease_claims WHERE job_id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let artifact_count = connection
+        .query_row(
+            "SELECT COUNT(*) FROM job_artifacts WHERE job_id = ?1",
+            [job_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    NoPublicationCompletionSnapshot {
+        job,
+        item,
+        claim_state,
+        artifact_count,
+    }
+}
+
+#[test]
+fn no_publication_completion_rolls_back_after_job_update_and_reuses_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let input = no_publication_history_fixture(root.path(), "terminal-update-failure");
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(input)
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let admitted = pending.commit().unwrap();
+    let mut store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_no_publication_item_completion
+             BEFORE UPDATE OF state ON job_items
+             WHEN NEW.state IN ('succeeded', 'failed', 'cancelled')
+             BEGIN SELECT RAISE(ABORT, 'injected item completion failure'); END;",
+        )
+        .unwrap();
+    let before = no_publication_completion_snapshot(&store.connection, &job_id);
+    assert_eq!(before.claim_state, "outstanding");
+    assert_eq!(before.artifact_count, 0);
+
+    assert_eq!(
+        store.complete_no_publication_for_test(&job_id, NoPublicationTestTerminal::Succeeded),
+        Err(HistoryError::CompletionFailed)
+    );
+
+    assert_eq!(
+        no_publication_completion_snapshot(&store.connection, &job_id),
+        before
+    );
+    assert!(store.connection.is_autocommit());
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    store
+        .connection
+        .execute_batch("DROP TRIGGER reject_no_publication_item_completion")
+        .unwrap();
+    store
+        .complete_no_publication_for_test(&job_id, NoPublicationTestTerminal::Succeeded)
+        .unwrap();
+    assert_eq!(store.load(&job_id).unwrap().state, "succeeded");
+    drop(admitted);
+}
+
+#[test]
+fn no_publication_admission_evidence_decode_failure_rolls_back_and_reuses_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let input = no_publication_history_fixture(root.path(), "admission-evidence-decode-failure");
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(input)
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let admitted = pending.commit().unwrap();
+    let mut store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    let admission_evidence = store
+        .connection
+        .query_row(
+            "SELECT evidence_json FROM job_items WHERE job_id = ?1",
+            [&job_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .unwrap()
+        .expect("admission evidence was persisted");
+    store
+        .connection
+        .execute(
+            "UPDATE job_items SET evidence_json = ?2 WHERE job_id = ?1",
+            rusqlite::params![job_id, "{"],
+        )
+        .unwrap();
+    let before = no_publication_completion_snapshot(&store.connection, &job_id);
+
+    assert_eq!(
+        store.complete_no_publication_for_test(&job_id, NoPublicationTestTerminal::Succeeded),
+        Err(HistoryError::CompletionFailed)
+    );
+
+    assert_eq!(
+        no_publication_completion_snapshot(&store.connection, &job_id),
+        before
+    );
+    assert_eq!(before.claim_state, "outstanding");
+    assert_eq!(before.artifact_count, 0);
+    assert!(store.connection.is_autocommit());
+    assert_eq!(
+        store
+            .connection
+            .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    store
+        .connection
+        .execute(
+            "UPDATE job_items SET evidence_json = ?2 WHERE job_id = ?1",
+            rusqlite::params![job_id, admission_evidence],
+        )
+        .unwrap();
+    store
+        .complete_no_publication_for_test(&job_id, NoPublicationTestTerminal::Succeeded)
+        .unwrap();
+    assert_eq!(store.load(&job_id).unwrap().state, "succeeded");
+    drop(admitted);
+}
+
 #[test]
 fn sqlite_rejects_artifact_inserts_for_no_publication_jobs() {
     let root = tempfile::tempdir().unwrap();
@@ -5927,6 +6134,142 @@ fn v5_database_for_v6_migration(path: &Path) -> Connection {
     connection
 }
 
+// Models the fresh-v5 jobs definition; the current initializer creates v6.
+const FRESH_V5_JOBS_REBUILD: &str = r#"CREATE TABLE jobs_fresh_v5 (
+    job_id TEXT PRIMARY KEY,
+    parent_job_id TEXT,
+    kind TEXT NOT NULL,
+    submission_kind TEXT NOT NULL,
+    source TEXT,
+    invocation_cwd TEXT NOT NULL,
+    source_provenance TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    destination_selection TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    workspace_selection TEXT NOT NULL,
+    conflict_policy TEXT NOT NULL,
+    conflict_policy_provenance TEXT NOT NULL,
+    parent_conflict_policy TEXT,
+    parent_conflict_policy_provenance TEXT,
+    retry_scope TEXT NOT NULL,
+    state TEXT NOT NULL,
+    admitted_at TEXT NOT NULL,
+    started_at TEXT,
+    terminal_at TEXT,
+    outcome TEXT,
+    failure_code TEXT,
+    cleanup_warning_code TEXT,
+    publication_state TEXT NOT NULL,
+    pruneable INTEGER NOT NULL DEFAULT 0,
+    required_providers_json TEXT NOT NULL DEFAULT '[]',
+    required_keys_json TEXT NOT NULL DEFAULT '[]',
+    result_json TEXT,
+    snapshot_json TEXT,
+    lease_slot_id TEXT REFERENCES lease_slots(slot_id),
+    CONSTRAINT jobs_source_submission_contract CHECK (
+        (submission_kind = 'single' AND source IS NOT NULL)
+        OR (submission_kind = 'independent_batch' AND source IS NULL)
+    )
+);
+INSERT INTO jobs_fresh_v5 (
+    job_id, parent_job_id, kind, submission_kind, source, invocation_cwd,
+    source_provenance, destination, destination_selection, workspace,
+    workspace_selection, conflict_policy, conflict_policy_provenance,
+    parent_conflict_policy, parent_conflict_policy_provenance, retry_scope,
+    state, admitted_at, started_at, terminal_at, outcome, failure_code,
+    cleanup_warning_code, publication_state, pruneable,
+    required_providers_json, required_keys_json, result_json, snapshot_json,
+    lease_slot_id
+)
+SELECT
+    job_id, parent_job_id, kind, submission_kind, source, invocation_cwd,
+    source_provenance, destination, destination_selection, workspace,
+    workspace_selection, conflict_policy, conflict_policy_provenance,
+    parent_conflict_policy, parent_conflict_policy_provenance, retry_scope,
+    state, admitted_at, started_at, terminal_at, outcome, failure_code,
+    cleanup_warning_code, publication_state, pruneable,
+    required_providers_json, required_keys_json, result_json, snapshot_json,
+    lease_slot_id
+FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_fresh_v5 RENAME TO jobs;"#;
+
+fn fresh_v5_database_for_v6_migration(path: &Path, ready: i64) -> Connection {
+    let mut connection = v5_database_for_v6_migration(path);
+    let invocation_cwd = path
+        .parent()
+        .expect("v5 fixture has a containing directory")
+        .to_string_lossy()
+        .into_owned();
+    connection
+        .execute(
+            "UPDATE jobs SET invocation_cwd = ?1 WHERE job_id = 'migration-job'",
+            [&invocation_cwd],
+        )
+        .unwrap();
+    connection
+        .execute("UPDATE history_registry SET ready = ?1", [ready])
+        .unwrap();
+
+    let foreign_keys_enabled = connection
+        .pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))
+        .unwrap();
+    if foreign_keys_enabled {
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF")
+            .unwrap();
+    }
+    {
+        let transaction = connection.transaction().unwrap();
+        for (name, _) in super::storage::V4_REQUIRED_TRIGGERS
+            .iter()
+            .chain(super::storage::V5_REQUIRED_TRIGGERS)
+        {
+            transaction
+                .execute_batch(&format!("DROP TRIGGER IF EXISTS \"{name}\";"))
+                .unwrap();
+        }
+        transaction.execute_batch(FRESH_V5_JOBS_REBUILD).unwrap();
+        for (name, definition) in super::storage::V4_REQUIRED_INDEXES {
+            if matches!(
+                *name,
+                "jobs_history_order" | "jobs_parent" | "jobs_lease_slot"
+            ) {
+                transaction.execute_batch(definition).unwrap();
+            }
+        }
+        for (_, definition) in super::storage::V4_REQUIRED_TRIGGERS
+            .iter()
+            .chain(super::storage::V5_REQUIRED_TRIGGERS)
+        {
+            transaction.execute_batch(definition).unwrap();
+        }
+        transaction.commit().unwrap();
+    }
+    if foreign_keys_enabled {
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .unwrap();
+    }
+    connection
+}
+
+fn invocation_cwd_is_not_null(connection: &Connection) -> bool {
+    let mut statement = connection.prepare("PRAGMA table_info(jobs)").unwrap();
+    let columns = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, bool>(3)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    columns
+        .into_iter()
+        .find(|(name, _)| name == "invocation_cwd")
+        .expect("jobs includes invocation_cwd")
+        .1
+}
+
 fn populate_v3_migration_evidence(connection: &Connection) -> (String, String) {
     let (slot_id, slot_key) = connection
         .query_row(
@@ -7070,6 +7413,117 @@ fn v5_to_v6_rebuild_preserves_rows_and_restores_actual_inherited_triggers() {
     );
     assert_eq!(database_schema_snapshot_for_test(&backup), before_schema);
     assert_eq!(database_data_snapshot_for_test(&backup), before_data);
+}
+
+#[test]
+fn v5_to_v6_preserves_invocation_cwd_nullability_and_registry_state() {
+    for fresh_v5 in [false, true] {
+        for ready in [0_i64, 1_i64] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("jobs.sqlite3");
+            let mut connection = if fresh_v5 {
+                fresh_v5_database_for_v6_migration(&path, ready)
+            } else {
+                let connection = v5_database_for_v6_migration(&path);
+                connection
+                    .execute("UPDATE jobs SET invocation_cwd = NULL", [])
+                    .unwrap();
+                connection
+                    .execute("UPDATE history_registry SET ready = ?1", [ready])
+                    .unwrap();
+                connection
+            };
+            let invocation_cwd_before: Option<String> = connection
+                .query_row(
+                    "SELECT invocation_cwd FROM jobs WHERE job_id = 'migration-job'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(invocation_cwd_is_not_null(&connection), fresh_v5);
+            assert_eq!(
+                connection
+                    .query_row("SELECT ready FROM history_registry", [], |row| row
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                ready
+            );
+            assert_eq!(
+                super::storage::verify_database_health_for_open(&connection),
+                Ok(())
+            );
+            let before_schema = database_schema_snapshot_for_test(&connection);
+            let before_data = database_data_snapshot_for_test(&connection);
+
+            super::storage::migrate_v5_to_v6(&mut connection, &path).unwrap();
+
+            assert_eq!(invocation_cwd_is_not_null(&connection), fresh_v5);
+            assert_eq!(database_data_snapshot_for_test(&connection), before_data);
+            assert_eq!(
+                connection
+                    .query_row(
+                        "SELECT invocation_cwd FROM jobs WHERE job_id = 'migration-job'",
+                        [],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .unwrap(),
+                invocation_cwd_before
+            );
+            assert_eq!(
+                connection
+                    .query_row("SELECT ready FROM history_registry", [], |row| row
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                ready
+            );
+            assert_eq!(
+                super::storage::verify_database_health_for_open(&connection),
+                Ok(())
+            );
+
+            let backup = Connection::open_with_flags(
+                path.with_extension("sqlite3.v5.bak"),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                backup
+                    .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                5
+            );
+            assert_eq!(invocation_cwd_is_not_null(&backup), fresh_v5);
+            assert_eq!(database_schema_snapshot_for_test(&backup), before_schema);
+            assert_eq!(database_data_snapshot_for_test(&backup), before_data);
+            drop(backup);
+            drop(connection);
+
+            if ready == 0 {
+                let finalized = HistoryStore::open_at(&path).unwrap();
+                assert_eq!(finalized.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+                assert_eq!(invocation_cwd_is_not_null(&finalized.connection), fresh_v5);
+                assert_eq!(
+                    finalized
+                        .connection
+                        .query_row(
+                            "SELECT invocation_cwd FROM jobs WHERE job_id = 'migration-job'",
+                            [],
+                            |row| row.get::<_, Option<String>>(0),
+                        )
+                        .unwrap(),
+                    invocation_cwd_before
+                );
+                assert_eq!(
+                    finalized
+                        .connection
+                        .query_row("SELECT ready FROM history_registry", [], |row| row
+                            .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+            }
+        }
+    }
 }
 
 #[test]

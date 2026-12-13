@@ -1024,6 +1024,11 @@ pub(super) fn migrate_v5_to_v6_with_parent_sync(
     migrate_v5_to_v6_with_options(connection, path, sync_parent, false)
 }
 
+// Fresh v5 creation required this column; the v4-to-v5 migration added it as
+// nullable. Keep both historical definitions explicit for the v6 rebuild.
+const V6_FRESH_V5_INVOCATION_CWD_DEFINITION: &str = "invocation_cwd TEXT NOT NULL";
+const V6_MIGRATED_V5_INVOCATION_CWD_DEFINITION: &str = "invocation_cwd TEXT";
+
 #[cfg(test)]
 pub(super) fn migrate_v5_to_v6_injecting_failure(
     connection: &mut Connection,
@@ -1076,6 +1081,17 @@ fn migrate_v5_to_v6_with_options(
             V5_SCHEMA_VERSION,
             &sync_parent,
         )?;
+        let invocation_cwd_not_null = inherited_schema
+            .job_columns
+            .iter()
+            .find(|column| column.name == "invocation_cwd")
+            .ok_or(HistoryError::MigrationFailed)?
+            .not_null;
+        let invocation_cwd_definition = if invocation_cwd_not_null {
+            V6_FRESH_V5_INVOCATION_CWD_DEFINITION
+        } else {
+            V6_MIGRATED_V5_INVOCATION_CWD_DEFINITION
+        };
         for name in V6_CROSS_TABLE_TRIGGERS_TO_RECREATE {
             transaction
                 .execute_batch(&format!("DROP TRIGGER IF EXISTS \"{name}\";"))
@@ -1089,7 +1105,7 @@ fn migrate_v5_to_v6_with_options(
                     kind TEXT NOT NULL,
                     submission_kind TEXT NOT NULL,
                     source TEXT,
-                    invocation_cwd TEXT,
+                    {invocation_cwd_definition},
                     source_provenance TEXT NOT NULL,
                     destination TEXT,
                     destination_selection TEXT,
@@ -2299,7 +2315,7 @@ fn validate_required_columns(
     Ok(())
 }
 
-const V4_REQUIRED_INDEXES: &[(&str, &str)] = &[
+pub(super) const V4_REQUIRED_INDEXES: &[(&str, &str)] = &[
     (
         "job_artifacts_item_owner",
         "CREATE INDEX job_artifacts_item_owner ON job_artifacts(job_id, item_key)",
@@ -2322,7 +2338,7 @@ const V4_REQUIRED_INDEXES: &[(&str, &str)] = &[
     ),
 ];
 
-const V4_REQUIRED_TRIGGERS: &[(&str, &str)] = &[
+pub(super) const V4_REQUIRED_TRIGGERS: &[(&str, &str)] = &[
     (
         "independent_batch_intent_on_terminal",
         "CREATE TRIGGER independent_batch_intent_on_terminal BEFORE UPDATE OF state ON jobs WHEN NEW.submission_kind = 'independent_batch' AND NEW.state IN ('succeeded', 'completed_with_issues', 'failed', 'cancelled') AND NOT EXISTS (SELECT 1 FROM batch_intents WHERE job_id = NEW.job_id) BEGIN SELECT RAISE(ABORT, 'independent batch intent missing'); END",
@@ -2498,6 +2514,7 @@ fn validate_v6_integrity(connection: &Connection) -> Result<(), HistoryError> {
     validate_v5_integrity(connection)?;
     validate_v6_publication_contract(connection)?;
     validate_required_column_definitions(connection, V6_REQUIRED_COLUMN_DEFINITIONS)?;
+    validate_v6_invocation_cwd_definition(connection)?;
     validate_required_sqlite_definitions_preserving_literals(
         connection,
         "trigger",
@@ -2568,6 +2585,22 @@ const V6_REQUIRED_COLUMN_DEFINITIONS: &[RequiredColumnDefinition] = &[
         default_value: None,
     },
 ];
+
+fn validate_v6_invocation_cwd_definition(connection: &Connection) -> Result<(), HistoryError> {
+    for not_null in [false, true] {
+        let expected = [RequiredColumnDefinition {
+            table: "jobs",
+            column: "invocation_cwd",
+            declared_type: "TEXT",
+            not_null,
+            default_value: None,
+        }];
+        if validate_required_column_definitions(connection, &expected).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(HistoryError::Corrupt)
+}
 
 fn validate_v6_publication_contract(connection: &Connection) -> Result<(), HistoryError> {
     let sql = connection
