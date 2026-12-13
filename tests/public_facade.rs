@@ -116,6 +116,54 @@ fn public_engine_reports_a_missing_input_without_disclosing_its_path() {
             .contains(input.path().to_string_lossy().as_ref())
     );
 }
+
+#[test]
+fn public_xci_trim_facade_rejects_a_synthetic_verification_identity() {
+    use rsa::pkcs8::{EncodePublicKey, LineEnding};
+
+    let root = tempfile::tempdir().expect("create XCI trim facade root");
+    let key_path = root.path().join("synthetic-public.pem");
+    let synthetic_public_key = support::synthetic_verification::keys()
+        .anchor
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .expect("encode synthetic public key");
+    fs::write(&key_path, synthetic_public_key.as_bytes()).expect("write synthetic public key");
+
+    let source = root.path().join("private-source.xci");
+    let destination = root.path().join("ignored-output.xci");
+    let workspace = root.path().join("ignored-workspace");
+    let error = match Engine::new().plan_xci_trim(
+        nscb::XciTrimRequest::new(&source, &destination, &workspace, &key_path),
+        nscb::CancellationHandle::new(),
+    ) {
+        Err(error) => error,
+        Ok(_) => panic!("the public API must not accept a caller-selected key"),
+    };
+
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        error.code(),
+        nscb::OperationFailureCode::XciVerificationKeyIdentityMismatch
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(
+        error.code(),
+        nscb::OperationFailureCode::UnsupportedCapability
+    );
+    assert!(
+        !error
+            .to_string()
+            .contains(key_path.to_string_lossy().as_ref())
+    );
+    assert!(
+        !error
+            .to_string()
+            .contains(source.to_string_lossy().as_ref())
+    );
+    assert!(!destination.exists());
+    assert!(!workspace.exists());
+}
 #[test]
 fn public_engine_rejects_a_directory_as_container_input() {
     let input = TempInput::new(&valid_container_probe_fixture());

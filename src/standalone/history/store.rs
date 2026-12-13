@@ -16,7 +16,8 @@ use crate::standalone::paths;
 use nscb::{
     CopyBatchCompletion, CopyBatchItemCheckpoint, CopyBatchItemState, CopyBatchResult,
     OperationArtifact, OperationArtifactRole, OperationCompletion, OperationFailureCode,
-    PublicationApplicability, Sha256Digest, SplitQualification,
+    OperationKind, OperationSessionStatus, PublicationApplicability, Sha256Digest,
+    SplitQualification,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,7 @@ struct ArtifactProjectionRow {
 
 fn artifact_projection_rows<'a>(
     artifacts: impl IntoIterator<Item = &'a OperationArtifact>,
+    operation_kind: OperationKind,
 ) -> Result<Vec<ArtifactProjectionRow>, HistoryError> {
     artifacts
         .into_iter()
@@ -48,13 +50,14 @@ fn artifact_projection_rows<'a>(
                 .to_str()
                 .ok_or(HistoryError::CompletionFailed)?
                 .to_owned();
-            let evidence = serialize_persisted_evidence(artifact)?;
+            let evidence = serialize_artifact_projection_evidence(artifact, operation_kind)?;
             Ok(ArtifactProjectionRow {
                 role,
                 path,
                 retained: artifact.retained(),
                 identity_known: artifact.device().is_some() && artifact.inode().is_some(),
-                content_known: artifact.sha256().is_some() || artifact.recorded_sha256().is_some(),
+                content_known: operation_kind != OperationKind::XciTrim
+                    && (artifact.sha256().is_some() || artifact.recorded_sha256().is_some()),
                 evidence,
             })
         })
@@ -71,6 +74,81 @@ fn serialize_private_no_publication_evidence(
     let mut value = serde_json::to_value(value).map_err(|_| HistoryError::CompletionFailed)?;
     redact_private_plan_content_hashes(&mut value);
     serde_json::to_string(&value).map_err(|_| HistoryError::CompletionFailed)
+}
+
+fn serialize_admission_evidence(
+    value: &impl Serialize,
+    kind: JobKind,
+) -> Result<String, HistoryError> {
+    if kind == JobKind::XciTrim {
+        serialize_xci_trim_evidence(value)
+    } else {
+        serialize_persisted_evidence(value)
+    }
+}
+
+fn serialize_admission_item_evidence(
+    value: &impl Serialize,
+    kind: JobKind,
+    authority: PublicationApplicability,
+) -> Result<String, HistoryError> {
+    if kind == JobKind::XciTrim {
+        return serialize_xci_trim_evidence(value);
+    }
+    match authority {
+        PublicationApplicability::Publishing => serialize_persisted_evidence(value),
+        PublicationApplicability::NotApplicable => serialize_private_no_publication_evidence(value),
+        _ => Err(HistoryError::AdmissionFailed),
+    }
+}
+
+pub(super) fn serialize_operation_evidence(
+    value: &impl Serialize,
+    operation_kind: OperationKind,
+    authority: PublicationApplicability,
+) -> Result<String, HistoryError> {
+    if operation_kind == OperationKind::XciTrim {
+        serialize_xci_trim_evidence(value)
+    } else if authority == PublicationApplicability::NotApplicable {
+        serialize_private_no_publication_evidence(value)
+    } else {
+        serialize_persisted_evidence(value)
+    }
+}
+
+pub(super) fn serialize_artifact_projection_evidence(
+    value: &impl Serialize,
+    operation_kind: OperationKind,
+) -> Result<String, HistoryError> {
+    if operation_kind == OperationKind::XciTrim {
+        serialize_xci_trim_evidence(value)
+    } else {
+        serialize_persisted_evidence(value)
+    }
+}
+
+fn serialize_xci_trim_evidence(value: &impl Serialize) -> Result<String, HistoryError> {
+    let mut value = serde_json::to_value(value).map_err(|_| HistoryError::CompletionFailed)?;
+    redact_private_xci_trim_sha256_fields(&mut value);
+    serde_json::to_string(&value).map_err(|_| HistoryError::CompletionFailed)
+}
+
+/// Removes SHA-256 fields from XCI trim evidence at every nesting level.
+fn redact_private_xci_trim_sha256_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_private_xci_trim_sha256_fields(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            object.retain(|key, _| !key.contains("sha256"));
+            for value in object.values_mut() {
+                redact_private_xci_trim_sha256_fields(value);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Removes only content hashes from private Engine plan snapshots.
@@ -163,6 +241,44 @@ impl AdmissionRequest {
             | (AdmissionSource::IndependentBatch, SubmissionKind::IndependentBatch) => {}
             _ => return Err(HistoryError::AdmissionFailed),
         }
+        if self.kind == JobKind::XciTrim {
+            let [item] = self.items.as_slice() else {
+                return Err(HistoryError::AdmissionFailed);
+            };
+            let AdmissionSource::Single(source) = &self.source else {
+                return Err(HistoryError::AdmissionFailed);
+            };
+            let destination_matches =
+                match (self.publication_applicability, self.publication.as_ref()) {
+                    (PublicationApplicability::Publishing, Some(publication)) => {
+                        item.destination.as_ref() == Some(&publication.destination)
+                    }
+                    (PublicationApplicability::NotApplicable, None) => item.destination.is_none(),
+                    _ => false,
+                };
+            if is_batch
+                || self.parent_job_id.is_some()
+                || self.parent_conflict_policy.is_some()
+                || self.parent_conflict_policy_provenance.is_some()
+                || self.retry_scope != RetryScope::All
+                || self.batch_intent.is_some()
+                || item.provenance.is_some()
+                || &item.source != source
+                || !item.evidence.as_ref().is_some_and(|evidence| {
+                    evidence.get("kind").and_then(serde_json::Value::as_str)
+                        == Some("operation_plan")
+                        && evidence
+                            .get("operation_kind")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("xci_trim")
+                })
+                || item.split_qualification.is_some()
+                || item.split_manifest_sha256.is_some()
+                || !destination_matches
+            {
+                return Err(HistoryError::AdmissionFailed);
+            }
+        }
         if let (Some(policy), Some(provenance)) = (
             self.parent_conflict_policy,
             self.parent_conflict_policy_provenance,
@@ -205,6 +321,7 @@ impl AdmissionRequest {
 }
 
 struct HistoryCompletion {
+    operation_kind: OperationKind,
     authority: PublicationApplicability,
     state: &'static str,
     outcome: Option<String>,
@@ -260,18 +377,54 @@ pub(super) enum NoPublicationTestTerminal {
     Cancelled,
 }
 
+#[cfg(test)]
+pub(super) struct CompletionTestInput<'a> {
+    pub(super) operation_kind: OperationKind,
+    pub(super) state: &'static str,
+    pub(super) outcome: Option<&'static str>,
+    pub(super) authority: PublicationApplicability,
+    pub(super) publication_state: &'static str,
+    pub(super) item_evidence: &'a serde_json::Value,
+}
+
 impl HistoryCompletion {
     fn from_operation(completion: &OperationCompletion) -> Result<Self, HistoryError> {
         let result = completion.result();
         let state = history_state(result.state());
         let outcome = result.outcome().map(operation_outcome).map(str::to_owned);
+        let authority = completion.publication_applicability();
+        let operation_kind = completion.operation_kind();
+        if !xci_trim_operation_result_shape_is_valid(
+            operation_kind,
+            state,
+            outcome.as_deref(),
+            authority,
+        ) {
+            return Err(HistoryError::CompletionFailed);
+        }
+        if operation_kind == OperationKind::XciTrim {
+            let snapshot = completion.snapshot();
+            let status_matches = match state {
+                "succeeded" => snapshot.status() == OperationSessionStatus::Succeeded,
+                "completed_with_issues" | "failed" => {
+                    snapshot.status() == OperationSessionStatus::Failed
+                }
+                "cancelled" => snapshot.status() == OperationSessionStatus::Cancelled,
+                _ => false,
+            };
+            if !status_matches
+                || snapshot.outcome() != result.outcome()
+                || snapshot.failure() != result.failure().map(|failure| failure.code())
+            {
+                return Err(HistoryError::CompletionFailed);
+            }
+        }
         let failure_code = result
             .failure()
             .map(|failure| failure.code().as_str().to_owned());
         let cleanup_warning_code = result
             .cleanup_warning()
             .map(|failure| failure.code().as_str().to_owned());
-        let authority = completion.publication_applicability();
         let publication_state = match authority {
             PublicationApplicability::Publishing => classify_publication(
                 result.outcome().is_some(),
@@ -279,7 +432,10 @@ impl HistoryCompletion {
                 result.artifacts().iter().map(|artifact| artifact.role()),
             ),
             PublicationApplicability::NotApplicable
-                if result.outcome().is_none()
+                if (result.outcome().is_none()
+                    || (operation_kind == OperationKind::XciTrim
+                        && state == "succeeded"
+                        && outcome.as_deref() == Some("already_trimmed")))
                     && result.artifacts().is_empty()
                     && result.split_output_paths().is_none()
                     && result.split_receipt_commit_state().is_none()
@@ -298,26 +454,18 @@ impl HistoryCompletion {
                 .iter()
                 .any(|artifact| artifact.retained());
         let snapshot = completion.snapshot();
-        let (result_json, snapshot_json, item_evidence_json) = match authority {
-            PublicationApplicability::Publishing => (
-                serialize_persisted_evidence(result)?,
-                serialize_persisted_evidence(&snapshot)?,
-                serialize_persisted_evidence(&serde_json::json!({
-                    "sequence": completion.sequence(),
-                    "snapshot": snapshot,
-                }))?,
-            ),
-            PublicationApplicability::NotApplicable => (
-                serialize_private_no_publication_evidence(result)?,
-                serialize_private_no_publication_evidence(&snapshot)?,
-                serialize_private_no_publication_evidence(&serde_json::json!({
-                    "sequence": completion.sequence(),
-                    "snapshot": snapshot,
-                }))?,
-            ),
-            _ => return Err(HistoryError::CompletionFailed),
-        };
+        let result_json = serialize_operation_evidence(result, operation_kind, authority)?;
+        let snapshot_json = serialize_operation_evidence(&snapshot, operation_kind, authority)?;
+        let item_evidence_json = serialize_operation_evidence(
+            &serde_json::json!({
+                "sequence": completion.sequence(),
+                "snapshot": snapshot,
+            }),
+            operation_kind,
+            authority,
+        )?;
         Ok(Self {
+            operation_kind,
             authority,
             state,
             outcome,
@@ -328,8 +476,90 @@ impl HistoryCompletion {
             result_json,
             snapshot_json,
             item_evidence_json,
-            artifact_rows: artifact_projection_rows(result.artifacts())?,
+            artifact_rows: artifact_projection_rows(result.artifacts(), operation_kind)?,
         })
+    }
+}
+
+pub(super) fn xci_trim_operation_result_shape_is_valid(
+    operation_kind: OperationKind,
+    state: &str,
+    outcome: Option<&str>,
+    authority: PublicationApplicability,
+) -> bool {
+    let has_xci_trim_outcome = matches!(outcome, Some("trimmed" | "already_trimmed"));
+    if operation_kind != OperationKind::XciTrim && !has_xci_trim_outcome {
+        return true;
+    }
+    if operation_kind != OperationKind::XciTrim {
+        return false;
+    }
+    match outcome {
+        Some("trimmed") => {
+            state == "succeeded" && authority == PublicationApplicability::Publishing
+        }
+        Some("already_trimmed") => {
+            state == "succeeded" && authority == PublicationApplicability::NotApplicable
+        }
+        None => matches!(state, "failed" | "cancelled"),
+        _ => false,
+    }
+}
+
+/// Matches each XCI trim outcome to its admitted kind and publication metadata.
+fn xci_trim_history_contract_is_valid(
+    job_kind: &str,
+    current_state: &str,
+    admission_publication_state: &str,
+    completion: &HistoryCompletion,
+    metadata_absent: bool,
+    metadata_present: bool,
+) -> bool {
+    let has_xci_trim_outcome = matches!(
+        completion.outcome.as_deref(),
+        Some("trimmed" | "already_trimmed")
+    );
+    let involves_xci_trim = job_kind == "xci_trim"
+        || completion.operation_kind == OperationKind::XciTrim
+        || has_xci_trim_outcome;
+    if !involves_xci_trim {
+        return true;
+    }
+    if job_kind != "xci_trim"
+        || completion.operation_kind != OperationKind::XciTrim
+        || !matches!(current_state, "admitted" | "running")
+        || !xci_trim_operation_result_shape_is_valid(
+            completion.operation_kind,
+            completion.state,
+            completion.outcome.as_deref(),
+            completion.authority,
+        )
+    {
+        return false;
+    }
+    match completion.outcome.as_deref() {
+        Some("trimmed") => {
+            matches!(
+                completion.state,
+                "succeeded" | "completed_with_issues" | "failed" | "cancelled"
+            ) && completion.authority == PublicationApplicability::Publishing
+                && admission_publication_state == "not_started"
+                && metadata_present
+                && (completion.state != "succeeded" || completion.publication_state == "completed")
+        }
+        Some("already_trimmed") => {
+            completion.state == "succeeded"
+                && completion.authority == PublicationApplicability::NotApplicable
+                && admission_publication_state == "not_applicable"
+                && completion.publication_state == "not_applicable"
+                && metadata_absent
+                && completion.artifact_rows.is_empty()
+        }
+        None => matches!(
+            completion.state,
+            "completed_with_issues" | "failed" | "cancelled"
+        ),
+        _ => false,
     }
 }
 
@@ -627,7 +857,7 @@ impl HistoryStore {
         let batch_intent = input
             .batch_intent
             .as_ref()
-            .map(serialize_persisted_evidence)
+            .map(|value| serialize_admission_evidence(value, input.kind))
             .transpose()
             .map_err(|_| HistoryError::AdmissionFailed)?;
         let invocation_cwd = path_text(&input.invocation_cwd)?;
@@ -653,22 +883,21 @@ impl HistoryStore {
                 let provenance = item
                     .provenance
                     .as_ref()
-                    .map(serialize_persisted_evidence)
+                    .map(|value| serialize_admission_evidence(value, input.kind))
                     .transpose()
                     .map_err(|_| HistoryError::AdmissionFailed)?;
-                let evidence =
-                    item.evidence
-                        .as_ref()
-                        .map(|value| match input.publication_applicability {
-                            PublicationApplicability::Publishing => serde_json::to_string(value)
-                                .map_err(|_| HistoryError::AdmissionFailed),
-                            PublicationApplicability::NotApplicable => {
-                                serialize_private_no_publication_evidence(value)
-                                    .map_err(|_| HistoryError::AdmissionFailed)
-                            }
-                            _ => Err(HistoryError::AdmissionFailed),
-                        })
-                        .transpose()?;
+                let evidence = item
+                    .evidence
+                    .as_ref()
+                    .map(|value| {
+                        serialize_admission_item_evidence(
+                            value,
+                            input.kind,
+                            input.publication_applicability,
+                        )
+                        .map_err(|_| HistoryError::AdmissionFailed)
+                    })
+                    .transpose()?;
                 Ok((
                     item.item_key.clone(),
                     item_source,
@@ -1320,6 +1549,7 @@ impl HistoryStore {
         let snapshot_json = serialize_private_no_publication_evidence(&snapshot)?;
         let item_evidence_json = serialize_private_no_publication_evidence(&item_evidence)?;
         let completion = HistoryCompletion {
+            operation_kind: OperationKind::CopyThrough,
             authority: PublicationApplicability::NotApplicable,
             state,
             outcome: None,
@@ -1333,6 +1563,60 @@ impl HistoryStore {
             artifact_rows: Vec::new(),
         };
         self.complete_with_history(job_id, completion)
+    }
+
+    #[cfg(test)]
+    pub(super) fn complete_terminal_for_test(
+        &mut self,
+        job_id: &str,
+        operation_kind: OperationKind,
+        state: &'static str,
+        outcome: Option<&'static str>,
+        authority: PublicationApplicability,
+        publication_state: &'static str,
+    ) -> Result<(), HistoryError> {
+        let item_evidence = serde_json::json!({});
+        self.complete_terminal_with_evidence_for_test(
+            job_id,
+            CompletionTestInput {
+                operation_kind,
+                state,
+                outcome,
+                authority,
+                publication_state,
+                item_evidence: &item_evidence,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn complete_terminal_with_evidence_for_test(
+        &mut self,
+        job_id: &str,
+        input: CompletionTestInput<'_>,
+    ) -> Result<(), HistoryError> {
+        let failure_code = (input.state == "failed").then(|| "fixture_failure".to_owned());
+        self.complete_with_history(
+            job_id,
+            HistoryCompletion {
+                operation_kind: input.operation_kind,
+                authority: input.authority,
+                state: input.state,
+                outcome: input.outcome.map(str::to_owned),
+                failure_code,
+                cleanup_warning_code: None,
+                publication_state: input.publication_state,
+                pruneable: false,
+                result_json: "{}".to_owned(),
+                snapshot_json: "{}".to_owned(),
+                item_evidence_json: serialize_operation_evidence(
+                    input.item_evidence,
+                    input.operation_kind,
+                    input.authority,
+                )?,
+                artifact_rows: Vec::new(),
+            },
+        )
     }
 
     fn complete_with_history(
@@ -1365,7 +1649,8 @@ impl HistoryStore {
                      WHERE job_id = jobs.job_id AND destination_assigned != 0),
                     (SELECT COUNT(*) FROM job_items
                      WHERE job_id = jobs.job_id AND provenance_json IS NOT NULL),
-                    (SELECT COUNT(*) FROM job_artifacts WHERE job_id = jobs.job_id)
+                    (SELECT COUNT(*) FROM job_artifacts WHERE job_id = jobs.job_id),
+                    kind, state
              FROM jobs WHERE job_id = ?1",
             [job_id],
             |row| {
@@ -1384,6 +1669,8 @@ impl HistoryStore {
                     row.get::<_, i64>(11)?,
                     row.get::<_, i64>(12)?,
                     row.get::<_, i64>(13)?,
+                    row.get::<_, String>(14)?,
+                    row.get::<_, String>(15)?,
                 ))
             },
         );
@@ -1406,31 +1693,42 @@ impl HistoryStore {
             assigned_destination_count,
             item_provenance_count,
             artifact_count,
+            job_kind,
+            current_state,
         ) = shape;
-        let contract_valid = match completion.authority {
-            PublicationApplicability::Publishing => {
-                submission_kind == "single"
-                    && admission_publication_state != "not_applicable"
-                    && metadata_present
-            }
-            PublicationApplicability::NotApplicable => {
-                submission_kind == "single"
-                    && admission_publication_state == "not_applicable"
-                    && metadata_absent
-                    && parent_job_absent
-                    && parent_policy_absent
-                    && parent_provenance_absent
-                    && retry_scope == "all"
-                    && batch_intent_count == 0
-                    && source_intent_count == 0
-                    && item_count == 1
-                    && assigned_destination_count == 0
-                    && item_provenance_count == 0
-                    && artifact_count == 0
-                    && completion.artifact_rows.is_empty()
-            }
-            _ => false,
-        };
+        let xci_trim_contract_valid = xci_trim_history_contract_is_valid(
+            &job_kind,
+            &current_state,
+            &admission_publication_state,
+            &completion,
+            metadata_absent,
+            metadata_present,
+        );
+        let contract_valid = xci_trim_contract_valid
+            && match completion.authority {
+                PublicationApplicability::Publishing => {
+                    submission_kind == "single"
+                        && admission_publication_state != "not_applicable"
+                        && metadata_present
+                }
+                PublicationApplicability::NotApplicable => {
+                    submission_kind == "single"
+                        && admission_publication_state == "not_applicable"
+                        && metadata_absent
+                        && parent_job_absent
+                        && parent_policy_absent
+                        && parent_provenance_absent
+                        && retry_scope == "all"
+                        && batch_intent_count == 0
+                        && source_intent_count == 0
+                        && item_count == 1
+                        && assigned_destination_count == 0
+                        && item_provenance_count == 0
+                        && artifact_count == 0
+                        && completion.artifact_rows.is_empty()
+                }
+                _ => false,
+            };
         if !contract_valid {
             return Err(HistoryError::CompletionFailed);
         }
@@ -1477,7 +1775,11 @@ impl HistoryStore {
             if let Some(admission_evidence) = admission_evidence {
                 item_evidence["admission_evidence"] = admission_evidence;
             }
-            item_evidence_json = serialize_private_no_publication_evidence(&item_evidence)?;
+            item_evidence_json = serialize_operation_evidence(
+                &item_evidence,
+                completion.operation_kind,
+                completion.authority,
+            )?;
         }
         if self
             .connection
@@ -1632,13 +1934,14 @@ impl HistoryStore {
             let _ = self.connection.execute_batch("ROLLBACK");
             return Err(HistoryError::CompletionFailed);
         }
-        let artifact_rows = match artifact_projection_rows(item.artifacts()) {
-            Ok(rows) => rows,
-            Err(error) => {
-                let _ = self.connection.execute_batch("ROLLBACK");
-                return Err(error);
-            }
-        };
+        let artifact_rows =
+            match artifact_projection_rows(item.artifacts(), OperationKind::CopyThrough) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    let _ = self.connection.execute_batch("ROLLBACK");
+                    return Err(error);
+                }
+            };
         if insert_artifact_projection(
             &self.connection,
             job_id,
@@ -1699,7 +2002,7 @@ impl HistoryStore {
             .map(|item| {
                 Ok((
                     item.item_key().to_owned(),
-                    artifact_projection_rows(item.artifacts())?,
+                    artifact_projection_rows(item.artifacts(), OperationKind::CopyThrough)?,
                 ))
             })
             .collect::<Result<Vec<_>, HistoryError>>()?;

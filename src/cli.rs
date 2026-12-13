@@ -23,7 +23,7 @@ use nscb::{
     OperationFailureCode, OperationPlan, OperationResult, OperationSession,
     OperationSessionSnapshot, ProgramId, PublicationApplicability, SplitLayout, SplitQualification,
     SplitQualificationKind, SplitRequest, SplitTrustWriter, UnavailableDeviceDiscoveryHost,
-    VerificationErrorCode, VerificationProfile, VerificationRequest,
+    VerificationErrorCode, VerificationProfile, VerificationRequest, XciTrimRequest,
 };
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -1099,6 +1099,11 @@ pub(crate) fn is_copy_command(args: &[OsString]) -> bool {
         .is_some_and(|argument| argument == OsStr::new("copy"))
 }
 
+fn is_xci_trim_command(args: &[OsString]) -> bool {
+    args.first()
+        .is_some_and(|argument| argument == OsStr::new("xci-trim"))
+}
+
 pub(crate) fn is_copy_batch_command(args: &[OsString]) -> bool {
     args.first()
         .is_some_and(|argument| argument == OsStr::new("copy-batch"))
@@ -1124,6 +1129,7 @@ pub(crate) fn requires_reporting_session(args: &[OsString]) -> bool {
     is_copy_command(args)
         || is_copy_batch_command(args)
         || is_split_command(args)
+        || is_xci_trim_command(args)
         || args.first().is_some_and(|argument| {
             argument == OsStr::new("xci-to-nsp")
                 || argument == OsStr::new("xci-to-xcz")
@@ -1176,6 +1182,16 @@ fn run_with_control(
             #[cfg(target_os = "macos")]
             reporting,
         );
+    }
+    if is_xci_trim_command(args) {
+        #[cfg(target_os = "macos")]
+        {
+            return run_xci_trim_impl(args, engine, standalone, stdout, stderr, reporting);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return run_xci_trim_impl(args, engine, standalone, stdout, stderr);
+        }
     }
     if is_copy_command(args) {
         #[cfg(target_os = "macos")]
@@ -5665,6 +5681,84 @@ struct CopyExecutionMode {
     history_enabled: bool,
 }
 
+/// Holds paths as supplied so Engine planning can return AlreadyTrimmed before
+/// it resolves the output or workspace.
+struct XciTrimInvocation {
+    source: PathBuf,
+    output: PathBuf,
+    workspace: PathBuf,
+    verification_key: PathBuf,
+    json: bool,
+    jsonl: bool,
+}
+
+fn parse_xci_trim(args: &[OsString]) -> Result<XciTrimInvocation, ()> {
+    if !is_xci_trim_command(args) {
+        return Err(());
+    }
+
+    let mut source = None;
+    let mut output = None;
+    let mut workspace = None;
+    let mut verification_key = None;
+    let mut json = false;
+    let mut jsonl = false;
+    let mut index = 1;
+
+    while index < args.len() {
+        let argument = &args[index];
+        let path = if argument == OsStr::new("--source") {
+            Some(&mut source)
+        } else if argument == OsStr::new("--output") {
+            Some(&mut output)
+        } else if argument == OsStr::new("--workspace") {
+            Some(&mut workspace)
+        } else if argument == OsStr::new("--xci-verification-key") {
+            Some(&mut verification_key)
+        } else {
+            None
+        };
+
+        if let Some(path) = path {
+            if path.is_some() {
+                return Err(());
+            }
+            index += 1;
+            let value = args.get(index).ok_or(())?;
+            if value
+                .to_str()
+                .is_some_and(|argument| argument.starts_with("--"))
+            {
+                return Err(());
+            }
+            *path = Some(PathBuf::from(value));
+        } else if argument == OsStr::new("--json") {
+            if json || jsonl {
+                return Err(());
+            }
+            json = true;
+        } else if argument == OsStr::new("--jsonl") {
+            if jsonl || json {
+                return Err(());
+            }
+            jsonl = true;
+        } else {
+            return Err(());
+        }
+
+        index += 1;
+    }
+
+    Ok(XciTrimInvocation {
+        source: source.ok_or(())?,
+        output: output.ok_or(())?,
+        workspace: workspace.ok_or(())?,
+        verification_key: verification_key.ok_or(())?,
+        json,
+        jsonl,
+    })
+}
+
 fn parse_copy(args: &[OsString]) -> Result<CopyInvocation, ()> {
     if args
         .first()
@@ -6829,6 +6923,77 @@ fn prepare_copy_history(
     Ok((pending, lease))
 }
 
+fn xci_trim_admission_input(plan: &OperationPlan) -> Result<AdmissionInput, HistoryError> {
+    if plan.snapshot().operation_kind() != nscb::OperationKind::XciTrim {
+        return Err(HistoryError::AdmissionFailed);
+    }
+
+    let source = plan.snapshot().source().path().to_path_buf();
+    let publication = match plan.publication_applicability() {
+        PublicationApplicability::Publishing => {
+            let publication = plan
+                .snapshot()
+                .publication()
+                .ok_or(HistoryError::AdmissionFailed)?;
+            Some(PublicationMetadata {
+                destination: publication.destination().to_path_buf(),
+                destination_selection: DestinationSelection::Explicit,
+                workspace: publication.workspace().to_path_buf(),
+                workspace_selection: WorkspaceSelection::Explicit,
+                conflict_policy: history_conflict_policy(ConflictPolicy::Fail),
+                conflict_policy_provenance: ConflictPolicyProvenance::Default,
+            })
+        }
+        PublicationApplicability::NotApplicable if plan.snapshot().publication().is_none() => None,
+        PublicationApplicability::NotApplicable => {
+            return Err(HistoryError::AdmissionFailed);
+        }
+        _ => return Err(HistoryError::AdmissionFailed),
+    };
+    let evidence =
+        serde_json::to_value(plan.snapshot()).map_err(|_| HistoryError::AdmissionFailed)?;
+    let destination = publication
+        .as_ref()
+        .map(|publication| publication.destination.clone());
+    let invocation_cwd = std::env::current_dir().map_err(|_| HistoryError::DirectoryUnavailable)?;
+
+    Ok(AdmissionInput {
+        kind: JobKind::XciTrim,
+        submission_kind: SubmissionKind::Single,
+        invocation_cwd,
+        source: AdmissionSource::Single(source.clone()),
+        publication_applicability: plan.publication_applicability(),
+        publication,
+        parent_conflict_policy: None,
+        parent_conflict_policy_provenance: None,
+        parent_job_id: None,
+        retry_scope: RetryScope::All,
+        required_providers: plan.snapshot().required_providers().to_vec(),
+        required_keys: plan.snapshot().required_keys().to_vec(),
+        batch_intent: None,
+        items: vec![AdmissionItem {
+            item_key: "xci-trim".to_owned(),
+            source,
+            destination,
+            provenance: None,
+            evidence: Some(evidence),
+            split_qualification: None,
+            split_manifest_sha256: None,
+        }],
+    })
+}
+
+fn prepare_xci_trim_history(
+    plan: &OperationPlan,
+) -> Result<(PendingAdmission, JobLease), HistoryError> {
+    let store = HistoryStore::open_default()?;
+    store.reconcile_interrupted()?;
+    let pending = store.begin_admission(xci_trim_admission_input(plan)?)?;
+    let lease = pending.acquire_lease()?;
+    debug_assert_eq!(lease.job_id(), pending.job_id());
+    Ok((pending, lease))
+}
+
 fn prepare_copy_batch_history(
     input: AdmissionInput,
 ) -> Result<(PendingAdmission, JobLease), HistoryError> {
@@ -6856,6 +7021,26 @@ fn emit_copy_history_error(
         let _ = write_copy_record(
             stderr,
             crate::localization::english::copy_history_error(error.code()),
+        );
+        EXIT_INTERNAL
+    }
+}
+
+fn emit_xci_trim_history_error(
+    error: HistoryError,
+    machine_requested: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    if error == HistoryError::PathUnrepresentable {
+        return emit_unrepresentable_path_error(machine_requested, stdout, stderr);
+    }
+    if machine_requested {
+        emit_error(stdout, error.code(), EXIT_INTERNAL)
+    } else {
+        let _ = write_copy_record(
+            stderr,
+            crate::localization::english::xci_trim_history_error(error.code()),
         );
         EXIT_INTERNAL
     }
@@ -7659,6 +7844,347 @@ fn write_human_split_result(
     }
 }
 
+fn run_xci_trim_impl(
+    args: &[OsString],
+    engine: &Engine,
+    standalone: Option<&StandaloneConfig>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    #[cfg(target_os = "macos")] reporting: Option<&ReportingControl>,
+) -> i32 {
+    let invocation = match parse_xci_trim(args) {
+        Ok(invocation) => invocation,
+        Err(()) => {
+            #[cfg(target_os = "macos")]
+            if let Some(reporting) = reporting {
+                reporting.pre_admission_complete();
+            }
+            if machine_output_requested_before_delimiter(args) {
+                return emit_error(stdout, "usage_error", EXIT_USAGE);
+            }
+            return if write_copy_record(stderr, crate::localization::english::xci_trim_usage()) {
+                EXIT_USAGE
+            } else {
+                EXIT_INTERNAL
+            };
+        }
+    };
+    let machine_requested = invocation.json || invocation.jsonl;
+    let cancellation = match scoped_cancellation() {
+        Ok(cancellation) => cancellation,
+        Err(_) => {
+            #[cfg(target_os = "macos")]
+            if let Some(reporting) = reporting {
+                reporting.pre_admission_complete();
+            }
+            if machine_requested {
+                return emit_error(stdout, "signal_handler_failed", EXIT_INTERNAL);
+            }
+            let _ = write_copy_record(
+                stderr,
+                crate::localization::english::xci_trim_signal_failure(),
+            );
+            return EXIT_INTERNAL;
+        }
+    };
+    #[cfg(target_os = "macos")]
+    if let Some(reporting) = reporting {
+        reporting.begin_planning();
+    }
+
+    let request = XciTrimRequest::new(
+        invocation.source,
+        invocation.output,
+        invocation.workspace,
+        invocation.verification_key,
+    );
+    let plan = match engine.plan_xci_trim(request, cancellation.handle().clone()) {
+        Ok(plan) => plan,
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            if let Some(reporting) = reporting {
+                reporting.pre_admission_complete();
+            }
+            if machine_requested {
+                return emit_error(
+                    stdout,
+                    error.code().as_str(),
+                    exit_for_operation_failure(error.code()),
+                );
+            }
+            return if write_copy_record(
+                stderr,
+                crate::localization::english::xci_trim_error(error.code()),
+            ) {
+                exit_for_operation_failure(error.code())
+            } else {
+                EXIT_INTERNAL
+            };
+        }
+    };
+    if machine_requested && !copy_plan_paths_are_json_representable(&plan) {
+        #[cfg(target_os = "macos")]
+        if let Some(reporting) = reporting {
+            reporting.pre_admission_complete();
+        }
+        return emit_error(stdout, "unrepresentable_path", EXIT_INPUT);
+    }
+
+    let history = if standalone.is_some() {
+        match prepare_xci_trim_history(&plan) {
+            Ok(history) => Some(history),
+            Err(error) => {
+                #[cfg(target_os = "macos")]
+                if let Some(reporting) = reporting {
+                    reporting.pre_admission_complete();
+                }
+                drop(cancellation);
+                return emit_xci_trim_history_error(error, machine_requested, stdout, stderr);
+            }
+        }
+    } else {
+        None
+    };
+    let job_id = history
+        .as_ref()
+        .map(|(pending, _)| pending.job_id().to_owned());
+    let session = OperationSession::new();
+    if invocation.jsonl {
+        let consumer = match session.subscribe_events() {
+            Ok(consumer) => consumer,
+            Err(code) => {
+                #[cfg(target_os = "macos")]
+                if let Some(reporting) = reporting {
+                    reporting.pre_admission_complete();
+                }
+                return emit_error(stdout, code.as_str(), exit_for_operation_failure(code));
+            }
+        };
+        let (lease, pending) = match history {
+            Some((pending, lease)) => (Some(lease), Some(pending)),
+            None => (None, None),
+        };
+        let completion_persistence = Arc::new(CompletionPersistence::default());
+        let worker_gate = Arc::clone(&completion_persistence);
+        let worker_job_id = job_id.clone();
+        let execution_session = session.clone();
+        let execution_cancellation = cancellation.handle().clone();
+        #[cfg(target_os = "macos")]
+        let execution_reporting = reporting.cloned();
+        let (admission_sender, admission_receiver) = std::sync::mpsc::channel();
+        #[cfg(target_os = "macos")]
+        if let Some(reporting) = reporting {
+            reporting.pre_admission_complete();
+        }
+        let worker = match spawn_copy_worker(move || {
+            if admission_receiver.recv().is_err() {
+                let output = CopyWorkerOutput {
+                    result: None,
+                    history_error: Some(HistoryError::AdmissionFailed),
+                };
+                worker_gate.complete(output.history_error);
+                return output;
+            }
+            let output = (|| {
+                let mut history_store = if let Some(job_id) = worker_job_id.as_deref() {
+                    let store = HistoryStore::open_default()?;
+                    store.begin_running(job_id)?;
+                    Some(store)
+                } else {
+                    None
+                };
+                let _lease = lease;
+                let result = Engine::new().execute_operation_with_cancellation(
+                    plan,
+                    &execution_session,
+                    execution_cancellation,
+                );
+                let history_error = if let (Some(store), Some(job_id)) =
+                    (history_store.as_mut(), worker_job_id.as_deref())
+                {
+                    match execution_session.last_completion() {
+                        Ok(Some(completion)) => store.complete(job_id, &completion).err(),
+                        Ok(None) | Err(_) => Some(HistoryError::CompletionFailed),
+                    }
+                } else {
+                    None
+                };
+                Ok(CopyWorkerOutput {
+                    result: Some(result),
+                    history_error,
+                })
+            })()
+            .unwrap_or_else(|error| CopyWorkerOutput {
+                result: None,
+                history_error: Some(error),
+            });
+            worker_gate.complete(output.history_error);
+            #[cfg(target_os = "macos")]
+            if let Some(reporting) = execution_reporting {
+                reporting.job_complete();
+            }
+            output
+        }) {
+            Ok(worker) => worker,
+            Err(_) => {
+                drop(consumer);
+                drop(session);
+                drop(cancellation);
+                return emit_error(stdout, "execution_worker_start_failed", EXIT_INTERNAL);
+            }
+        };
+        if let Some(pending) = pending
+            && pending.commit().is_err()
+        {
+            drop(admission_sender);
+            let _ = worker.join();
+            drop(consumer);
+            drop(session);
+            drop(cancellation);
+            return emit_xci_trim_history_error(
+                HistoryError::AdmissionFailed,
+                true,
+                stdout,
+                stderr,
+            );
+        }
+        if admission_sender.send(()).is_err() {
+            if let Some(job_id) = job_id.as_deref() {
+                let _ = HistoryStore::open_default()
+                    .and_then(|store| store.discard_unstarted_admission(job_id));
+            }
+            let _ = worker.join();
+            drop(consumer);
+            drop(session);
+            drop(cancellation);
+            return emit_xci_trim_history_error(
+                HistoryError::AdmissionFailed,
+                true,
+                stdout,
+                stderr,
+            );
+        }
+        let (mut output_ok, terminal_written, event_history_error) = stream_job_events(
+            &consumer,
+            stdout,
+            &worker,
+            job_id.as_deref(),
+            Some(&completion_persistence),
+        );
+        let worker_output = match worker.join() {
+            Ok(output) => output,
+            Err(_) => {
+                #[cfg(target_os = "macos")]
+                if let Some(reporting) = reporting {
+                    reporting.job_complete();
+                }
+                let _ = write_copy_record(
+                    stderr,
+                    crate::localization::english::xci_trim_internal_failure(),
+                );
+                return EXIT_INTERNAL;
+            }
+        };
+        drop(cancellation);
+        let history_error = worker_output.history_error.or(event_history_error);
+        let Some(result) = worker_output.result else {
+            return emit_xci_trim_history_error(
+                history_error.unwrap_or(HistoryError::CompletionFailed),
+                true,
+                stdout,
+                stderr,
+            );
+        };
+        if !terminal_written && output_ok {
+            output_ok =
+                write_last_job_completion(&session, stdout, job_id.as_deref(), history_error);
+        }
+        if !output_ok {
+            #[cfg(target_os = "macos")]
+            let managed = reporting.is_some();
+            #[cfg(target_os = "macos")]
+            if let Some(reporting) = reporting {
+                reporting.fail();
+            }
+            #[cfg(not(target_os = "macos"))]
+            let managed = false;
+            if !managed {
+                let _ = write_copy_record(stderr, crate::localization::english::output_failure());
+            }
+            return EXIT_INTERNAL;
+        }
+        return if history_error.is_some() || !output_ok {
+            EXIT_INTERNAL
+        } else {
+            exit_for_operation_result(&result)
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(reporting) = reporting {
+        reporting.pre_admission_complete();
+    }
+    let history = if let Some((pending, lease)) = history {
+        match pending.commit() {
+            Ok(admitted) => Some((admitted.job_id, lease)),
+            Err(error) => {
+                drop(cancellation);
+                return emit_xci_trim_history_error(error, machine_requested, stdout, stderr);
+            }
+        }
+    } else {
+        None
+    };
+    let job_id = history.as_ref().map(|(job_id, _)| job_id.clone());
+    if let Some(job_id) = job_id.as_deref() {
+        let store = match HistoryStore::open_default()
+            .and_then(|store| store.begin_running(job_id).map(|()| store))
+        {
+            Ok(store) => store,
+            Err(error) => {
+                drop(history);
+                drop(cancellation);
+                return emit_xci_trim_history_error(error, machine_requested, stdout, stderr);
+            }
+        };
+        drop(store);
+    }
+    let result =
+        engine.execute_operation_with_cancellation(plan, &session, cancellation.handle().clone());
+    let history_error = if let Some(job_id) = job_id.as_deref() {
+        match session.last_completion() {
+            Ok(Some(completion)) => HistoryStore::open_default()
+                .and_then(|mut store| store.complete(job_id, &completion))
+                .err(),
+            Ok(None) | Err(_) => Some(HistoryError::CompletionFailed),
+        }
+    } else {
+        None
+    };
+    drop(history);
+    drop(cancellation);
+    #[cfg(target_os = "macos")]
+    if let Some(reporting) = reporting {
+        reporting.job_complete();
+    }
+    let output_ok = write_xci_trim_terminal_output(
+        invocation.json,
+        &result,
+        &session,
+        job_id.as_deref(),
+        history_error,
+        stdout,
+        stderr,
+    );
+    if !output_ok {
+        report_output_failure(stderr)
+    } else if history_error.is_some() {
+        EXIT_INTERNAL
+    } else {
+        exit_for_operation_result(&result)
+    }
+}
+
 #[cfg(test)]
 fn run_copy(
     args: &[OsString],
@@ -8275,6 +8801,40 @@ fn write_human_copy_result(
         write_copy_record(stdout, &message)
     } else {
         write_copy_record(stderr, &message)
+    }
+}
+
+fn write_human_xci_trim_result(
+    result: &OperationResult,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> bool {
+    let message = crate::localization::english::xci_trim_result(result);
+    if result.state() == JobState::Succeeded {
+        write_copy_record(stdout, &message)
+    } else {
+        write_copy_record(stderr, &message)
+    }
+}
+
+fn write_xci_trim_terminal_output(
+    json: bool,
+    result: &OperationResult,
+    session: &OperationSession,
+    job_id: Option<&str>,
+    history_error: Option<HistoryError>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> bool {
+    if json {
+        write_last_job_completion(session, stdout, job_id, history_error)
+    } else if let Some(error) = history_error {
+        write_copy_record(
+            stderr,
+            crate::localization::english::xci_trim_history_error(error.code()),
+        )
+    } else {
+        write_human_xci_trim_result(result, stdout, stderr)
     }
 }
 
@@ -9796,6 +10356,71 @@ mod copy_cli_tests {
         assert!(!destination.exists());
         assert!(!workspace.exists());
         assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+
+    #[test]
+    fn xci_trim_terminal_output_preserves_result_on_history_persistence_failure() {
+        let root = tempfile::tempdir().expect("copy result fixture");
+        let source = root.path().join("source.bin");
+        let destination = root.path().join("destination.bin");
+        let workspace = root.path().join("workspace");
+        fs::write(&source, b"terminal result survives history failure").expect("write source");
+        let engine = Engine::new();
+        let plan = engine
+            .plan_copy_through(nscb::CopyThroughRequest::new(
+                &source,
+                &destination,
+                &workspace,
+            ))
+            .expect("plan terminal result fixture");
+        let session = OperationSession::new();
+        let result =
+            engine.execute_operation_with_cancellation(plan, &session, CancellationHandle::new());
+        assert_eq!(result.state(), JobState::Succeeded);
+
+        let mut json_stdout = Vec::new();
+        let mut json_stderr = Vec::new();
+        assert!(super::write_xci_trim_terminal_output(
+            true,
+            &result,
+            &session,
+            Some("fixture-job"),
+            Some(super::HistoryError::CompletionFailed),
+            &mut json_stdout,
+            &mut json_stderr,
+        ));
+        let document: serde_json::Value =
+            serde_json::from_slice(&json_stdout).expect("terminal JSON document");
+        assert_eq!(document["kind"], "job.result");
+        assert_eq!(document["job_id"], "fixture-job");
+        assert_eq!(
+            document["history_error"],
+            super::HistoryError::CompletionFailed.code()
+        );
+        assert_eq!(document["result"], serde_json::to_value(&result).unwrap());
+        assert!(json_stderr.is_empty());
+
+        let mut human_stdout = Vec::new();
+        let mut human_stderr = Vec::new();
+        assert!(super::write_xci_trim_terminal_output(
+            false,
+            &result,
+            &session,
+            Some("fixture-job"),
+            Some(super::HistoryError::CompletionFailed),
+            &mut human_stdout,
+            &mut human_stderr,
+        ));
+        assert!(human_stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(human_stderr).unwrap(),
+            format!(
+                "{}\n",
+                crate::localization::english::xci_trim_history_error(
+                    super::HistoryError::CompletionFailed.code()
+                )
+            )
+        );
     }
 
     #[cfg(target_os = "macos")]

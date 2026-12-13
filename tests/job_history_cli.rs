@@ -5,6 +5,7 @@
 #[path = "support/mod.rs"]
 mod support;
 
+use rsa::pkcs8::{EncodePublicKey, LineEnding};
 #[cfg(target_os = "macos")]
 use rusqlite::Connection;
 use serde_json::Value;
@@ -414,6 +415,57 @@ fn planning_failure_does_not_create_a_job() {
     assert_eq!(listed.status.code(), Some(0), "{listed:?}");
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["result"]["jobs"], serde_json::json!([]));
+}
+
+#[test]
+fn xci_trim_preflight_failure_is_not_admitted_to_job_history() {
+    let root = tempfile::tempdir().expect("create XCI trim history root");
+    let source = root.path().join("private-source.xci");
+    let destination = root.path().join("ignored-output.xci");
+    let workspace = root.path().join("ignored-workspace");
+    let key_path = root.path().join("synthetic-public.pem");
+    let synthetic_public_key = support::synthetic_verification::keys()
+        .anchor
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .expect("encode synthetic public key");
+    std::fs::write(&key_path, synthetic_public_key.as_bytes()).expect("write synthetic public key");
+
+    let output = command(&root)
+        .args([
+            "xci-trim",
+            "--source",
+            source.to_str().unwrap(),
+            "--output",
+            destination.to_str().unwrap(),
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--xci-verification-key",
+            key_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run XCI trim preflight");
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    let failure: Value = serde_json::from_slice(&output.stdout).expect("machine error JSON");
+    assert_eq!(failure["kind"], "error");
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        failure["error"]["code"],
+        "xci_verification_key_identity_mismatch"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(failure["error"]["code"], "unsupported_capability");
+    assert!(!destination.exists());
+    assert!(!workspace.exists());
+
+    let listed = command(&root)
+        .args(["jobs", "list", "--json"])
+        .output()
+        .expect("list history after rejected XCI plan");
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let listed: Value = serde_json::from_slice(&listed.stdout).expect("job list JSON");
+    assert!(listed["result"]["jobs"].as_array().unwrap().is_empty());
 }
 
 #[cfg(target_os = "macos")]

@@ -118,6 +118,14 @@ actionable-intent reconstruction validate values before execution or retry.
 History inspection preserves legacy values, and migration does not normalize
 them. Invalid actionable retry inputs continue to fail before admission.
 
+Jobs also carry a typed operation kind. `xci_trim` is valid only for XCI trim
+outcomes: `trimmed` requires a successful publishing Job with all six
+publication fields, while `already_trimmed` requires successful
+`not_applicable` completion with all six fields absent and no artifacts. The
+history completion transaction checks kind, state, outcome, applicability,
+metadata presence, and artifact consistency together. XCI-trim retry is
+rejected before admission.
+
 After planning succeeds, the process locks one persistent entry in the fixed
 slot registry before opening the admission writer transaction. The admission
 transaction stores the new Job and an opaque claim token in SQLite and links
@@ -172,14 +180,13 @@ interruption/reconciliation; it never reports an untracked success silently.
 History never stores copied content bytes, keys, credentials, helper output,
 or secret values.
 
-For no-publication Jobs, remove source hashes only from serialized private
-Engine `operation_plan` snapshots: `source.sha256` and each
-`sources[].sha256`. This applies to result, snapshot, and item evidence,
-including admission evidence copied into the item record. Publishing evidence,
-artifact rows, recovery evidence, and Split qualification hashes keep their
-existing representations. No-publication admission excludes provenance,
-artifacts, batch intent, and checkpoints, so those evidence channels are not
-created for these Jobs. The v5-to-v6 migration copies existing JSON unchanged;
+Private-image redaction follows the `xci_trim` operation identity, regardless
+of whether the Job publishes. Remove private source and derived output hashes
+from admission, result, snapshot, item, provenance, and artifact evidence,
+including failed and uncertain publishing attempts. Preserve path, length,
+filesystem identity, role, and status evidence needed for reconciliation.
+Existing unrelated publishing and Split qualification hashes keep their
+current representation. The v5-to-v6 migration copies existing JSON unchanged;
 historical records remain inspectable as stored.
 
 For an independent batch, the host checkpoint is committed after every item
@@ -550,47 +557,65 @@ failed-item retry is rejected before admission. Portable schema and
 path-composition tests keep other targets compiling but do not qualify their
 native SQLite locking, permissions, crash durability, or filesystem behavior.
 
-## Issue #23 D43/D44 test seam
+## XCI trim lifecycle
 
-The library test target uses a private `#[cfg(test)]` plan fixture and executor
-to exercise successful no-publication planning and execution through the real
-operation session lifecycle. The standalone history test target exercises the
-real completion transaction through a private typed completion representation;
-production conversion supplies authoritative Engine completion data. The test
-derives publication applicability from the plan and uses a generic successful
-result without publication artifacts. It does not reinterpret a publishing
-outcome, expose a synthetic operation, or add a production interface. These
-tests do not qualify production `already_trimmed` behavior.
+`xci-trim` is a standalone command. It accepts the source, required output and
+workspace operands, and a per-invocation `--xci-verification-key` path. The
+Engine retains filesystem execution authority in a typed XCI-trim plan;
+inspection snapshots contain no key path or private image digest. Standalone
+selection provenance remains outside the Engine. A completed trim reports
+`trimmed`; a validated source whose exclusive endpoint equals its file length
+reports `already_trimmed` without resolving or touching output or workspace
+paths.
 
-`tests/job_history_cli.rs` adds a single-Copy human-output regression for a
-history completion failure after filesystem publication. It checks that the
-CLI emits no operation success, writes the history diagnostic to stderr, exits
-with code 7, preserves the published filesystem evidence, and leaves the Job
-record available for ordinary interruption reconciliation. Keep existing
-publishing-operation persistence-failure and JSON/JSONL assertions unchanged.
+No-publication admission is limited to one `xci_trim` Job with no assigned item
+destination, batch intent, parent or retry lineage, or artifact. The
+`not_applicable` state persists through execution, terminal completion,
+cancellation, and verified interruption reconciliation. A no-publication Job
+claim is released atomically after verified interruption reconciliation, and
+the interrupted record remains nonpruneable. Missing or contradictory
+ownership evidence leaves the claim unresolved. Publishing uncertainty keeps
+the established claim and recovery semantics.
 
-## Issue #23 assurance applicability
+Private test fixtures exercise authenticated XCI planning, execution, history,
+and failure paths through the production typed representation using synthetic
+test keys. Synthetic key injection exists only under test configuration.
+Public facade and subprocess tests confirm that a synthetic key cannot satisfy
+the fixed production identity. Those tests do not replace genuine private
+production verification or native staged-publication qualification.
 
-The scaffolding applies to the approved obligations as follows. Applicability
-does not change any obligation's level or gate.
+`tests/job_history_cli.rs` retains the existing publishing persistence-failure
+and human, JSON, and JSONL assertions. XCI-trim completion is committed before
+terminal output. On a persistence failure, human mode suppresses success and
+returns a localized error; JSON and JSONL retain the established `job.result`
+envelope and nested operation result, add `history_error`, and exit nonzero.
+The prior running Job remains available for interruption reconciliation.
 
-| Approved assurance obligation | Level | Gate | D43/D44 scaffolding applicability |
+## XCI trim assurance applicability
+
+The production XCI trim scope applies to the approved obligations as follows.
+Applicability does not change any obligation's original level or gate.
+
+| Approved assurance obligation | Original level | Original gate | XCI trim applicability |
 | --- | --- | --- | --- |
-| XCI format and partition semantics | L1 | Integration-required | The scaffold does not qualify XCI format or production trimming. |
-| Explicit typed requests and immutable planning | L2 | Integration-required | Applies to the typed plan and private no-publication test seam. |
-| Deterministic trimming and partition exclusion | L2 | Integration-required | Production trimming remains outstanding; compact partition exclusion remains blocked under D36. |
-| Retained-content integrity and structural postconditions | L2 | Integration-required | Production integrity qualification remains outstanding. |
-| Malformed inputs, invalid boundaries, and unsupported profiles | L2 | Integration-required | Production input and profile qualification remains outstanding. |
-| Cancellation, stale inputs, and destination conflicts | L2 | Integration-required | Test no-publication cancellation and history lifecycle; retain publishing conflict coverage. Production stale-input qualification remains outstanding. |
-| Native staged publication | L2, L3 | Integration-required | Preserve qualification for publishing Jobs; verify that no-publication execution skips staging. |
-| CLI, Engine facade, and machine-output contracts | L2 | Integration-required | Applies to the optional publication snapshot and terminal-output compatibility. |
+| XCI format and partition semantics | L1 | Integration-required | Synthetic controls cover the strict ordinary version-0 profile; genuine private verification remains outstanding. |
+| Explicit typed requests and immutable planning | L2 | Integration-required | Applies to the typed XciTrim plan, fixed-key binding, and separate publication authority. |
+| Deterministic trimming and partition exclusion | L2 | Integration-required | Exact-prefix XCI trimming is in scope; compact partition exclusion remains blocked. |
+| Retained-content integrity and structural postconditions | L2 | Integration-required | Synthetic prefix and staged-profile checks apply; genuine private verification remains outstanding. |
+| Malformed inputs, invalid boundaries, and unsupported profiles | L2 | Integration-required | Synthetic parser, key, signature, suffix, and boundary regressions apply. |
+| Cancellation, stale inputs, and destination conflicts | L2 | Integration-required | Synthetic cancellation and mutation checks apply; existing publishing conflict coverage remains mandatory. |
+| Native staged publication | L2, L3 | Integration-required | The existing fail-only Mac publisher is reused; native staged qualification remains required. |
+| CLI, Engine facade, and machine-output contracts | L2 | Integration-required | Applies to XciTrim attribution, inert no-op paths, localization, and terminal-output compatibility. |
 | Existing conversion and compression regressions | L2 | Integration-required | Existing regression coverage remains mandatory; conversion and compression behavior stays unchanged. |
 | Canonical validation and the eight existing CI jobs | L2 | Integration-required | Run canonical `make all` and all eight jobs. |
-| Independent review and cross-task overlap review | L1 | Integration-required | Required at integration, including review of overlap with PR #105. |
-| Final four-target release qualification under #47 | L3 | Release-required | Remains outstanding and separate from scaffolding qualification. |
+| Independent review and integration overlap review | L1 | Integration-required | Required at integration, including review with the existing device-adapter and native-settlement changes. |
+| Final four-target release qualification | L3 | Release-required | Remains outstanding as a release gate. |
 | Physical Switch testing | — | Excluded | Excluded evidence; it cannot replace another obligation. |
 
-PAC/TAC IDs remain unassigned. D40 continues to block production anchor
-integration, production trimming and `already_trimmed` qualification, and
-product exposure. D36 continues to block compact partition exclusion. The
-approved policy reference remains [PROCESS at the pinned commit](https://github.com/danielbyon/development-process/blob/cf0537b14343b64f4080ff0c5c5b809ca64fd776/docs/PROCESS.md).
+PAC/TAC IDs remain unassigned. Users may provide the fixed production public
+verification identity per invocation. The established trust boundary remains
+in force: NSCB does not distribute key material or accept alternate
+production anchors, synthetic keys, or verification bypasses. XCI trimming
+is an independent implementation slice; compact partition exclusion remains
+blocked. The approved policy reference remains [PROCESS at the pinned
+commit](https://github.com/danielbyon/development-process/blob/cf0537b14343b64f4080ff0c5c5b809ca64fd776/docs/PROCESS.md).

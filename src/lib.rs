@@ -52,6 +52,7 @@ mod verification;
 mod xci_format;
 mod xci_to_nsp;
 mod xci_to_xcz;
+mod xci_trimming;
 mod xcz_to_xci;
 
 #[cfg(test)]
@@ -177,4 +178,5 @@ pub use verification::{
 };
 pub use xci_to_nsp::XciToNspRequest;
 pub use xci_to_xcz::XciToXczRequest;
+pub use xci_trimming::XciTrimRequest;
 pub use xcz_to_xci::XczToXciRequest;

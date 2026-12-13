@@ -179,6 +179,768 @@ mod copy_batch_completion_tests {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod xci_trim_tests {
+    use super::{
+        OperationKind, OperationOutcome, OperationSession, PublicationApplicability,
+        XciTrimDisposition, plan_xci_trim_with_key,
+    };
+    use crate::inspection::CancellationHandle;
+    use crate::xci_trimming::{XciTrimRequest, XciVerificationKey};
+    use rsa::Pkcs1v15Sign;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::{Seek, SeekFrom, Write};
+
+    fn authenticated_xci(suffix_length: usize) -> (Vec<u8>, usize) {
+        let mut image = crate::test_synthetic_xci::valid().image;
+        assert_eq!(image.len() % 0x200, 0, "fixture ends on an XCI page");
+        let endpoint = image.len();
+        let pages = u32::try_from(endpoint / 0x200).expect("synthetic page count fits u32");
+        image[0x108..0x10c].copy_from_slice(&u32::MAX.to_le_bytes());
+        image[0x10e] = 0;
+        image[0x10f] = 0;
+        image[0x118..0x11c].copy_from_slice(&(pages - 1).to_le_bytes());
+        image[0x11c..0x120].fill(0);
+
+        let root_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("fixed root header length"),
+        ))
+        .expect("synthetic root length fits usize");
+        let root_end = 0xF000_usize
+            .checked_add(root_length)
+            .expect("synthetic root range fits usize");
+        let root_digest = Sha256::digest(&image[0xF000..root_end]);
+        image[0x140..0x160].copy_from_slice(&root_digest);
+
+        resign_card_header(&mut image);
+
+        image.extend(std::iter::repeat_n(0xff, suffix_length));
+        (image, endpoint)
+    }
+
+    fn authenticated_compressed_xci() -> Vec<u8> {
+        let mut image =
+            crate::test_synthetic_xci::with_page_aligned_compressed_secure_member().image;
+        let pages = u32::try_from(image.len() / 0x200).expect("synthetic page count fits u32");
+        image[0x108..0x10c].copy_from_slice(&u32::MAX.to_le_bytes());
+        image[0x10e] = 0;
+        image[0x10f] = 0;
+        image[0x118..0x11c].copy_from_slice(&(pages - 1).to_le_bytes());
+        image[0x11c..0x120].fill(0);
+        let (_, secure_start) = root_member(&image, "secure");
+        image[0x104..0x108]
+            .copy_from_slice(&u32::try_from(secure_start / 0x200).unwrap().to_le_bytes());
+        let root_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("fixed root header length"),
+        ))
+        .expect("synthetic root length fits usize");
+        let root_end = 0xF000_usize
+            .checked_add(root_length)
+            .expect("synthetic root range fits usize");
+        let root_digest = Sha256::digest(&image[0xF000..root_end]);
+        image[0x140..0x160].copy_from_slice(&root_digest);
+        resign_card_header(&mut image);
+        image
+    }
+
+    fn resign_card_header(image: &mut [u8]) {
+        let keys = crate::test_synthetic_verification::keys();
+        let digest = Sha256::digest(&image[0x100..0x200]);
+        let signature = keys
+            .anchor
+            .sign_with_rng(
+                &mut rand::thread_rng(),
+                Pkcs1v15Sign::new::<Sha256>(),
+                &digest,
+            )
+            .expect("sign synthetic XCI card header");
+        assert_eq!(signature.len(), 0x100);
+        image[..0x100].copy_from_slice(&signature);
+    }
+
+    fn test_key() -> XciVerificationKey {
+        XciVerificationKey::for_test(
+            &crate::test_synthetic_verification::keys()
+                .anchor
+                .to_public_key(),
+        )
+    }
+
+    fn root_member(image: &[u8], wanted: &str) -> (usize, usize) {
+        let root = usize::try_from(u64::from_le_bytes(
+            image[0x130..0x138].try_into().expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let count = u32::from_le_bytes(
+            image[root + 4..root + 8]
+                .try_into()
+                .expect("root entry count field"),
+        ) as usize;
+        let names_start = root + 16 + count * 64;
+        let data_start = root
+            + usize::try_from(u64::from_le_bytes(
+                image[0x138..0x140]
+                    .try_into()
+                    .expect("root header size field"),
+            ))
+            .expect("synthetic root header fits usize");
+        for index in 0..count {
+            let record = root + 16 + index * 64;
+            let name_offset = u32::from_le_bytes(
+                image[record + 16..record + 20]
+                    .try_into()
+                    .expect("root name offset field"),
+            ) as usize;
+            let name = names_start + name_offset;
+            let name_end = image[name..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .map(|length| name + length)
+                .expect("root name is terminated");
+            if &image[name..name_end] == wanted.as_bytes() {
+                let member_offset = usize::try_from(u64::from_le_bytes(
+                    image[record..record + 8]
+                        .try_into()
+                        .expect("root member offset field"),
+                ))
+                .expect("synthetic member offset fits usize");
+                return (record, data_start + member_offset);
+            }
+        }
+        panic!("synthetic root has no {wanted} member");
+    }
+
+    fn refresh_root_digest_and_signature(image: &mut [u8]) {
+        let root = usize::try_from(u64::from_le_bytes(
+            image[0x130..0x138].try_into().expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let header_length = usize::try_from(u64::from_le_bytes(
+            image[0x138..0x140]
+                .try_into()
+                .expect("root header length field"),
+        ))
+        .expect("synthetic root header fits usize");
+        let digest = Sha256::digest(&image[root..root + header_length]);
+        image[0x140..0x160].copy_from_slice(&digest);
+        resign_card_header(image);
+    }
+
+    fn expect_trim_rejected(image: Vec<u8>, expected: super::OperationFailureCode) {
+        let root = tempfile::tempdir().expect("create invalid-profile test root");
+        let source = root.path().join("source.xci");
+        fs::write(&source, image).expect("write invalid synthetic XCI");
+        let failure = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &source,
+                root.path().join("output.xci"),
+                root.path().join("workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .err()
+        .expect("invalid synthetic XCI must be rejected");
+        assert_eq!(failure.code(), expected);
+    }
+
+    #[test]
+    fn already_trimmed_uses_typed_plan_without_destination_or_workspace_effects() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, endpoint) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("uncreated").join("output.xci");
+        let workspace = root.path().join("uncreated-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        assert_eq!(
+            plan.xci_trim.as_ref().expect("typed trim plan").disposition,
+            XciTrimDisposition::AlreadyTrimmed
+        );
+        assert_eq!(plan.snapshot().operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            plan.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
+        assert!(plan.snapshot().publication().is_none());
+        assert_eq!(plan.snapshot().source().size(), endpoint as u64);
+        assert!(plan.snapshot().source().sha256_is_redacted());
+        let serialized = serde_json::to_value(plan.snapshot()).expect("serialize inspection view");
+        assert!(serialized["source"].get("sha256").is_none());
+
+        let session = OperationSession::new();
+        let result = super::execute_operation(plan, &session);
+        assert_eq!(
+            result.state(),
+            crate::JobState::Succeeded,
+            "already-trimmed completion failed: {:?}",
+            result.failure()
+        );
+        assert_eq!(result.outcome(), Some(OperationOutcome::AlreadyTrimmed));
+        assert!(result.artifacts().is_empty());
+        assert!(!destination.parent().unwrap().exists());
+        assert!(!workspace.exists());
+        let completion = session
+            .last_completion()
+            .expect("read terminal completion")
+            .expect("completion exists");
+        assert_eq!(completion.operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::NotApplicable
+        );
+    }
+
+    #[test]
+    fn trimmed_publication_writes_exact_authenticated_prefix_and_redacts_artifacts() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let suffix_length = 0x1800;
+        let (image, endpoint) = authenticated_xci(suffix_length);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan authenticated trim");
+        assert_eq!(
+            plan.xci_trim.as_ref().expect("typed trim plan").disposition,
+            XciTrimDisposition::Trimmed
+        );
+        assert_eq!(plan.snapshot().operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            plan.snapshot().source().sha256(),
+            crate::Sha256Digest::from_bytes([0; 32])
+        );
+        let session = OperationSession::new();
+        let result = super::execute_operation(plan, &session);
+        assert_eq!(
+            result.state(),
+            crate::JobState::Succeeded,
+            "trim publication failed: {:?}",
+            result.failure()
+        );
+        assert_eq!(result.outcome(), Some(OperationOutcome::Trimmed));
+        assert_eq!(
+            fs::read(&destination).expect("read trimmed output"),
+            image[..endpoint]
+        );
+        assert!(result
+            .artifacts()
+            .iter()
+            .all(|artifact| artifact.sha256().is_none() && artifact.recorded_sha256().is_none()));
+        let completion = session
+            .last_completion()
+            .expect("read terminal completion")
+            .expect("completion exists");
+        assert_eq!(completion.operation_kind(), OperationKind::XciTrim);
+        assert_eq!(
+            completion.publication_applicability(),
+            PublicationApplicability::Publishing
+        );
+    }
+
+    #[test]
+    fn source_mutation_and_cancellation_reject_no_publication_success() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, _) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("unused-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        let mut changed = fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .expect("open source for mutation");
+        changed.seek(SeekFrom::End(-1)).expect("seek to final byte");
+        changed.write_all(&[0]).expect("mutate source evidence");
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+
+        let (image, _) = authenticated_xci(0);
+        fs::write(&source, image).expect("restore synthetic source");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("replan restored XCI");
+        let cancelled = CancellationHandle::new();
+        cancelled.cancel();
+        let result =
+            super::execute_operation_with_cancellation(plan, &OperationSession::new(), &cancelled);
+        assert_eq!(result.state(), crate::JobState::Cancelled);
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn replacement_at_the_source_path_rejects_already_trimmed_success() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (image, _) = authenticated_xci(0);
+        let source = root.path().join("source.xci");
+        let displaced = root.path().join("displaced.xci");
+        let destination = root.path().join("unused-output.xci");
+        let workspace = root.path().join("unused-workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan already-trimmed XCI");
+        fs::rename(&source, &displaced).expect("move planned source entry");
+        fs::write(&source, &image).expect("replace source with same-content file");
+
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+        assert!(!workspace.exists());
+    }
+
+    #[test]
+    fn non_ff_suffix_and_mutated_publishing_source_are_rejected() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (valid_image, endpoint) = authenticated_xci(0x800);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        for suffix_index in [0, 0x400, 0x7ff] {
+            let mut image = valid_image.clone();
+            image[endpoint + suffix_index] = 0;
+            fs::write(&source, image).expect("write invalid suffix fixture");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("every non-ff discarded byte is invalid");
+            assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+            assert!(!destination.exists());
+        }
+
+        let (image, _) = authenticated_xci(0x800);
+        fs::write(&source, image).expect("write valid suffix fixture");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing XCI");
+        let mut changed = fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .expect("open source for mutation");
+        changed
+            .seek(SeekFrom::Start(0x300))
+            .expect("seek to source byte");
+        changed.write_all(&[0x5a]).expect("mutate source header");
+        let result = super::execute_operation(plan, &OperationSession::new());
+        assert_eq!(
+            result.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::SourceChanged)
+        );
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn strict_profile_rejects_unsupported_fields_endpoint_mismatches_and_root_digest() {
+        let mutations: &[(usize, u8)] = &[
+            (0x100, 0),
+            (0x108, 0),
+            (0x10e, 1),
+            (0x10f, 0x20),
+            (0x11c, 1),
+            (0x104, 1),
+        ];
+        for &(offset, value) in mutations {
+            let root = tempfile::tempdir().expect("create profile test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[offset] = value;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write invalid profile");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(
+                    &source,
+                    root.path().join("output.xci"),
+                    root.path().join("workspace"),
+                    "unused-key-path",
+                ),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("invalid profile must be rejected");
+            assert_eq!(
+                failure.code(),
+                super::OperationFailureCode::UnsupportedXciProfile
+            );
+        }
+
+        let root = tempfile::tempdir().expect("create root digest test root");
+        let (mut image, _) = authenticated_xci(0);
+        image[0x140] ^= 1;
+        resign_card_header(&mut image);
+        let source = root.path().join("source.xci");
+        fs::write(&source, image).expect("write wrong root digest");
+        let failure = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &source,
+                root.path().join("output.xci"),
+                root.path().join("workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .err()
+        .expect("wrong root digest must be rejected");
+        assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+
+        for endpoint_delta in [-1_i64, 1_i64] {
+            let root = tempfile::tempdir().expect("create endpoint test root");
+            let (mut image, _) = authenticated_xci(0);
+            if endpoint_delta > 0 {
+                image.extend(std::iter::repeat_n(0xff, 0x200));
+            }
+            let pages = u32::try_from(image.len() / 0x200).expect("page count fits u32");
+            let valid_end = if endpoint_delta < 0 {
+                pages - 2
+            } else {
+                pages - 1
+            };
+            image[0x118..0x11c].copy_from_slice(&valid_end.to_le_bytes());
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write endpoint mismatch");
+            let failure = plan_xci_trim_with_key(
+                XciTrimRequest::new(
+                    &source,
+                    root.path().join("output.xci"),
+                    root.path().join("workspace"),
+                    "unused-key-path",
+                ),
+                CancellationHandle::new(),
+                test_key(),
+            )
+            .err()
+            .expect("endpoint mismatch must be rejected");
+            assert_eq!(failure.code(), super::OperationFailureCode::InvalidXciImage);
+        }
+    }
+
+    #[test]
+    fn strict_profile_accepts_declared_flags_and_rejects_unsupported_capacity() {
+        for flags in [0x01_u8, 0x02, 0x04, 0x08, 0x10, 0x1f] {
+            let root = tempfile::tempdir().expect("create allowed-flags test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[0x10f] = flags;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write supported flags profile");
+            assert!(
+                plan_xci_trim_with_key(
+                    XciTrimRequest::new(
+                        &source,
+                        root.path().join("unused-output"),
+                        root.path().join("unused-workspace"),
+                        "unused-key-path",
+                    ),
+                    CancellationHandle::new(),
+                    test_key(),
+                )
+                .is_ok()
+            );
+        }
+
+        for rom_size in [0xfa_u8, 0xf8, 0xf0, 0xe0, 0xe1, 0xe2] {
+            let root = tempfile::tempdir().expect("create supported-capacity test root");
+            let (mut image, _) = authenticated_xci(0);
+            image[0x10d] = rom_size;
+            resign_card_header(&mut image);
+            let source = root.path().join("source.xci");
+            fs::write(&source, image).expect("write supported capacity profile");
+            assert!(
+                plan_xci_trim_with_key(
+                    XciTrimRequest::new(
+                        &source,
+                        root.path().join("unused-output"),
+                        root.path().join("unused-workspace"),
+                        "unused-key-path",
+                    ),
+                    CancellationHandle::new(),
+                    test_key(),
+                )
+                .is_ok()
+            );
+        }
+
+        let (mut unsupported_size, _) = authenticated_xci(0);
+        unsupported_size[0x10d] = 0xff;
+        resign_card_header(&mut unsupported_size);
+        expect_trim_rejected(
+            unsupported_size,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+
+        let (mut capacity_overrun, _) = authenticated_xci(0);
+        let capacity_pages = crate::recognition::rom_size_pages(u64::from(capacity_overrun[0x10d]))
+            .expect("fixture declares a supported card size");
+        let overrun_page = u32::try_from(capacity_pages).expect("supported page count fits u32");
+        capacity_overrun[0x118..0x11c].copy_from_slice(&overrun_page.to_le_bytes());
+        resign_card_header(&mut capacity_overrun);
+        expect_trim_rejected(
+            capacity_overrun,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+
+        let (mut maximum_page, _) = authenticated_xci(0);
+        maximum_page[0x118..0x11c].copy_from_slice(&u32::MAX.to_le_bytes());
+        resign_card_header(&mut maximum_page);
+        expect_trim_rejected(
+            maximum_page,
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+    }
+
+    #[test]
+    fn strict_profile_rejects_ncz_compressed_partition_members() {
+        expect_trim_rejected(
+            authenticated_compressed_xci(),
+            super::OperationFailureCode::UnsupportedXciProfile,
+        );
+    }
+
+    #[test]
+    fn strict_profile_checks_declared_root_padding_and_nested_hfs_hashes() {
+        let (mut root_padding, _) = authenticated_xci(0);
+        let root = usize::try_from(u64::from_le_bytes(
+            root_padding[0x130..0x138]
+                .try_into()
+                .expect("root offset field"),
+        ))
+        .expect("synthetic root offset fits usize");
+        let declared_length = usize::try_from(u64::from_le_bytes(
+            root_padding[0x138..0x140]
+                .try_into()
+                .expect("root header length field"),
+        ))
+        .expect("synthetic root header fits usize");
+        root_padding[root + declared_length - 2] = 1;
+        resign_card_header(&mut root_padding);
+        expect_trim_rejected(root_padding, super::OperationFailureCode::InvalidXciImage);
+
+        let (mut overlapping_partitions, _) = authenticated_xci(0);
+        let (normal_record, _) = root_member(&overlapping_partitions, "normal");
+        overlapping_partitions[normal_record..normal_record + 8].fill(0);
+        refresh_root_digest_and_signature(&mut overlapping_partitions);
+        expect_trim_rejected(
+            overlapping_partitions,
+            super::OperationFailureCode::InvalidXciImage,
+        );
+
+        let (mut out_of_bounds_partition, _) = authenticated_xci(0);
+        let (update_record, _) = root_member(&out_of_bounds_partition, "update");
+        out_of_bounds_partition[update_record..update_record + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        refresh_root_digest_and_signature(&mut out_of_bounds_partition);
+        expect_trim_rejected(
+            out_of_bounds_partition,
+            super::OperationFailureCode::InvalidXciImage,
+        );
+
+        let (mut root_hash, _) = authenticated_xci(0);
+        let (update_record, _) = root_member(&root_hash, "update");
+        root_hash[update_record + 20..update_record + 24].fill(0);
+        refresh_root_digest_and_signature(&mut root_hash);
+        expect_trim_rejected(root_hash, super::OperationFailureCode::InvalidXciImage);
+
+        let (mut partition_hash, _) = authenticated_xci(0);
+        let (secure_record, secure_start) = root_member(&partition_hash, "secure");
+        let nested_record = secure_start + 16;
+        partition_hash[nested_record + 32] ^= 1;
+        let hashed_size = usize::try_from(u32::from_le_bytes(
+            partition_hash[secure_record + 20..secure_record + 24]
+                .try_into()
+                .expect("secure partition hash size"),
+        ))
+        .expect("partition hash size fits usize");
+        let secure_digest =
+            Sha256::digest(&partition_hash[secure_start..secure_start + hashed_size]);
+        partition_hash[secure_record + 32..secure_record + 64].copy_from_slice(&secure_digest);
+        refresh_root_digest_and_signature(&mut partition_hash);
+        expect_trim_rejected(partition_hash, super::OperationFailureCode::InvalidXciImage);
+    }
+
+    #[test]
+    fn staged_xci_trim_validation_rejects_a_changed_retained_prefix() {
+        let root = tempfile::tempdir().expect("create staged-output test root");
+        let (image, endpoint) = authenticated_xci(0x800);
+        let source = root.path().join("source.xci");
+        let destination = root.path().join("output.xci");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&source, &image).expect("write authenticated synthetic XCI");
+        let plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan XCI trim");
+        let stage_path = root.path().join("mutated-stage.xci");
+        let mut staged_bytes = image[..endpoint].to_vec();
+        staged_bytes[0x300] ^= 1;
+        fs::write(&stage_path, staged_bytes).expect("write changed retained prefix");
+        let mut staged = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&stage_path)
+            .expect("open stage for validation");
+
+        assert_eq!(
+            super::validate_xci_trim_staged_output(
+                &mut staged,
+                plan.xci_trim.as_ref().expect("typed trim plan"),
+                &OperationSession::new(),
+            ),
+            Err(super::OperationFailureCode::ValidationFailed)
+        );
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn both_execution_entry_points_complete_the_noop_and_publishing_dispositions() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (already_image, _) = authenticated_xci(0);
+        let already_source = root.path().join("already.xci");
+        fs::write(&already_source, already_image).expect("write already-trimmed XCI");
+        let already_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &already_source,
+                &already_source,
+                &already_source,
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan no-op disposition");
+        let no_op = super::execute_operation_with_cancellation(
+            already_plan,
+            &OperationSession::new(),
+            &CancellationHandle::new(),
+        );
+        assert_eq!(no_op.outcome(), Some(OperationOutcome::AlreadyTrimmed));
+
+        let (trim_image, endpoint) = authenticated_xci(0x800);
+        let trim_source = root.path().join("trim.xci");
+        let destination = root.path().join("trimmed.xci");
+        let workspace = root.path().join("trim-workspace");
+        fs::create_dir(&workspace).expect("create trim workspace");
+        fs::write(&trim_source, &trim_image).expect("write source requiring trim");
+        let trim_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&trim_source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing disposition");
+        let cancellation = CancellationHandle::new();
+        let trimmed = super::execute_operation_with_cancellation(
+            trim_plan,
+            &OperationSession::new(),
+            &cancellation,
+        );
+        assert_eq!(trimmed.state(), crate::JobState::Succeeded);
+        assert_eq!(trimmed.outcome(), Some(OperationOutcome::Trimmed));
+        assert_eq!(
+            fs::read(destination).expect("read trimmed output"),
+            trim_image[..endpoint]
+        );
+    }
+
+    #[test]
+    fn execution_rejects_a_disposition_that_conflicts_with_publication_authority() {
+        let root = tempfile::tempdir().expect("create synthetic trim root");
+        let (already_image, _) = authenticated_xci(0);
+        let already_source = root.path().join("already.xci");
+        fs::write(&already_source, already_image).expect("write already-trimmed XCI");
+        let mut already_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(
+                &already_source,
+                root.path().join("unused-output"),
+                root.path().join("unused-workspace"),
+                "unused-key-path",
+            ),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan no-op disposition");
+        already_plan.xci_trim.as_mut().unwrap().disposition = XciTrimDisposition::Trimmed;
+        let no_op = super::execute_operation(already_plan, &OperationSession::new());
+        assert_eq!(
+            no_op.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::StalePlan)
+        );
+
+        let (trim_image, _) = authenticated_xci(0x800);
+        let trim_source = root.path().join("trim.xci");
+        let destination = root.path().join("trimmed.xci");
+        let workspace = root.path().join("trim-workspace");
+        fs::create_dir(&workspace).expect("create publication workspace");
+        fs::write(&trim_source, trim_image).expect("write source requiring trim");
+        let mut trim_plan = plan_xci_trim_with_key(
+            XciTrimRequest::new(&trim_source, &destination, &workspace, "unused-key-path"),
+            CancellationHandle::new(),
+            test_key(),
+        )
+        .expect("plan publishing disposition");
+        trim_plan.xci_trim.as_mut().unwrap().disposition = XciTrimDisposition::AlreadyTrimmed;
+        let cancelled = CancellationHandle::new();
+        let publishing = super::execute_operation_with_cancellation(
+            trim_plan,
+            &OperationSession::new(),
+            &cancelled,
+        );
+        assert_eq!(
+            publishing.failure().map(|failure| failure.code()),
+            Some(super::OperationFailureCode::StalePlan)
+        );
+        assert!(!destination.exists());
+    }
+}
+
 /// Describes one byte-preserving regular-file copy operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CopyThroughRequest {
@@ -465,6 +1227,10 @@ pub enum OperationOutcome {
     Compressed,
     /// A standard NSZ artifact was reconstructed as a qualified NSP.
     Decompressed,
+    /// The authenticated valid-data prefix was published as a trimmed XCI.
+    Trimmed,
+    /// The source already ended at its authenticated valid-data endpoint.
+    AlreadyTrimmed,
 }
 
 /// Stable identity of the operation represented by an immutable plan.
@@ -492,6 +1258,8 @@ pub enum OperationKind {
     XczToXci,
     /// Reconstruction of one complete standalone Program manifest as a PFS0.
     Repack,
+    /// Removal of an authenticated all-0xFF XCI suffix.
+    XciTrim,
 }
 
 /// A stable category for planning, execution, and publication failures.
@@ -541,6 +1309,14 @@ pub enum OperationFailureCode {
     KeyFileChanged,
     /// Key material and encrypted section data failed an integrity check.
     KeyOrSectionIntegrityFailure,
+    /// The invocation's public XCI verification key could not be read.
+    XciVerificationKeyUnavailable,
+    /// The public XCI verification key is malformed or has unsupported parameters.
+    XciVerificationKeyMalformed,
+    /// The public key does not match the fixed production verification identity.
+    XciVerificationKeyIdentityMismatch,
+    /// The public verification key file changed while it was read.
+    XciVerificationKeyChanged,
     /// The inputs do not establish at least two distinct logical ProgramId groups.
     InsufficientContentEvidence,
     /// A bounded parser or operation metadata limit was exceeded.
@@ -632,6 +1408,10 @@ impl OperationFailureCode {
             Self::RequiredKeyMissing => "required_key_missing",
             Self::KeyFileChanged => "key_file_changed",
             Self::KeyOrSectionIntegrityFailure => "key_or_section_integrity_failure",
+            Self::XciVerificationKeyUnavailable => "xci_verification_key_unavailable",
+            Self::XciVerificationKeyMalformed => "xci_verification_key_malformed",
+            Self::XciVerificationKeyIdentityMismatch => "xci_verification_key_identity_mismatch",
+            Self::XciVerificationKeyChanged => "xci_verification_key_changed",
             Self::InsufficientContentEvidence => "insufficient_content_evidence",
             Self::ResourceLimitExceeded => "resource_limit_exceeded",
             Self::DestinationCollision => "destination_collision",
@@ -1508,7 +2288,8 @@ pub struct PlannedSource {
     path: PathBuf,
     identity: Sha256Digest,
     size: u64,
-    sha256: Sha256Digest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<Sha256Digest>,
 }
 
 impl PlannedSource {
@@ -1522,7 +2303,16 @@ impl PlannedSource {
             path,
             identity,
             size,
-            sha256,
+            sha256: Some(sha256),
+        }
+    }
+
+    fn new_private_image(path: PathBuf, identity: Sha256Digest, size: u64) -> Self {
+        Self {
+            path,
+            identity,
+            size,
+            sha256: None,
         }
     }
 
@@ -1541,9 +2331,18 @@ impl PlannedSource {
         self.size
     }
 
-    /// Returns the SHA-256 digest of the source bytes observed during planning.
+    /// Returns the source digest or an all-zero placeholder when privacy rules
+    /// redact private image evidence.
     pub const fn sha256(&self) -> Sha256Digest {
-        self.sha256
+        match self.sha256 {
+            Some(digest) => digest,
+            None => Sha256Digest::from_bytes([0; 32]),
+        }
+    }
+
+    /// Reports whether the source digest was omitted from this inspection view.
+    pub const fn sha256_is_redacted(&self) -> bool {
+        self.sha256.is_none()
     }
 }
 
@@ -1915,6 +2714,22 @@ pub struct OperationPlan {
     extraction: Option<extraction::ExtractionOperationPlan>,
     #[cfg(target_os = "macos")]
     program_repack: Option<Arc<program_repack_operation::ProgramRepackOperationPlan>>,
+    xci_trim: Option<XciTrimPlan>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum XciTrimDisposition {
+    Trimmed,
+    AlreadyTrimmed,
+}
+
+struct XciTrimPlan {
+    disposition: XciTrimDisposition,
+    endpoint: u64,
+    expected_prefix_sha256: Sha256Digest,
+    verification_key: crate::xci_trimming::XciVerificationKey,
+    #[cfg(target_os = "macos")]
+    source_lock: Option<SourceLockGuard>,
 }
 
 /// Private operands that authorize destination-side execution effects.
@@ -2085,6 +2900,7 @@ mod no_publication_plan_tests {
             xcz_to_xci: None,
             extraction: None,
             program_repack: None,
+            xci_trim: None,
         };
         (plan, source, destination, workspace)
     }
@@ -2376,6 +3192,7 @@ pub struct OperationCompletion {
     snapshot: OperationSessionSnapshot,
     result: OperationResult,
     publication_applicability: PublicationApplicability,
+    operation_kind: OperationKind,
 }
 
 impl OperationCompletion {
@@ -2396,6 +3213,11 @@ impl OperationCompletion {
 
     pub const fn publication_applicability(&self) -> PublicationApplicability {
         self.publication_applicability
+    }
+
+    /// Returns the operation identity assigned by the immutable Engine plan.
+    pub const fn operation_kind(&self) -> OperationKind {
+        self.operation_kind
     }
 }
 
@@ -2719,6 +3541,21 @@ impl OperationSession {
         total_bytes: Option<u64>,
         publication_applicability: PublicationApplicability,
     ) -> Result<AdmissionGuard, OperationFailureCode> {
+        self.admit_for_operation(
+            cancellation,
+            total_bytes,
+            publication_applicability,
+            OperationKind::CopyThrough,
+        )
+    }
+
+    pub(crate) fn admit_for_operation(
+        &self,
+        cancellation: Option<&CancellationHandle>,
+        total_bytes: Option<u64>,
+        publication_applicability: PublicationApplicability,
+        operation_kind: OperationKind,
+    ) -> Result<AdmissionGuard, OperationFailureCode> {
         let mut state = self
             .state
             .lock()
@@ -2755,6 +3592,7 @@ impl OperationSession {
             state: Arc::clone(&self.state),
             generation,
             publication_applicability,
+            operation_kind,
             active: true,
         })
     }
@@ -2955,6 +3793,7 @@ pub(crate) struct AdmissionGuard {
     state: Arc<Mutex<SessionState>>,
     generation: u64,
     publication_applicability: PublicationApplicability,
+    operation_kind: OperationKind,
     active: bool,
 }
 
@@ -3024,6 +3863,7 @@ impl AdmissionGuard {
                 snapshot: completed.snapshot,
                 result: result.clone(),
                 publication_applicability: self.publication_applicability,
+                operation_kind: self.operation_kind,
             });
             state.event_sender = None;
             state.event_subscription = None;
@@ -5086,7 +5926,7 @@ fn snapshot_content_sources(source: &ContentSourceSet) -> Vec<PlannedSource> {
             path: file.path.clone(),
             identity: evidence.identity.fingerprint(),
             size: evidence.snapshot.len,
-            sha256: evidence.sha256,
+            sha256: Some(evidence.sha256),
         })
         .collect()
 }
@@ -5745,6 +6585,7 @@ fn plan_multi_content_build_unix(
         xcz_to_xci: None,
         extraction: None,
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -5985,6 +6826,7 @@ fn plan_multi_content_split_unix(
         xcz_to_xci: None,
         extraction: None,
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -6007,6 +6849,260 @@ pub(crate) fn plan_copy_through(
     {
         plan_copy_through_unix(request)
     }
+}
+
+/// Plans a strict XCI trim. The no-op decision is complete before destination
+/// or workspace paths are resolved, so those required CLI operands remain
+/// inert when the authenticated source is already trimmed.
+pub(crate) fn plan_xci_trim(
+    request: crate::xci_trimming::XciTrimRequest,
+    cancellation: CancellationHandle,
+) -> Result<OperationPlan, OperationError> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (request, cancellation);
+        Err(OperationError::new(
+            OperationFailureCode::UnsupportedCapability,
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if cancellation.is_cancelled() {
+            return Err(OperationError::new(OperationFailureCode::Cancelled));
+        }
+        let key = crate::xci_trimming::load_fixed_verification_key(request.verification_key())
+            .map_err(OperationError::new)?;
+        plan_xci_trim_with_key(request, cancellation, key)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn plan_xci_trim_with_key(
+    request: crate::xci_trimming::XciTrimRequest,
+    cancellation: CancellationHandle,
+    verification_key: crate::xci_trimming::XciVerificationKey,
+) -> Result<OperationPlan, OperationError> {
+    check_planning_cancellation(Some(&cancellation)).map_err(OperationError::new)?;
+    let source = resolve_file(request.source(), OperationFailureCode::SourceUnavailable)?;
+    validate_file_route(&source, None).map_err(OperationError::new)?;
+    let source_directory = open_directory(&source.parent)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let source_file = open_file_at(&source_directory, &source.name)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let metadata = source_file
+        .metadata()
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    if !metadata.file_type().is_file() {
+        return Err(OperationError::new(OperationFailureCode::SourceUnavailable));
+    }
+    let length = metadata.len();
+    let identity = handle_identity(&source_file)
+        .ok_or_else(|| OperationError::new(OperationFailureCode::UnsupportedCapability))?;
+    let mut source_lock = SourceLockGuard { file: source_file };
+    acquire_xci_trim_planning_lock(
+        &mut source_lock,
+        &source_directory,
+        &source,
+        identity,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+
+    let source_baseline =
+        inspect_file_with_length_and_fallible_checkpoint(&mut source_lock.file, length, || {
+            check_planning_cancellation(Some(&cancellation))
+        })
+        .map_err(OperationError::new)?;
+    crate::xci_trimming::verify_card_signature(
+        &mut source_lock.file,
+        length,
+        &verification_key,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+    let endpoint =
+        crate::xci_trimming::validate_profile(&mut source_lock.file, length, &cancellation)
+            .map_err(OperationError::new)?;
+    if endpoint > length {
+        return Err(OperationError::new(OperationFailureCode::InvalidXciImage));
+    }
+    crate::xci_trimming::scan_discarded_suffix(
+        &mut source_lock.file,
+        endpoint,
+        length,
+        &cancellation,
+    )
+    .map_err(OperationError::new)?;
+    let expected_prefix_sha256 = if endpoint == length {
+        source_baseline.sha256
+    } else {
+        crate::xci_trimming::hash_prefix(&mut source_lock.file, endpoint, &cancellation)
+            .map_err(OperationError::new)?
+    };
+    verify_file_evidence_with_fallible_checkpoint(&mut source_lock.file, &source_baseline, || {
+        check_planning_cancellation(Some(&cancellation))
+    })
+    .map_err(OperationError::new)?;
+    validate_file_route(&source, None)
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+    if path_identity(&source.path) != Some(source_baseline.identity) {
+        return Err(OperationError::new(OperationFailureCode::SourceChanged));
+    }
+
+    let disposition = if endpoint == length {
+        XciTrimDisposition::AlreadyTrimmed
+    } else {
+        XciTrimDisposition::Trimmed
+    };
+    let plan = match disposition {
+        XciTrimDisposition::AlreadyTrimmed => {
+            let snapshot = OperationPlanSnapshot {
+                kind: "operation_plan",
+                operation_kind: OperationKind::XciTrim,
+                nscb_version: env!("CARGO_PKG_VERSION"),
+                source: PlannedSource::new_private_image(
+                    source.path.clone(),
+                    source_baseline.identity.fingerprint(),
+                    source_baseline.snapshot.len,
+                ),
+                sources: Vec::new(),
+                qualification_key: None,
+                content_groups: Vec::new(),
+                extraction_manifest: None,
+                extraction_container: None,
+                publication: None,
+                required_providers: Vec::new(),
+                required_keys: Vec::new(),
+                effects: vec![PlannedEffect::ReadSource],
+            };
+            OperationPlan {
+                snapshot,
+                source,
+                source_baseline,
+                publication: None,
+                multi_content: None,
+                xci_to_nsp: None,
+                xci_to_xcz: None,
+                nsp_nsz: None,
+                xcz_to_xci: None,
+                extraction: None,
+                program_repack: None,
+                xci_trim: Some(XciTrimPlan {
+                    disposition,
+                    endpoint,
+                    expected_prefix_sha256,
+                    verification_key,
+                    source_lock: Some(source_lock),
+                }),
+            }
+        }
+        XciTrimDisposition::Trimmed => {
+            let mut copy_plan = plan_copy_through_unix_for_output_inner_with_cancellation(
+                CopyThroughRequest::new(
+                    request.source(),
+                    request.destination(),
+                    request.workspace(),
+                ),
+                None,
+                false,
+                None,
+                Some(&cancellation),
+            )
+            .map_err(|error| OperationError::new(error.code()))?;
+            if copy_plan.source_baseline != source_baseline {
+                return Err(OperationError::new(OperationFailureCode::SourceChanged));
+            }
+            let authority = copy_plan
+                .publication
+                .as_ref()
+                .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?;
+            if authority.destination_baseline.is_some()
+                || authority.already_up_to_date
+                || authority.skipped
+            {
+                return Err(OperationError::new(
+                    OperationFailureCode::DestinationConflict,
+                ));
+            }
+            copy_plan.snapshot.operation_kind = OperationKind::XciTrim;
+            copy_plan.snapshot.source = PlannedSource::new_private_image(
+                source.path.clone(),
+                source_baseline.identity.fingerprint(),
+                source_baseline.snapshot.len,
+            );
+            for artifact in &mut copy_plan
+                .snapshot
+                .publication
+                .as_mut()
+                .ok_or_else(|| OperationError::new(OperationFailureCode::StalePlan))?
+                .planned_artifacts
+            {
+                if matches!(
+                    artifact.role,
+                    OperationArtifactRole::StagedOutput
+                        | OperationArtifactRole::PublishedDestination
+                ) {
+                    artifact.expected_length = Some(endpoint);
+                    artifact.expected_sha256 = None;
+                }
+            }
+            verify_file_evidence_with_fallible_checkpoint(
+                &mut source_lock.file,
+                &source_baseline,
+                || check_planning_cancellation(Some(&cancellation)),
+            )
+            .map_err(OperationError::new)?;
+            copy_plan.xci_trim = Some(XciTrimPlan {
+                disposition,
+                endpoint,
+                expected_prefix_sha256,
+                verification_key,
+                source_lock: Some(source_lock),
+            });
+            copy_plan
+        }
+    };
+    if let Some(trim) = plan.xci_trim.as_ref()
+        && trim.disposition != disposition
+    {
+        return Err(OperationError::new(OperationFailureCode::StalePlan));
+    }
+    Ok(plan)
+}
+
+#[cfg(target_os = "macos")]
+fn acquire_xci_trim_planning_lock(
+    source_lock: &mut SourceLockGuard,
+    source_directory: &File,
+    source: &ResolvedFile,
+    expected_identity: FileIdentity,
+    cancellation: &CancellationHandle,
+) -> Result<(), OperationFailureCode> {
+    if handle_identity(&source_lock.file) != Some(expected_identity) {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+    loop {
+        check_planning_cancellation(Some(cancellation))?;
+        match fs2::FileExt::try_lock_shared(&source_lock.file) {
+            Ok(()) => break,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(error) if is_unsupported_capability_error(&error) => {
+                return Err(OperationFailureCode::UnsupportedCapability);
+            }
+            Err(_) => return Err(OperationFailureCode::SourceUnavailable),
+        }
+    }
+    let current = open_file_at(source_directory, &source.name)
+        .map_err(|_| OperationFailureCode::SourceChanged)?;
+    if handle_identity(&current) != Some(expected_identity)
+        || path_identity(&source.path) != Some(expected_identity)
+    {
+        return Err(OperationFailureCode::SourceChanged);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -6049,6 +7145,23 @@ fn plan_copy_through_unix_for_output_inner(
     expected_output: Option<(u64, Sha256Digest)>,
     deferred_output_evidence: bool,
     known_deferred_output_length: Option<u64>,
+) -> Result<OperationPlan, OperationError> {
+    plan_copy_through_unix_for_output_inner_with_cancellation(
+        request,
+        expected_output,
+        deferred_output_evidence,
+        known_deferred_output_length,
+        None,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn plan_copy_through_unix_for_output_inner_with_cancellation(
+    request: CopyThroughRequest,
+    expected_output: Option<(u64, Sha256Digest)>,
+    deferred_output_evidence: bool,
+    known_deferred_output_length: Option<u64>,
+    cancellation: Option<&CancellationHandle>,
 ) -> Result<OperationPlan, OperationError> {
     reject_split_input(&request.source)?;
     let source = resolve_file(&request.source, OperationFailureCode::SourceUnavailable)?;
@@ -6120,13 +7233,24 @@ fn plan_copy_through_unix_for_output_inner(
     }
     let mut source_file = open_file_at(&source_directory, &source.name)
         .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
-    let source_baseline = inspect_file(&mut source_file)
-        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?;
+    let source_length = source_file
+        .metadata()
+        .map_err(|_| OperationError::new(OperationFailureCode::SourceUnavailable))?
+        .len();
+    let source_baseline =
+        inspect_file_with_length_and_fallible_checkpoint(&mut source_file, source_length, || {
+            check_planning_cancellation(cancellation)
+        })
+        .map_err(OperationError::new)?;
 
     let destination_baseline = if destination.creation_parent.is_some() {
         None
     } else {
-        match inspect_destination(&destination_directory, &destination.name) {
+        match inspect_destination_with_fallible_checkpoint(
+            &destination_directory,
+            &destination.name,
+            || check_planning_cancellation(cancellation),
+        ) {
             Ok(baseline) => baseline,
             Err(code) => return Err(OperationError::new(code)),
         }
@@ -6153,14 +7277,21 @@ fn plan_copy_through_unix_for_output_inner(
             } else {
                 let mut destination_file = open_file_at(&destination_directory, &destination.name)
                     .map_err(|_| OperationError::new(OperationFailureCode::DestinationChanged))?;
-                let identical = files_equal(
+                let identical = files_equal_with_checkpoint(
                     &mut source_file,
                     &mut destination_file,
                     source_baseline.snapshot.len,
+                    OperationFailureCode::SourceChanged,
+                    OperationFailureCode::DestinationChanged,
+                    || check_planning_cancellation(cancellation),
                 )
-                .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
-                verify_file_evidence(&mut source_file, &source_baseline)
-                    .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+                .map_err(OperationError::new)?;
+                verify_file_evidence_with_fallible_checkpoint(
+                    &mut source_file,
+                    &source_baseline,
+                    || check_planning_cancellation(cancellation),
+                )
+                .map_err(OperationError::new)?;
                 verify_destination_evidence(&mut destination_file, existing)
                     .map_err(OperationError::new)?;
                 identical
@@ -6175,8 +7306,10 @@ fn plan_copy_through_unix_for_output_inner(
     validate_file_route(&source, None).map_err(OperationError::new)?;
     validate_file_route(&destination, None).map_err(OperationError::new)?;
     validate_directory_route(&workspace, None).map_err(OperationError::new)?;
-    verify_file_evidence(&mut source_file, &source_baseline)
-        .map_err(|_| OperationError::new(OperationFailureCode::SourceChanged))?;
+    verify_file_evidence_with_fallible_checkpoint(&mut source_file, &source_baseline, || {
+        check_planning_cancellation(cancellation)
+    })
+    .map_err(OperationError::new)?;
 
     let lock_name = destination_lock_name(&destination.path);
     if lock_name == destination.name
@@ -6296,7 +7429,7 @@ fn plan_copy_through_unix_for_output_inner(
             path: source.path.clone(),
             identity: source_baseline.identity.fingerprint(),
             size: source_baseline.snapshot.len,
-            sha256: source_baseline.sha256,
+            sha256: Some(source_baseline.sha256),
         },
         sources: Vec::new(),
         qualification_key: None,
@@ -6347,6 +7480,7 @@ fn plan_copy_through_unix_for_output_inner(
         extraction: None,
         #[cfg(target_os = "macos")]
         program_repack: None,
+        xci_trim: None,
     })
 }
 
@@ -6947,18 +8081,37 @@ fn inspect_destination(
 fn inspect_destination_with_checkpoint(
     directory: &File,
     name: &OsStr,
-    checkpoint: impl FnMut(),
+    mut checkpoint: impl FnMut(),
+) -> Result<Option<FileEvidence>, OperationFailureCode> {
+    inspect_destination_with_fallible_checkpoint(directory, name, || {
+        checkpoint();
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_destination_with_fallible_checkpoint(
+    directory: &File,
+    name: &OsStr,
+    checkpoint: impl FnMut() -> Result<(), OperationFailureCode>,
 ) -> Result<Option<FileEvidence>, OperationFailureCode> {
     match open_file_at(directory, name) {
-        Ok(mut file) => inspect_file_with_checkpoint(&mut file, checkpoint)
-            .map(Some)
-            .map_err(|code| match code {
-                OperationFailureCode::SourceChanged => OperationFailureCode::DestinationChanged,
-                OperationFailureCode::UnsupportedCapability => {
-                    OperationFailureCode::UnsupportedCapability
-                }
-                _ => OperationFailureCode::DestinationUnavailable,
-            }),
+        Ok(mut file) => {
+            let length = file
+                .metadata()
+                .map_err(|_| OperationFailureCode::DestinationUnavailable)?
+                .len();
+            inspect_file_with_length_and_fallible_checkpoint(&mut file, length, checkpoint)
+                .map(Some)
+                .map_err(|code| match code {
+                    OperationFailureCode::SourceChanged => OperationFailureCode::DestinationChanged,
+                    OperationFailureCode::UnsupportedCapability => {
+                        OperationFailureCode::UnsupportedCapability
+                    }
+                    OperationFailureCode::Cancelled => OperationFailureCode::Cancelled,
+                    _ => OperationFailureCode::DestinationUnavailable,
+                })
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             Err(OperationFailureCode::UnsafePath)
@@ -6967,6 +8120,17 @@ fn inspect_destination_with_checkpoint(
             Err(OperationFailureCode::UnsafePath)
         }
         Err(_) => Err(OperationFailureCode::DestinationUnavailable),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn check_planning_cancellation(
+    cancellation: Option<&CancellationHandle>,
+) -> Result<(), OperationFailureCode> {
+    if cancellation.is_some_and(CancellationHandle::is_cancelled) {
+        Err(OperationFailureCode::Cancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -7133,6 +8297,46 @@ fn files_equal_with_checkpoint(
         return Err(right_failure);
     }
     Ok(true)
+}
+
+#[cfg(target_os = "macos")]
+fn files_prefix_equal_with_checkpoint(
+    source: &mut File,
+    staged: &mut File,
+    prefix_length: u64,
+    source_failure: OperationFailureCode,
+    staged_failure: OperationFailureCode,
+    mut checkpoint: impl FnMut() -> Result<(), OperationFailureCode>,
+) -> Result<bool, OperationFailureCode> {
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| source_failure)?;
+    staged
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| staged_failure)?;
+    let mut source_buffer = [0_u8; IO_BUFFER_SIZE];
+    let mut staged_buffer = [0_u8; IO_BUFFER_SIZE];
+    let mut remaining = prefix_length;
+    while remaining > 0 {
+        let chunk = remaining.min(IO_BUFFER_SIZE as u64) as usize;
+        source
+            .read_exact(&mut source_buffer[..chunk])
+            .map_err(|_| source_failure)?;
+        staged
+            .read_exact(&mut staged_buffer[..chunk])
+            .map_err(|_| staged_failure)?;
+        checkpoint()?;
+        if source_buffer[..chunk] != staged_buffer[..chunk] {
+            return Ok(false);
+        }
+        remaining -= chunk as u64;
+    }
+    let mut probe = [0_u8; 1];
+    match staged.read(&mut probe) {
+        Ok(0) => Ok(true),
+        Ok(_) => Ok(false),
+        Err(_) => Err(staged_failure),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -7312,6 +8516,26 @@ pub(crate) fn execute_operation(
     plan: OperationPlan,
     session: &OperationSession,
 ) -> OperationResult {
+    if plan.xci_trim.is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return failed_result(
+            vec![OperationMilestone::Planned],
+            OperationFailureCode::UnsupportedCapability,
+            false,
+        );
+        #[cfg(target_os = "macos")]
+        if !xci_trim_plan_shape_is_valid(&plan) {
+            return failed_result(
+                vec![OperationMilestone::Planned],
+                OperationFailureCode::StalePlan,
+                false,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if plan.publication.is_none() {
+            return execute_xci_trim_no_publication_plan(plan, session, None);
+        }
+    }
     if plan.publication.is_none() {
         return execute_no_publication_plan(plan, session, None);
     }
@@ -7328,7 +8552,12 @@ pub(crate) fn execute_operation(
 
     #[cfg(target_os = "macos")]
     {
-        let fallback_length = plan.source_baseline.snapshot.len;
+        let fallback_length = plan
+            .xci_trim
+            .as_ref()
+            .map(|trim| trim.endpoint)
+            .unwrap_or(plan.source_baseline.snapshot.len);
+        let trim_endpoint = plan.xci_trim.as_ref().map(|trim| trim.endpoint);
         let build_members = match &plan.multi_content {
             Some(MultiContentPlan::Build(source)) => Some(source.members.clone()),
             _ => None,
@@ -7336,6 +8565,8 @@ pub(crate) fn execute_operation(
         execute_with_producer(plan, session, move |source, stage, session| {
             if let Some(members) = &build_members {
                 write_multi_content_package(members, stage, session)
+            } else if let Some(endpoint) = trim_endpoint {
+                copy_source_prefix_to_stage(source, stage, endpoint, session)
             } else {
                 copy_source_to_stage_with_length(source, stage, fallback_length, session)
             }
@@ -7353,6 +8584,26 @@ pub(crate) fn execute_operation_with_cancellation(
     session: &OperationSession,
     cancellation: &CancellationHandle,
 ) -> OperationResult {
+    if plan.xci_trim.is_some() {
+        #[cfg(not(target_os = "macos"))]
+        return failed_result(
+            vec![OperationMilestone::Planned],
+            OperationFailureCode::UnsupportedCapability,
+            false,
+        );
+        #[cfg(target_os = "macos")]
+        if !xci_trim_plan_shape_is_valid(&plan) {
+            return failed_result(
+                vec![OperationMilestone::Planned],
+                OperationFailureCode::StalePlan,
+                false,
+            );
+        }
+        #[cfg(target_os = "macos")]
+        if plan.publication.is_none() {
+            return execute_xci_trim_no_publication_plan(plan, session, Some(cancellation));
+        }
+    }
     if plan.publication.is_none() {
         return execute_no_publication_plan(plan, session, Some(cancellation));
     }
@@ -7368,7 +8619,12 @@ pub(crate) fn execute_operation_with_cancellation(
     }
     #[cfg(target_os = "macos")]
     {
-        let fallback_length = plan.source_baseline.snapshot.len;
+        let fallback_length = plan
+            .xci_trim
+            .as_ref()
+            .map(|trim| trim.endpoint)
+            .unwrap_or(plan.source_baseline.snapshot.len);
+        let trim_endpoint = plan.xci_trim.as_ref().map(|trim| trim.endpoint);
         let build_members = match &plan.multi_content {
             Some(MultiContentPlan::Build(source)) => Some(source.members.clone()),
             _ => None,
@@ -7379,6 +8635,8 @@ pub(crate) fn execute_operation_with_cancellation(
             move |source, stage, session| {
                 if let Some(members) = &build_members {
                     write_multi_content_package(members, stage, session)
+                } else if let Some(endpoint) = trim_endpoint {
+                    copy_source_prefix_to_stage(source, stage, endpoint, session)
                 } else {
                     copy_source_to_stage_with_length(source, stage, fallback_length, session)
                 }
@@ -7434,6 +8692,178 @@ fn execute_no_publication_plan(
     };
     admission.finish(&result);
     result
+}
+
+#[cfg(target_os = "macos")]
+fn xci_trim_plan_shape_is_valid(plan: &OperationPlan) -> bool {
+    let Some(trim) = plan.xci_trim.as_ref() else {
+        return true;
+    };
+    let should_publish = trim.disposition == XciTrimDisposition::Trimmed;
+    plan.snapshot.operation_kind() == OperationKind::XciTrim
+        && plan.publication.is_some() == should_publish
+        && plan.snapshot.publication().is_some() == should_publish
+}
+
+#[cfg(target_os = "macos")]
+fn execute_xci_trim_no_publication_plan(
+    mut plan: OperationPlan,
+    session: &OperationSession,
+    cancellation: Option<&CancellationHandle>,
+) -> OperationResult {
+    let milestones = vec![OperationMilestone::Planned];
+    let valid_shape = plan.publication.is_none()
+        && plan.snapshot.publication().is_none()
+        && plan.snapshot.operation_kind() == OperationKind::XciTrim
+        && plan
+            .xci_trim
+            .as_ref()
+            .is_some_and(|trim| trim.disposition == XciTrimDisposition::AlreadyTrimmed);
+    if !valid_shape {
+        return failed_result(milestones, OperationFailureCode::StalePlan, false);
+    }
+    let mut admission = match session.admit_for_operation(
+        cancellation,
+        Some(plan.source_baseline.snapshot.len),
+        PublicationApplicability::NotApplicable,
+        OperationKind::XciTrim,
+    ) {
+        Ok(admission) => admission,
+        Err(code) => return failed_result(milestones, code, false),
+    };
+    let mut milestones = vec![OperationMilestone::Planned, OperationMilestone::Executing];
+    session.record_milestone(OperationMilestone::Executing);
+
+    let validation = (|| {
+        check_cancelled_with_handle(session, cancellation)?;
+        let trim = plan
+            .xci_trim
+            .as_mut()
+            .ok_or(OperationFailureCode::StalePlan)?;
+        let source_lock = trim
+            .source_lock
+            .as_mut()
+            .ok_or(OperationFailureCode::SourceChanged)?;
+        validate_file_route(&plan.source, None).map_err(|_| OperationFailureCode::SourceChanged)?;
+        let source_directory = open_directory(&plan.source.parent)
+            .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+        verify_directory_identity(&source_directory, plan.source.parent_identity)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        let current_path = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&current_path) != Some(plan.source_baseline.identity)
+            || handle_identity(&source_lock.file) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence_with_fallible_checkpoint(
+            &mut source_lock.file,
+            &plan.source_baseline,
+            || check_cancelled_with_handle(session, cancellation),
+        )?;
+        crate::xci_trimming::verify_card_signature(
+            &mut source_lock.file,
+            plan.source_baseline.snapshot.len,
+            &trim.verification_key,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        let observed_endpoint = crate::xci_trimming::validate_profile(
+            &mut source_lock.file,
+            plan.source_baseline.snapshot.len,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        if observed_endpoint != trim.endpoint
+            || observed_endpoint != plan.source_baseline.snapshot.len
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        crate::xci_trimming::scan_discarded_suffix(
+            &mut source_lock.file,
+            observed_endpoint,
+            plan.source_baseline.snapshot.len,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        let observed_prefix = crate::xci_trimming::hash_prefix(
+            &mut source_lock.file,
+            observed_endpoint,
+            &execution_cancellation(session, cancellation)?,
+        )?;
+        if observed_prefix != trim.expected_prefix_sha256 {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence_with_fallible_checkpoint(
+            &mut source_lock.file,
+            &plan.source_baseline,
+            || check_cancelled_with_handle(session, cancellation),
+        )?;
+        let final_path = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&final_path) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        check_cancelled_with_handle(session, cancellation)?;
+        if !session
+            .begin_completion()
+            .map_err(|_| OperationFailureCode::SessionUnavailable)?
+        {
+            return Err(OperationFailureCode::Cancelled);
+        }
+        Ok(())
+    })();
+
+    let result = match validation {
+        Ok(()) => {
+            milestones.push(OperationMilestone::Validated);
+            session.record_milestone(OperationMilestone::Validated);
+            OperationResult {
+                state: JobState::Succeeded,
+                outcome: Some(OperationOutcome::AlreadyTrimmed),
+                failure: None,
+                cleanup_warning: None,
+                milestones,
+                cleanup_artifact_retained: false,
+                retained_storage_unknown: false,
+                retained_storage_bytes: None,
+                artifacts: Vec::new(),
+                split_output: None,
+                split_receipt_commit: None,
+                split_publication_state: None,
+                split_receipt_attribution: None,
+                split_archive_attribute_status: None,
+            }
+            .with_retained_storage_summary()
+        }
+        Err(code) => failed_result(milestones, code, false),
+    };
+    admission.finish(&result);
+    drop(plan.xci_trim.take());
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn execution_cancellation(
+    session: &OperationSession,
+    supplied: Option<&CancellationHandle>,
+) -> Result<CancellationHandle, OperationFailureCode> {
+    if let Some(supplied) = supplied {
+        Ok(supplied.clone())
+    } else {
+        session.execution_cancellation_handle()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn check_cancelled_with_handle(
+    session: &OperationSession,
+    supplied: Option<&CancellationHandle>,
+) -> Result<(), OperationFailureCode> {
+    if supplied.is_some_and(CancellationHandle::is_cancelled) {
+        return Err(OperationFailureCode::Cancelled);
+    }
+    check_cancelled(session)
 }
 
 #[cfg(target_os = "macos")]
@@ -7508,7 +8938,7 @@ where
 
 #[cfg(target_os = "macos")]
 fn execute_with_producer_and_checkpoint_with_cancellation<P, H>(
-    plan: OperationPlan,
+    mut plan: OperationPlan,
     session: &OperationSession,
     producer: P,
     mut checkpoint: H,
@@ -7536,11 +8966,13 @@ where
                         })
                 })
         })
+        .or_else(|| plan.xci_trim.as_ref().map(|trim| trim.endpoint))
         .unwrap_or(plan.source_baseline.snapshot.len);
-    let admission = session.admit_with_cancellation(
+    let admission = session.admit_for_operation(
         cancellation,
         Some(total_bytes),
         plan.publication_applicability(),
+        plan.snapshot.operation_kind(),
     );
     let mut admission = match admission {
         Ok(admission) => admission,
@@ -7560,7 +8992,10 @@ where
         .then_some(plan.publication_authority().destination.parent_identity);
     // This guard outlives `execute_unix` so the cooperative source lock covers
     // every source-derived result postcondition and the final result assembly.
-    let mut source_lock = None;
+    let mut source_lock = plan
+        .xci_trim
+        .as_mut()
+        .and_then(|trim| trim.source_lock.take());
     let mut execution = {
         let mut outputs = ExecutionOutputs {
             milestones: &mut milestones,
@@ -7641,7 +9076,7 @@ where
         _ => {}
     }
 
-    let result = match execution {
+    let mut result = match execution {
         Ok(outcome) => {
             if cleanup_artifact_retained {
                 milestones.push(OperationMilestone::CleanupIncomplete);
@@ -7695,6 +9130,12 @@ where
         }
     }
     .with_retained_storage_summary();
+    if plan.snapshot.operation_kind() == OperationKind::XciTrim {
+        for artifact in &mut result.artifacts {
+            artifact.sha256 = None;
+            artifact.recorded_sha256 = None;
+        }
+    }
     admission.finish(&result);
     drop(source_lock);
     drop(additional_source_locks);
@@ -7872,7 +9313,9 @@ fn xcz_to_xci(plan: &OperationPlan) -> Option<&XczToXciPlan> {
 
 #[cfg(target_os = "macos")]
 fn planned_staged_output(plan: &OperationPlan) -> (u64, Sha256Digest) {
-    if let Some(repack) = plan.program_repack.as_ref() {
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        (trim.endpoint, trim.expected_prefix_sha256)
+    } else if let Some(repack) = plan.program_repack.as_ref() {
         (repack.output_length, repack.output_sha256)
     } else if let Some(conversion) = xci_to_nsp(plan) {
         (conversion.output_length, conversion.output_sha256)
@@ -7886,6 +9329,36 @@ fn planned_staged_output(plan: &OperationPlan) -> (u64, Sha256Digest) {
                 plan.source_baseline.sha256,
             ))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn validate_xci_trim_staged_output(
+    staged: &mut File,
+    trim: &XciTrimPlan,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    let cancellation = session.execution_cancellation_handle()?;
+    let metadata = staged
+        .metadata()
+        .map_err(|_| OperationFailureCode::ValidationFailed)?;
+    if !metadata.file_type().is_file() || metadata.len() != trim.endpoint {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    crate::xci_trimming::verify_card_signature(
+        staged,
+        trim.endpoint,
+        &trim.verification_key,
+        &cancellation,
+    )?;
+    let endpoint = crate::xci_trimming::validate_profile(staged, trim.endpoint, &cancellation)?;
+    if endpoint != trim.endpoint {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    let observed_prefix = crate::xci_trimming::hash_prefix(staged, trim.endpoint, &cancellation)?;
+    if observed_prefix != trim.expected_prefix_sha256 {
+        return Err(OperationFailureCode::ValidationFailed);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -9776,18 +11249,29 @@ where
     let replacing_existing_destination =
         plan.publication_authority().destination_baseline.is_some()
             && plan.publication_snapshot().conflict_policy() == ConflictPolicy::Replace;
-    let mut source_file = open_file_at(&source_directory, &plan.source.name)
-        .map_err(|_| OperationFailureCode::SourceUnavailable)?;
-    verify_file_evidence(&mut source_file, &plan.source_baseline)
-        .map_err(|_| OperationFailureCode::SourceChanged)?;
-    let source_guard = source_lock.insert(SourceLockGuard { file: source_file });
-    acquire_source_lock(
-        &source_guard.file,
-        &source_directory,
-        plan,
-        session,
-        checkpoint,
-    )?;
+    let source_guard = if let Some(guard) = source_lock.as_mut() {
+        if handle_identity(&guard.file) != Some(plan.source_baseline.identity) {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        verify_file_evidence(&mut guard.file, &plan.source_baseline)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        let current = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        if handle_identity(&current) != Some(plan.source_baseline.identity)
+            || path_identity(&plan.source.path) != Some(plan.source_baseline.identity)
+        {
+            return Err(OperationFailureCode::SourceChanged);
+        }
+        guard
+    } else {
+        let mut source_file = open_file_at(&source_directory, &plan.source.name)
+            .map_err(|_| OperationFailureCode::SourceUnavailable)?;
+        verify_file_evidence(&mut source_file, &plan.source_baseline)
+            .map_err(|_| OperationFailureCode::SourceChanged)?;
+        let guard = source_lock.insert(SourceLockGuard { file: source_file });
+        acquire_source_lock(&guard.file, &source_directory, plan, session, checkpoint)?;
+        guard
+    };
     if let Some(MultiContentPlan::Build(source_set)) = plan.multi_content.as_ref() {
         for (resolved, evidence) in source_set.files.iter().zip(&source_set.evidence).skip(1) {
             additional_source_locks.push(acquire_content_source_lock(
@@ -10324,7 +11808,18 @@ where
     if staged.snapshot.len != expected_stage_length || staged.sha256 != expected_stage_sha256 {
         return Err(OperationFailureCode::ValidationFailed);
     }
-    if multi_content_build_output(plan).is_none()
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        if !files_prefix_equal_with_checkpoint(
+            source_file,
+            &mut stage_file,
+            trim.endpoint,
+            OperationFailureCode::SourceChanged,
+            OperationFailureCode::ValidationFailed,
+            || check_cancelled(session),
+        )? {
+            return Err(OperationFailureCode::ValidationFailed);
+        }
+    } else if multi_content_build_output(plan).is_none()
         && xci_to_nsp(plan).is_none()
         && xci_to_xcz(plan).is_none()
         && xcz_to_xci(plan).is_none()
@@ -10414,6 +11909,10 @@ where
             &mut nsp_nsz_stage,
             checkpoint,
         )?;
+        verify_source_entry(plan, &source_directory)?;
+    }
+    if let Some(trim) = plan.xci_trim.as_ref() {
+        validate_xci_trim_staged_output(&mut stage_file, trim, session)?;
         verify_source_entry(plan, &source_directory)?;
     }
     update_artifact_evidence(
@@ -10579,7 +12078,9 @@ where
     if let Some(milestone) = milestones.last().copied() {
         session.record_milestone(milestone);
     }
-    if xci_to_nsp(plan).is_some() && result == OperationOutcome::Copied {
+    if plan.xci_trim.is_some() && result == OperationOutcome::Copied {
+        Ok(OperationOutcome::Trimmed)
+    } else if xci_to_nsp(plan).is_some() && result == OperationOutcome::Copied {
         Ok(OperationOutcome::Converted)
     } else if xcz_to_xci(plan).is_some() && result == OperationOutcome::Copied {
         Ok(OperationOutcome::Decompressed)
@@ -11429,6 +12930,35 @@ fn copy_source_to_stage_with_length_and_checkpoint(
     stage: &mut File,
     planned_length: u64,
     session: &OperationSession,
+    after_chunk: impl FnMut(),
+) -> Result<(), OperationFailureCode> {
+    copy_source_bytes_to_stage_with_checkpoint(
+        source,
+        stage,
+        planned_length,
+        session,
+        true,
+        after_chunk,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn copy_source_prefix_to_stage(
+    source: &mut File,
+    stage: &mut File,
+    planned_length: u64,
+    session: &OperationSession,
+) -> Result<(), OperationFailureCode> {
+    copy_source_bytes_to_stage_with_checkpoint(source, stage, planned_length, session, false, || {})
+}
+
+#[cfg(target_os = "macos")]
+fn copy_source_bytes_to_stage_with_checkpoint(
+    source: &mut File,
+    stage: &mut File,
+    planned_length: u64,
+    session: &OperationSession,
+    require_eof: bool,
     mut after_chunk: impl FnMut(),
 ) -> Result<(), OperationFailureCode> {
     source
@@ -11462,15 +12992,17 @@ fn copy_source_to_stage_with_length_and_checkpoint(
     }
 
     check_cancelled(session)?;
-    let mut extra_byte = [0_u8; 1];
-    loop {
-        match source.read(&mut extra_byte) {
-            Ok(0) => break,
-            Ok(_) => return Err(OperationFailureCode::SourceChanged),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                check_cancelled(session)?;
+    if require_eof {
+        let mut extra_byte = [0_u8; 1];
+        loop {
+            match source.read(&mut extra_byte) {
+                Ok(0) => break,
+                Ok(_) => return Err(OperationFailureCode::SourceChanged),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    check_cancelled(session)?;
+                }
+                Err(_) => return Err(OperationFailureCode::SourceChanged),
             }
-            Err(_) => return Err(OperationFailureCode::SourceChanged),
         }
     }
     Ok(())

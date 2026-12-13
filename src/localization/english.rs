@@ -304,6 +304,21 @@ struct CopyMessages {
 }
 
 #[derive(Deserialize)]
+struct XciTrimMessages {
+    usage: String,
+    trimmed: String,
+    already_trimmed: String,
+    cancelled: String,
+    failed: String,
+    cleanup_warning: String,
+    cleanup_artifacts_heading: String,
+    signal_failure: String,
+    internal_failure: String,
+    unknown_error: String,
+    errors: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
 struct SplitMessages {
     usage: String,
     created: String,
@@ -328,6 +343,14 @@ fn copy_messages() -> &'static CopyMessages {
     MESSAGES.get_or_init(|| {
         serde_json::from_str(include_str!("copy.en.json"))
             .expect("bundled English copy-through localization resource must be valid")
+    })
+}
+
+fn xci_trim_messages() -> &'static XciTrimMessages {
+    static MESSAGES: OnceLock<XciTrimMessages> = OnceLock::new();
+    MESSAGES.get_or_init(|| {
+        serde_json::from_str(include_str!("xci_trim.en.json"))
+            .expect("bundled English XCI trim localization resource must be valid")
     })
 }
 
@@ -375,6 +398,18 @@ fn history_messages() -> &'static HistoryMessages {
 
 pub(crate) fn copy_usage() -> &'static str {
     &copy_messages().usage
+}
+
+pub(crate) fn xci_trim_usage() -> &'static str {
+    &xci_trim_messages().usage
+}
+
+pub(crate) fn xci_trim_signal_failure() -> &'static str {
+    &xci_trim_messages().signal_failure
+}
+
+pub(crate) fn xci_trim_internal_failure() -> &'static str {
+    &xci_trim_messages().internal_failure
 }
 
 pub(crate) fn copy_batch_usage() -> &'static str {
@@ -615,6 +650,20 @@ pub(crate) fn copy_error(code: OperationFailureCode) -> &'static str {
     copy_error_message(code.as_str())
 }
 
+pub(crate) fn xci_trim_error_message(code: &str) -> &'static str {
+    let messages = xci_trim_messages();
+    messages
+        .errors
+        .get(code)
+        .or_else(|| copy_messages().errors.get(code))
+        .map(String::as_str)
+        .unwrap_or(&messages.unknown_error)
+}
+
+pub(crate) fn xci_trim_error(code: OperationFailureCode) -> &'static str {
+    xci_trim_error_message(code.as_str())
+}
+
 pub(crate) fn copy_signal_failure() -> &'static str {
     &copy_messages().signal_failure
 }
@@ -626,6 +675,14 @@ pub(crate) fn copy_internal_failure() -> &'static str {
 /// Explains a standalone history failure without changing the authoritative
 /// filesystem result or implying that a retry is automatically safe.
 pub(crate) fn copy_history_error(code: &'static str) -> &'static str {
+    standalone_history_error(code)
+}
+
+pub(crate) fn xci_trim_history_error(code: &'static str) -> &'static str {
+    standalone_history_error(code)
+}
+
+fn standalone_history_error(code: &'static str) -> &'static str {
     if code == "job_history_completion_failed" {
         history_messages()
             .errors
@@ -655,6 +712,40 @@ pub(crate) fn copy_result(result: &OperationResult) -> String {
             result
                 .failure()
                 .map(|failure| copy_error(failure.code()))
+                .unwrap_or(&messages.internal_failure),
+        ),
+        _ => messages.unknown_error.clone(),
+    };
+    if result.cleanup_artifact_retained() {
+        message.push(' ');
+        message.push_str(&messages.cleanup_warning);
+        message.push('\n');
+        message.push_str(&messages.cleanup_artifacts_heading);
+        for artifact in result.artifacts() {
+            message.push_str("\n  artifact: ");
+            match serde_json::to_string(artifact) {
+                Ok(record) => message.push_str(&record),
+                Err(_) => message.push_str(&format!("{artifact:?}")),
+            }
+        }
+    }
+    message
+}
+
+pub(crate) fn xci_trim_result(result: &OperationResult) -> String {
+    let messages = xci_trim_messages();
+    let mut message = match result.state() {
+        JobState::Succeeded => match result.outcome() {
+            Some(OperationOutcome::Trimmed) => messages.trimmed.clone(),
+            Some(OperationOutcome::AlreadyTrimmed) => messages.already_trimmed.clone(),
+            _ => messages.unknown_error.clone(),
+        },
+        JobState::Cancelled => messages.cancelled.clone(),
+        JobState::Failed => messages.failed.replace(
+            "{reason}",
+            result
+                .failure()
+                .map(|failure| xci_trim_error(failure.code()))
                 .unwrap_or(&messages.internal_failure),
         ),
         _ => messages.unknown_error.clone(),
@@ -1426,7 +1517,7 @@ mod tests {
     fn resource_provides_cli_usage() {
         assert_eq!(
             usage(),
-            "Usage: nscb probe <path> [--json]\n       nscb finalize-split-set <canonical-directory> [--json]"
+            "Usage: nscb probe <path> [--json]\n       nscb finalize-split-set <canonical-directory> [--json]\n       nscb xci-trim --source <path> --output <path> --workspace <path> --xci-verification-key <path> [--json | --jsonl]"
         );
     }
 

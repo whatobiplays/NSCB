@@ -702,7 +702,7 @@ pub(super) fn plan(
             path: source.path.clone(),
             identity: source_baseline.identity.fingerprint(),
             size: source_baseline.snapshot.len,
-            sha256: source_baseline.sha256,
+            sha256: Some(source_baseline.sha256),
         },
         sources: Vec::new(),
         qualification_key: None,
@@ -809,6 +809,7 @@ pub(super) fn plan(
         snapshot,
         source,
         source_baseline,
+        xci_trim: None,
         publication: Some(super::OperationPublicationAuthority {
             workspace,
             destination,

@@ -54,12 +54,15 @@ impl HistoryError {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JobKind {
     CopyThrough,
+    /// Removes an authenticated all-0xFF suffix from an XCI image.
+    XciTrim,
 }
 
 impl JobKind {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::CopyThrough => "copy_through",
+            Self::XciTrim => "xci_trim",
         }
     }
 }
@@ -524,6 +527,8 @@ pub(crate) fn operation_outcome(outcome: OperationOutcome) -> &'static str {
         OperationOutcome::Converted => "converted",
         OperationOutcome::AlreadyUpToDate => "already_up_to_date",
         OperationOutcome::Skipped => "skipped",
+        OperationOutcome::Trimmed => "trimmed",
+        OperationOutcome::AlreadyTrimmed => "already_trimmed",
         _ => "unknown",
     }
 }

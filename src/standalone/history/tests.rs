@@ -2,14 +2,16 @@
 
 use super::storage::create_recovery_backup;
 use super::store::{
-    NoPublicationTestTerminal, classify_publication, completion_entry_is_pruneable,
+    CompletionTestInput, NoPublicationTestTerminal, classify_publication,
+    completion_entry_is_pruneable, serialize_artifact_projection_evidence,
+    serialize_operation_evidence, xci_trim_operation_result_shape_is_valid,
 };
 use super::*;
 #[cfg(unix)]
 use fs2::FileExt;
 #[cfg(target_os = "macos")]
 use nscb::JobState;
-use nscb::OperationArtifactRole;
+use nscb::{OperationArtifactRole, OperationKind};
 use rusqlite::{Connection, OpenFlags, params, types::Value};
 #[cfg(target_os = "macos")]
 use serde_json::Value as JsonValue;
@@ -198,6 +200,512 @@ fn batch_admission_preserves_split_hashes_and_unrelated_hashes() {
         batch_intent["unrelated_hashes"]["recorded_sha256"],
         format!("{:064x}", 10)
     );
+}
+
+fn xci_trim_admission(authority: nscb::PublicationApplicability) -> AdmissionInput {
+    let source = PathBuf::from("/fixture/source.xci");
+    let publication = if authority == nscb::PublicationApplicability::Publishing {
+        Some(PublicationMetadata {
+            destination: PathBuf::from("/fixture/trimmed.xci"),
+            destination_selection: DestinationSelection::Explicit,
+            workspace: PathBuf::from("/fixture/workspace"),
+            workspace_selection: WorkspaceSelection::Explicit,
+            conflict_policy: ConflictPolicyRecord::Fail,
+            conflict_policy_provenance: ConflictPolicyProvenance::Default,
+        })
+    } else {
+        None
+    };
+    let destination = publication
+        .as_ref()
+        .map(|metadata| metadata.destination.clone());
+    AdmissionInput {
+        kind: JobKind::XciTrim,
+        submission_kind: SubmissionKind::Single,
+        invocation_cwd: PathBuf::from("/fixture"),
+        source: AdmissionSource::Single(source.clone()),
+        publication_applicability: authority,
+        publication,
+        parent_conflict_policy: None,
+        parent_conflict_policy_provenance: None,
+        parent_job_id: None,
+        retry_scope: RetryScope::All,
+        required_providers: Vec::new(),
+        required_keys: Vec::new(),
+        items: vec![AdmissionItem {
+            item_key: "xci-trim-0".to_owned(),
+            source,
+            destination,
+            provenance: None,
+            evidence: Some(serde_json::json!({
+                "kind": "operation_plan",
+                "operation_kind": "xci_trim",
+                "source": {
+                    "sha256": "source-digest",
+                    "recorded_sha256": "recorded-source-digest",
+                },
+                "image": {
+                    "source_sha256": "nested-source-digest",
+                    "metadata": "retained",
+                },
+            })),
+            split_qualification: None,
+            split_manifest_sha256: None,
+        }],
+        batch_intent: None,
+    }
+}
+
+fn contains_sha256_field(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(values) => values.iter().any(contains_sha256_field),
+        serde_json::Value::Object(object) => {
+            object.keys().any(|key| key.contains("sha256"))
+                || object.values().any(contains_sha256_field)
+        }
+        _ => false,
+    }
+}
+
+fn complete_terminal_case(
+    admission_kind: JobKind,
+    admission_authority: nscb::PublicationApplicability,
+    operation_kind: OperationKind,
+    state: &'static str,
+    outcome: Option<&'static str>,
+    authority: nscb::PublicationApplicability,
+    publication_state: &'static str,
+) -> Result<(), HistoryError> {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let mut input = xci_trim_admission(admission_authority);
+    input.kind = admission_kind;
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(input)?;
+    let job_id = pending.job_id().to_owned();
+    let _admitted = pending.commit()?;
+
+    let mut store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id)?;
+    let result = store.complete_terminal_for_test(
+        &job_id,
+        operation_kind,
+        state,
+        outcome,
+        authority,
+        publication_state,
+    );
+    if result.is_err() {
+        let detail = store.load(&job_id).unwrap();
+        assert_eq!(detail.state, "running");
+        assert_eq!(detail.outcome, None);
+    } else {
+        let detail = store.load(&job_id).unwrap();
+        assert_eq!(detail.state, state);
+        assert_eq!(detail.outcome.as_deref(), outcome);
+    }
+    result
+}
+
+#[test]
+fn xci_trim_admission_redacts_sha256_fields_for_both_applicability_modes() {
+    for authority in [
+        nscb::PublicationApplicability::Publishing,
+        nscb::PublicationApplicability::NotApplicable,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let input = xci_trim_admission(authority);
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(input)
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        pending.commit().unwrap();
+
+        let detail = HistoryStore::open_at(&path).unwrap().load(&job_id).unwrap();
+        assert_eq!(detail.kind, "xci_trim");
+        assert_eq!(detail.items.len(), 1);
+        let evidence = detail.items[0].evidence.as_ref().unwrap();
+        assert!(!contains_sha256_field(evidence));
+        assert_eq!(evidence["image"]["metadata"], "retained");
+        if let Some(provenance) = detail.items[0].provenance.as_ref() {
+            assert!(!contains_sha256_field(provenance));
+        }
+    }
+}
+
+#[test]
+fn xci_trim_terminal_serializers_redact_hashes_and_preserve_other_jobs() {
+    let evidence = serde_json::json!({
+        "sha256": "source-digest",
+        "recorded_sha256": "recorded-source-digest",
+        "source_sha256": "source-evidence-digest",
+        "nested": [{
+            "image_sha256": "nested-image-digest",
+            "metadata": "retained",
+        }],
+    });
+    for authority in [
+        nscb::PublicationApplicability::Publishing,
+        nscb::PublicationApplicability::NotApplicable,
+    ] {
+        for projection in ["result", "snapshot", "item"] {
+            let value = if projection == "item" {
+                serde_json::json!({ "sequence": 3, "snapshot": evidence })
+            } else {
+                evidence.clone()
+            };
+            let serialized =
+                serialize_operation_evidence(&value, OperationKind::XciTrim, authority).unwrap();
+            let serialized: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+            assert!(!contains_sha256_field(&serialized), "{projection}");
+        }
+    }
+    let artifact =
+        serialize_artifact_projection_evidence(&evidence, OperationKind::XciTrim).unwrap();
+    assert!(!contains_sha256_field(
+        &serde_json::from_str::<serde_json::Value>(&artifact).unwrap()
+    ));
+
+    let copy_through = serialize_operation_evidence(
+        &evidence,
+        OperationKind::CopyThrough,
+        nscb::PublicationApplicability::Publishing,
+    )
+    .unwrap();
+    let copy_through: serde_json::Value = serde_json::from_str(&copy_through).unwrap();
+    assert_eq!(copy_through, evidence);
+
+    let split = serialize_operation_evidence(
+        &evidence,
+        OperationKind::MultiContentSplit,
+        nscb::PublicationApplicability::Publishing,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&split).unwrap(),
+        evidence
+    );
+    let split_artifact =
+        serialize_artifact_projection_evidence(&evidence, OperationKind::MultiContentSplit)
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&split_artifact).unwrap(),
+        evidence
+    );
+}
+
+#[test]
+fn xci_trim_store_item_evidence_redacts_terminal_and_admission_hashes() {
+    for (authority, state, outcome, publication_state) in [
+        (
+            nscb::PublicationApplicability::Publishing,
+            "succeeded",
+            Some("trimmed"),
+            "completed",
+        ),
+        (
+            nscb::PublicationApplicability::NotApplicable,
+            "succeeded",
+            Some("already_trimmed"),
+            "not_applicable",
+        ),
+        (
+            nscb::PublicationApplicability::Publishing,
+            "failed",
+            None,
+            "uncertain",
+        ),
+        (
+            nscb::PublicationApplicability::NotApplicable,
+            "failed",
+            None,
+            "not_applicable",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(xci_trim_admission(authority))
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        pending.commit().unwrap();
+        let terminal_evidence = serde_json::json!({
+            "terminal": {
+                "sha256": "terminal-digest",
+                "nested": {
+                    "image_sha256": "nested-terminal-digest",
+                    "status": "retained",
+                },
+            },
+        });
+        let mut store = HistoryStore::open_at(&path).unwrap();
+        store.begin_running(&job_id).unwrap();
+        store
+            .complete_terminal_with_evidence_for_test(
+                &job_id,
+                CompletionTestInput {
+                    operation_kind: OperationKind::XciTrim,
+                    state,
+                    outcome,
+                    authority,
+                    publication_state,
+                    item_evidence: &terminal_evidence,
+                },
+            )
+            .unwrap();
+
+        let detail = store.load(&job_id).unwrap();
+        assert_eq!(detail.state, state);
+        assert_eq!(detail.outcome.as_deref(), outcome);
+        let evidence = detail.items[0].evidence.as_ref().unwrap();
+        assert!(!contains_sha256_field(evidence));
+        assert_eq!(evidence["terminal"]["nested"]["status"], "retained");
+        if authority == nscb::PublicationApplicability::NotApplicable {
+            assert_eq!(
+                evidence["admission_evidence"]["image"]["metadata"],
+                "retained"
+            );
+        }
+    }
+}
+
+#[test]
+fn xci_trim_completion_accepts_only_matching_success_contracts() {
+    assert!(xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "succeeded",
+        Some("trimmed"),
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "succeeded",
+        Some("already_trimmed"),
+        nscb::PublicationApplicability::NotApplicable,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::CopyThrough,
+        "succeeded",
+        Some("trimmed"),
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "failed",
+        Some("already_trimmed"),
+        nscb::PublicationApplicability::NotApplicable,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "succeeded",
+        None,
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "completed_with_issues",
+        Some("trimmed"),
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "failed",
+        Some("trimmed"),
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "completed_with_issues",
+        None,
+        nscb::PublicationApplicability::Publishing,
+    ));
+    assert!(!xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "interrupted",
+        None,
+        nscb::PublicationApplicability::NotApplicable,
+    ));
+    assert!(xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "failed",
+        None,
+        nscb::PublicationApplicability::NotApplicable,
+    ));
+    assert!(xci_trim_operation_result_shape_is_valid(
+        OperationKind::XciTrim,
+        "cancelled",
+        None,
+        nscb::PublicationApplicability::Publishing,
+    ));
+
+    complete_terminal_case(
+        JobKind::XciTrim,
+        nscb::PublicationApplicability::Publishing,
+        OperationKind::XciTrim,
+        "succeeded",
+        Some("trimmed"),
+        nscb::PublicationApplicability::Publishing,
+        "completed",
+    )
+    .unwrap();
+    complete_terminal_case(
+        JobKind::XciTrim,
+        nscb::PublicationApplicability::NotApplicable,
+        OperationKind::XciTrim,
+        "succeeded",
+        Some("already_trimmed"),
+        nscb::PublicationApplicability::NotApplicable,
+        "not_applicable",
+    )
+    .unwrap();
+
+    for (
+        admission_kind,
+        admission_authority,
+        operation_kind,
+        state,
+        outcome,
+        authority,
+        publication_state,
+    ) in [
+        (
+            JobKind::CopyThrough,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::XciTrim,
+            "succeeded",
+            Some("trimmed"),
+            nscb::PublicationApplicability::Publishing,
+            "completed",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::CopyThrough,
+            "succeeded",
+            Some("trimmed"),
+            nscb::PublicationApplicability::Publishing,
+            "completed",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::NotApplicable,
+            OperationKind::XciTrim,
+            "succeeded",
+            Some("trimmed"),
+            nscb::PublicationApplicability::NotApplicable,
+            "not_applicable",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::XciTrim,
+            "succeeded",
+            Some("already_trimmed"),
+            nscb::PublicationApplicability::Publishing,
+            "completed",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::NotApplicable,
+            OperationKind::XciTrim,
+            "failed",
+            Some("already_trimmed"),
+            nscb::PublicationApplicability::NotApplicable,
+            "not_applicable",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::XciTrim,
+            "completed_with_issues",
+            Some("trimmed"),
+            nscb::PublicationApplicability::Publishing,
+            "completed",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::XciTrim,
+            "completed_with_issues",
+            None,
+            nscb::PublicationApplicability::Publishing,
+            "not_completed",
+        ),
+        (
+            JobKind::XciTrim,
+            nscb::PublicationApplicability::Publishing,
+            OperationKind::XciTrim,
+            "succeeded",
+            None,
+            nscb::PublicationApplicability::Publishing,
+            "completed",
+        ),
+    ] {
+        assert_eq!(
+            complete_terminal_case(
+                admission_kind,
+                admission_authority,
+                operation_kind,
+                state,
+                outcome,
+                authority,
+                publication_state,
+            ),
+            Err(HistoryError::CompletionFailed),
+            "accepted mismatched terminal contract: {admission_kind:?} {operation_kind:?} {state} {outcome:?} {authority:?}",
+        );
+    }
+}
+
+#[test]
+fn xci_trim_admission_rejects_inconsistent_publication_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+
+    let mut publishing_without_destination =
+        xci_trim_admission(nscb::PublicationApplicability::Publishing);
+    publishing_without_destination.items[0].destination = None;
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(publishing_without_destination),
+        Err(HistoryError::AdmissionFailed)
+    ));
+
+    let mut no_op_with_destination =
+        xci_trim_admission(nscb::PublicationApplicability::NotApplicable);
+    no_op_with_destination.items[0].destination = Some(PathBuf::from("/fixture/trimmed.xci"));
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(no_op_with_destination),
+        Err(HistoryError::AdmissionFailed)
+    ));
+
+    let mut with_parent_policy = xci_trim_admission(nscb::PublicationApplicability::Publishing);
+    with_parent_policy.parent_job_id = Some("parent-job".to_owned());
+    with_parent_policy.parent_conflict_policy = Some(ConflictPolicyRecord::Fail);
+    with_parent_policy.parent_conflict_policy_provenance = Some(ConflictPolicyProvenance::Default);
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(with_parent_policy),
+        Err(HistoryError::AdmissionFailed)
+    ));
+
+    let mut with_item_provenance = xci_trim_admission(nscb::PublicationApplicability::Publishing);
+    with_item_provenance.items[0].provenance =
+        Some(serde_json::json!({ "source_sha256": "provenance-digest" }));
+    assert!(matches!(
+        HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(with_item_provenance),
+        Err(HistoryError::AdmissionFailed)
+    ));
 }
 
 fn claim_coordinates(path: &Path, job_id: &str) -> (String, String, String) {
@@ -1073,6 +1581,94 @@ fn verified_no_publication_interruption_releases_claim_and_retains_history() {
         store.failed_items_retry_intent(&job_id),
         Err(HistoryError::UnsupportedFailedItems)
     );
+}
+
+#[test]
+fn xci_trim_interruption_releases_its_claim_and_keeps_the_record() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("jobs.sqlite3");
+    let pending = HistoryStore::open_at(&path)
+        .unwrap()
+        .begin_admission(xci_trim_admission(
+            nscb::PublicationApplicability::NotApplicable,
+        ))
+        .unwrap();
+    let job_id = pending.job_id().to_owned();
+    let admitted = pending.commit().unwrap();
+    let store = HistoryStore::open_at(&path).unwrap();
+    store.begin_running(&job_id).unwrap();
+    drop(admitted);
+
+    assert_eq!(store.reconcile_interrupted().unwrap(), 1);
+    let detail = store.load(&job_id).unwrap();
+    assert_eq!(detail.kind, "xci_trim");
+    assert_eq!(detail.state, "interrupted");
+    assert_eq!(detail.publication_state, "not_applicable");
+    assert_eq!(detail.items[0].destination, None);
+    let (claim_state, resolved_at, pruneable, artifact_count): (String, Option<String>, i64, i64) =
+        store
+            .connection
+            .query_row(
+                "SELECT c.state, c.resolved_at, j.pruneable,
+                    (SELECT COUNT(*) FROM job_artifacts a WHERE a.job_id = j.job_id)
+             FROM job_lease_claims c JOIN jobs j ON j.job_id = c.job_id
+             WHERE c.job_id = ?1",
+                [&job_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+    assert_eq!(claim_state, "released");
+    assert!(resolved_at.is_some());
+    assert_eq!(pruneable, 0);
+    assert_eq!(artifact_count, 0);
+    assert_eq!(
+        store.retry_intent(&job_id),
+        Err(HistoryError::IneligibleJob)
+    );
+}
+
+#[test]
+fn xci_trim_success_is_not_retryable_for_either_disposition() {
+    for (authority, outcome, publication_state) in [
+        (
+            nscb::PublicationApplicability::Publishing,
+            "trimmed",
+            "completed",
+        ),
+        (
+            nscb::PublicationApplicability::NotApplicable,
+            "already_trimmed",
+            "not_applicable",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jobs.sqlite3");
+        let pending = HistoryStore::open_at(&path)
+            .unwrap()
+            .begin_admission(xci_trim_admission(authority))
+            .unwrap();
+        let job_id = pending.job_id().to_owned();
+        pending.commit().unwrap();
+        let mut store = HistoryStore::open_at(&path).unwrap();
+        store.begin_running(&job_id).unwrap();
+        store
+            .complete_terminal_with_evidence_for_test(
+                &job_id,
+                CompletionTestInput {
+                    operation_kind: OperationKind::XciTrim,
+                    state: "succeeded",
+                    outcome: Some(outcome),
+                    authority,
+                    publication_state,
+                    item_evidence: &serde_json::json!({}),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store.retry_intent(&job_id),
+            Err(HistoryError::IneligibleJob)
+        );
+    }
 }
 
 #[test]

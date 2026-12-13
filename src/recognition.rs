@@ -599,6 +599,106 @@ impl<R: Read + Seek> Parser<'_, R> {
     }
 
     #[cfg(target_os = "macos")]
+    fn xci_for_trimming(&mut self, length: u64) -> Result<u64> {
+        let header = self.read(0, length, 0x200)?;
+        if &header[0x100..0x104] != b"HEAD"
+            || u32le(&header[0x108..0x10c]) != u64::from(u32::MAX)
+            || header[0x10e] != 0
+            || header[0x10f] & !0x1f != 0
+            || header[0x11c..0x120].iter().any(|byte| *byte != 0)
+        {
+            return Err(err(UnsupportedStructure));
+        }
+
+        let capacity_pages =
+            rom_size_pages(u64::from(header[0x10d])).ok_or(err(UnsupportedStructure))?;
+        let valid_data_end_page = u32le(&header[0x118..0x11c]);
+        let capacity_bytes = capacity_pages
+            .checked_mul(0x200)
+            .ok_or(err(MalformedInput))?;
+        if valid_data_end_page >= capacity_pages {
+            return Err(err(UnsupportedStructure));
+        }
+        let endpoint = valid_data_end_page
+            .checked_add(1)
+            .and_then(|pages| pages.checked_mul(0x200))
+            .ok_or(err(MalformedInput))?;
+        if endpoint > capacity_bytes || endpoint > length {
+            return Err(err(UnsupportedStructure));
+        }
+
+        let rom_area_start_page = u32le(&header[0x104..0x108]);
+        if rom_area_start_page >= capacity_pages || rom_area_start_page > valid_data_end_page {
+            return Err(err(UnsupportedStructure));
+        }
+
+        let root = u64le(&header[0x130..0x138]);
+        let declared_root_header_length = u64le(&header[0x138..0x140]);
+        if root != ROOT_PLACEMENT || declared_root_header_length < 16 {
+            return Err(err(UnsupportedStructure));
+        }
+        let root_header_end = add(root, declared_root_header_length)?;
+        if root_header_end > endpoint {
+            return Err(err(MalformedInput));
+        }
+
+        let root_members = self.hfs(root, endpoint, EmptyTablePolicy::Strict)?;
+        if root_members.header_size > declared_root_header_length
+            || root_members.spans.is_empty()
+            || root_members.names.len() > ROOT_NAMES.len()
+        {
+            return Err(err(MalformedInput));
+        }
+        self.verify_hfs_hashes(&root_members)?;
+        let declared_root_digest: [u8; 32] = header[0x140..0x160]
+            .try_into()
+            .expect("fixed XCI root digest field");
+        if self.hash_prefix(root, endpoint, declared_root_header_length)? != declared_root_digest {
+            return Err(err(MalformedInput));
+        }
+
+        let mut seen = Vec::new();
+        for name in &root_members.names {
+            if !ROOT_NAMES.contains(&name.as_str()) || seen.contains(&name.as_str()) {
+                return Err(err(UnsupportedStructure));
+            }
+            seen.push(name.as_str());
+        }
+        if !REQUIRED_NAMES.iter().all(|name| seen.contains(name)) {
+            return Err(err(UnsupportedStructure));
+        }
+
+        let mut required_end = root_header_end;
+        let mut secure_start = None;
+        for (name, &(start, stop)) in root_members.names.iter().zip(&root_members.spans) {
+            if start < root_header_end || !start.is_multiple_of(0x200) {
+                return Err(err(MalformedInput));
+            }
+            if name == "secure" {
+                secure_start = Some(start);
+            }
+            required_end = required_end.max(stop);
+            let partition = self.hfs(start, stop, EmptyTablePolicy::Strict.partition(0, name))?;
+            self.verify_hfs_hashes(&partition)?;
+            required_end = required_end.max(add(start, partition.header_size)?);
+            for &(member_start, finish) in &partition.spans {
+                if self.marker(member_start, finish, 0x4000, b"NCZSECTN")? {
+                    return Err(err(UnsupportedStructure));
+                }
+                required_end = required_end.max(finish);
+            }
+        }
+        let secure_start = secure_start.ok_or(err(UnsupportedStructure))?;
+        if secure_start % 0x200 != 0 || rom_area_start_page != secure_start / 0x200 {
+            return Err(err(UnsupportedStructure));
+        }
+        if required_end != endpoint {
+            return Err(err(MalformedInput));
+        }
+        Ok(endpoint)
+    }
+
+    #[cfg(target_os = "macos")]
     fn conversion_source_with_hash_policy(
         &mut self,
         end: u64,
@@ -1114,6 +1214,19 @@ impl<R: Read + Seek> Parser<'_, R> {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Validates the strict ordinary version-zero XCI profile used by trimming.
+/// The returned endpoint is the exclusive byte offset derived from the
+/// authenticated valid-data-end page. Parsing and hash reads share the normal
+/// recognition budgets.
+#[cfg(target_os = "macos")]
+pub(crate) fn inspect_xci_for_trimming<R: Read + Seek>(reader: &mut R, length: u64) -> Result<u64> {
+    let mut parser = Parser {
+        reader,
+        budget: Budget::default(),
+    };
+    parser.xci_for_trimming(length)
 }
 /// Extracts direct secure-partition members from a Slice A XCI image.
 ///

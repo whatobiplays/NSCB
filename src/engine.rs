@@ -146,6 +146,21 @@ impl Engine {
         crate::operation::plan_xci_to_xcz(request.into_parts())
     }
 
+    /// Plans a strict ordinary version-zero XCI trim using a public
+    /// verification key supplied for this invocation.
+    ///
+    /// Planning authenticates the card header and validates every referenced
+    /// HFS0 span. A source that already ends at its authenticated valid-data
+    /// endpoint receives no publication authority. Execution remains limited
+    /// to the existing native macOS publication boundary.
+    pub fn plan_xci_trim(
+        &self,
+        request: crate::XciTrimRequest,
+        cancellation: CancellationHandle,
+    ) -> Result<OperationPlan, OperationError> {
+        crate::operation::plan_xci_trim(request, cancellation)
+    }
+
     /// Plans reconstruction of one rights-free Application XCZ as an XCI.
     /// Execution is qualified only on native macOS arm64.
     pub fn plan_xcz_to_xci(
